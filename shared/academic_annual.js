@@ -56,6 +56,22 @@
     return null;
   }
 
+  /**
+   * Strict month test for a /scores/{year}/{class}/<topKey> node: only a real month
+   * ('03', '3', 'Mar', 'March', '2026-03'). resolveMonthKey also reads the last
+   * '-N' part, which turned exam keys such as 'drill-2' / 'district-4' /
+   * 'joint-exams-penta-1' into months (Feb / Apr / Jan) — those are exams whose
+   * month is the child key they were saved under (2026-11-29 fix).
+   */
+  function strictMonthKey(input) {
+    if (input === null || input === undefined) return null;
+    const raw = String(input).trim();
+    if (!raw) return null;
+    const ym = raw.match(/^(\d{4})[-_/](\d{1,2})$/);
+    if (ym) return MONTH_ALIAS_TO_KEY[ym[2]] || MONTH_ALIAS_TO_KEY[String(Number(ym[2]))] || null;
+    return MONTH_ALIAS_TO_KEY[raw.toUpperCase()] || MONTH_ALIAS_TO_KEY[raw] || null;
+  }
+
   function examMonthsForWindow(examKey, selectedMonth) {
     const key = String(examKey || 'monthly').toLowerCase();
     const plan = EXAM_MONTH_PLAN[key] || (() => [selectedMonth]);
@@ -239,7 +255,7 @@
     const labelFor = opts.examLabelFromKey || ((k) => examLabelFromKey(k, opts.registry));
     Object.entries(root || {}).forEach(([topKey, topVal]) => {
       if (!topVal || typeof topVal !== 'object' || Array.isArray(topVal)) return;
-      const topMonth = resolveMonthKey(topKey);
+      const topMonth = strictMonthKey(topKey);
       if (topMonth) {
         if (!months.includes(topMonth)) return;
         const directMonthly = normalizeMonthlyScoreMap(topVal);
@@ -427,9 +443,9 @@
    * (scoped, Socrates legacy fallback) or null.
    * Returns { records, subjects, students: { [key]: { avg, attemptedCount, subjects: {name:{pct, attempts, attempted}}, exams:Set } } }
    */
-  async function computeClassAnnual({ className, classSubjects, readRoot, roster, canonicalSubjectName, registry }) {
+  async function computeClassAnnual({ className, classSubjects, readRoot, roster, canonicalSubjectName, registry, examRules }) {
     const months = examMonthsForWindow('annual');
-    const records = [];
+    let records = [];
     const seen = new Set();
     for (const cls of getClassCandidates(className)) {
       const root = await readRoot(cls);
@@ -437,6 +453,13 @@
       appendSyntheticExamWindowRecords(root, months, records, seen, { registry });
     }
     sortRecords(records);
+    // Exam average rules (shared/exam_average_rules.js): off unless the caller passes examRules.
+    let excludedSittings = [];
+    if (examRules && global.SomapExamRules) {
+      const filtered = await global.SomapExamRules.filterForWindow(records, { ...examRules, className, aggregate: 'annual' });
+      records = filtered.records;
+      excludedSittings = filtered.excluded.map((e) => e.key);
+    }
     const merged = mergeWindowRecords(records, { synthetic: true, canonicalSubjectName });
     const subjects = (classSubjects && classSubjects.length) ? classSubjects.slice() : inferSubjects(merged.mergedScores, canonicalSubjectName);
     const scoreLookup = buildNormalizedValueLookup(merged.mergedScores);
@@ -469,7 +492,7 @@
         examsSat: examsSat.size,
       };
     });
-    return { records, subjects, students };
+    return { records, subjects, students, excludedSittings };
   }
 
   function inferSubjects(scoresObj, canon) {
@@ -528,7 +551,7 @@
 
   const api = {
     MONTHS, MONTH_LABELS, MONTH_ALIAS_TO_KEY, SYNTHETIC_WINDOW_EXAM_KEYS, EXAM_MONTH_PLAN,
-    resolveMonthKey, examMonthsForWindow, isSyntheticWindowExam,
+    resolveMonthKey, strictMonthKey, examMonthsForWindow, isSyntheticWindowExam,
     normalizeExamLabel, slugifyExamKey, examLabelFromKey,
     isNumber, hasRecordedScorePayload, attemptedItem, studentPercentFrom, toNormalizedRows, displayPercentFrom, gradeFromPercent,
     normalizeMonthlyScoreMap, examRecordMeta, preferredDisplayMaxFromLogs, appendSyntheticExamWindowRecords, sortRecords,

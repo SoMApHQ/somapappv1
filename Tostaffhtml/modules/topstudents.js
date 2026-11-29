@@ -199,7 +199,7 @@
           const cls = classes[i];
           const roster = byClass.get(cls);
           const [annual, days] = await Promise.all([
-            AA.computeClassAnnual({ className: cls, classSubjects: subjectListForClass(cls, year), readRoot: (cand) => read(P(`scores/${year}/${cand}`)), roster, canonicalSubjectName: canonSubject, registry: [] }),
+            AA.computeClassAnnual({ className: cls, classSubjects: subjectListForClass(cls, year), readRoot: (cand) => read(P(`scores/${year}/${cand}`)), roster, canonicalSubjectName: canonSubject, registry: [], examRules: { schoolId: schoolId(), year: String(year), read: (p) => read(P(p)) } }),
             loadClassAttendance(cls, roster, months),
           ]);
           perClass[i] = { cls, roster, annual, days };

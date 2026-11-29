@@ -28,6 +28,8 @@
   <script src="../somapappv1multischool/js/context.js"></script>
   <script src="../Todashboardhtml/yearContext.js"></script>
   <script src="../js/modules/class_teachers.js"></script>
+  <script src="../shared/academic_annual.js"></script>
+  <script src="../shared/exam_average_rules.js"></script>
   <script>
     const SOMAP_DEFAULT_YEAR = 2025;
     const CLASS_ORDER = ['Baby Class','Middle Class','Pre-Unit','Class 1','Class 2','Class 3','Class 4','Class 5','Class 6','Class 7'];
@@ -650,10 +652,25 @@
       });
       return merged;
     }
+    // A /scores/{year}/{class}/<topKey> node is a month only when it really is one
+    // ('03', 'Mar', 'March', '2026-03'). canonicalMonthKey also reads a trailing '-N',
+    // which turned exams like 'drill-2' / 'district-4' into months (2026-11-29 fix).
+    function strictTopMonthKeyScoresheet(key) {
+      const raw = String(key || '').trim();
+      if (!raw) return null;
+      const ym = raw.match(/^(d{4})[-_/](d{1,2})$/);
+      if (ym) return MONTH_LABELS[ym[2]] || MONTH_LABELS[String(Number(ym[2]))] || null;
+      return MONTH_LABELS[raw] || MONTH_LABELS[raw.replace(/^0+/, '')] || null;
+    }
+    // Remember which exam sitting a score bucket came from (not enumerable, so merges ignore it).
+    function tagSittingScoresheet(bucket, examKey, monthKey) {
+      Object.defineProperty(bucket, '__sitting', { value: { examKey, monthKey }, enumerable: false });
+      return bucket;
+    }
     function appendSyntheticScoresFromRootScoresheet(root, months, collected, seen) {
       Object.entries(root || {}).forEach(([topKey, topVal]) => {
         if (!topVal || typeof topVal !== 'object' || Array.isArray(topVal)) return;
-        const topMonth = canonicalMonthKey(topKey);
+        const topMonth = strictTopMonthKeyScoresheet(topKey);
         if (topMonth) {
           if (!months.includes(topMonth)) return;
           const directMonthly = normalizeScoresheetScoreBucket(topVal);
@@ -661,7 +678,7 @@
             const dedupe = `monthly::${topMonth}`;
             if (!seen.has(dedupe)) {
               seen.add(dedupe);
-              collected.push(directMonthly);
+              collected.push(tagSittingScoresheet(directMonthly, 'monthly', topMonth));
             }
             return;
           }
@@ -674,7 +691,7 @@
             const dedupe = `${normalizedExamKey}::${topMonth}`;
             if (seen.has(dedupe)) return;
             seen.add(dedupe);
-            collected.push(examScores);
+            collected.push(tagSittingScoresheet(examScores, normalizedExamKey, topMonth));
           });
           return;
         }
@@ -688,7 +705,7 @@
           const dedupe = `${topExamKey}::${resolvedMonth}`;
           if (seen.has(dedupe)) return;
           seen.add(dedupe);
-          collected.push(examScores);
+          collected.push(tagSittingScoresheet(examScores, topExamKey, resolvedMonth));
         });
       });
     }
@@ -770,6 +787,21 @@
       const candidates = [scoped];
       if (isSocrates && clean !== scoped) candidates.push(clean);
       return candidates;
+    }
+    // Exam average rules (shared/exam_average_rules.js): same filter as the report form.
+    async function applyExamAverageRulesScoresheet(collected, { year, className, aggregate }) {
+      if (!window.SomapExamRules) return collected;
+      try {
+        const records = collected.map((data) => ({ ...(data.__sitting || {}), data }));
+        const out = await window.SomapExamRules.filterForWindow(records, {
+          schoolId: currentSchoolId, year: String(year), className, stream: state.stream || '', aggregate,
+          read: async (p) => { const found = await readFirstExisting([p]); return found?.snap?.exists?.() ? found.snap.val() : null; }
+        });
+        return out.records.map((r) => r.data);
+      } catch (err) {
+        console.warn('[scoresheet] exam average rules skipped', err?.message || err);
+        return collected;
+      }
     }
     async function readFirstExisting(paths) {
       const db = getDB();
@@ -1143,7 +1175,7 @@
           if (!(snap && snap.exists && snap.exists())) continue;
           appendSyntheticScoresFromRootScoresheet(snap.val() || {}, months, collected, seen);
         }
-        return mergeScoresheetScoreMaps(collected);
+        return mergeScoresheetScoreMaps(await applyExamAverageRulesScoresheet(collected, { year, className, aggregate: normalizedExamKey }));
       }
 
       const variants = monthVariants(month);

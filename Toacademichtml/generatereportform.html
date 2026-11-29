@@ -40,6 +40,7 @@
   <script src="../js/finance_core.js"></script>
   <script src="../js/modules/class_teachers.js"></script>
   <script src="../shared/academic_annual.js"></script>
+  <script src="../shared/exam_average_rules.js"></script>
 
   <style>
     :root { color-scheme: only dark; }
@@ -4061,7 +4062,31 @@
         if (ai !== bi) return ai - bi;
         return String(a.examLabel || '').localeCompare(String(b.examLabel || ''));
       });
-      return records;
+      return applyExamAverageRules(records, { year, className, aggregate: key });
+    }
+
+    // Exam average rules (shared/exam_average_rules.js): leaves out the sittings an
+    // active rule excludes for this window. No active rule -> records unchanged.
+    async function applyExamAverageRules(records, { year, className, aggregate }) {
+      if (!window.SomapExamRules) return records;
+      try {
+        const out = await window.SomapExamRules.filterForWindow(records, {
+          schoolId: String(currentSchool?.id || '').trim(),
+          year: String(year),
+          className: normalizeDisplayClass(className),
+          stream: state.stream || '',
+          aggregate,
+          read: async (p) => {
+            const snap = await getSnapScopedOrLegacy(p);
+            return snap && snap.exists && snap.exists() ? snap.val() : null;
+          }
+        });
+        state.examRuleExcluded = out.excluded.map(e => e.key);
+        return out.records;
+      } catch (err) {
+        console.warn('[Report] exam average rules skipped', err?.message || err);
+        return records;
+      }
     }
 
     function mergeWindowRecords(records){
