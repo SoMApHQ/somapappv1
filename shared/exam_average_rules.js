@@ -161,7 +161,97 @@
     return filterRecords(records, { ...ctx, rules, aggregate: agg });
   }
 
-  const api = { RULES_PATH, AGGREGATES, todayIso, classKey, sittingKey, isActive, recordClassMean, filterRecords, loadRules, filterForWindow, _cache: cache };
+  // ---------- helpers for the director's rules manager (Toacademichtml/examrules.html) ----------
+
+  /** 'paused' | 'scheduled' | 'active' | 'expired' — for display; isActive() stays the gate. */
+  function ruleStatus(rule, now) {
+    if (!rule) return 'expired';
+    const today = todayIso(now);
+    if (rule.endDate && today >= String(rule.endDate)) return 'expired';
+    if (String(rule.status || 'active') !== 'active') return 'paused';
+    if (rule.startDate && today < String(rule.startDate)) return 'scheduled';
+    return 'active';
+  }
+
+  /** Union of the months the chosen aggregates average (Annual = Jan–Nov). */
+  function monthsForAggregates(aggregates) {
+    const A = global.SomapAcademicAnnual;
+    const picked = AGGREGATES.filter((a) => aggregates && aggregates[a]);
+    const set = new Set();
+    picked.forEach((a) => (A ? A.examMonthsForWindow(a) : []).forEach((m) => set.add(m)));
+    const order = A ? A.MONTHS : [];
+    return Array.from(set).sort((x, y) => order.indexOf(x) - order.indexOf(y));
+  }
+
+  /**
+   * Every sitting a class has in the given months, exactly as the report form
+   * collects them (same engine, same de-duplication), with its class mean.
+   * roots: raw /scores/{year}/{classCandidate} objects, in candidate order.
+   * Returns [{ key, examKey, label, month, mean, students }] best mean first.
+   */
+  function listSittings(roots, months, opts) {
+    const A = global.SomapAcademicAnnual;
+    if (!A) return [];
+    const records = [];
+    const seen = new Set();
+    (roots || []).forEach((root) => {
+      if (root && typeof root === 'object') A.appendSyntheticExamWindowRecords(root, months, records, seen, { registry: (opts && opts.registry) || [] });
+    });
+    return records.map((rec) => {
+      let students = 0;
+      Object.values(rec.data || {}).forEach((subjects) => {
+        const st = A.studentPercentFrom(Object.values(subjects || {}));
+        if (st && st.attemptedCount > 0) students += 1;
+      });
+      const mean = recordClassMean(rec);
+      return {
+        key: sittingKey(rec),
+        examKey: rec.examKey,
+        label: rec.examLabel || rec.examKey,
+        month: rec.monthKey,
+        mean: mean === null ? null : Math.round(mean * 100) / 100,
+        students,
+      };
+    }).sort((a, b) => (b.mean ?? -1) - (a.mean ?? -1));
+  }
+
+  function scopeClassKeys(rule) {
+    const scope = rule && rule.scope ? rule.scope : { type: 'school' };
+    if (scope.type !== 'classes') return null; // null = whole school
+    const list = Array.isArray(scope.classes) ? scope.classes : Object.values(scope.classes || {});
+    return new Set(list.map(classKey));
+  }
+
+  /**
+   * Two rules clash when both can be in force for the same school, year, aggregate,
+   * class and day — filterRecords would then use only one of them. Returns the
+   * clashing aggregates/classes, or null.
+   */
+  function rulesClash(a, b, now) {
+    if (!a || !b || a.id === b.id) return null;
+    if (ruleStatus(a, now) === 'expired' || ruleStatus(b, now) === 'expired') return null;
+    if (String(a.status || 'active') !== 'active' || String(b.status || 'active') !== 'active') return null;
+    if (String(a.year || '') !== String(b.year || '')) return null;
+    if (String(a.schoolId || '') !== String(b.schoolId || '')) return null;
+    const aggs = AGGREGATES.filter((g) => a.aggregates && a.aggregates[g] && b.aggregates && b.aggregates[g]);
+    if (!aggs.length) return null;
+    const aS = String(a.startDate || '0000-00-00');
+    const bS = String(b.startDate || '0000-00-00');
+    const aE = String(a.endDate || '9999-12-31');
+    const bE = String(b.endDate || '9999-12-31');
+    if (!(aS < bE && bS < aE)) return null;
+    const ka = scopeClassKeys(a);
+    const kb = scopeClassKeys(b);
+    let classes;
+    if (!ka && !kb) classes = ['whole school'];
+    else if (!ka) classes = Array.from(kb);
+    else if (!kb) classes = Array.from(ka);
+    else classes = Array.from(ka).filter((k) => kb.has(k));
+    if (!classes.length) return null;
+    return { aggregates: aggs, classes };
+  }
+
+  const api = { RULES_PATH, AGGREGATES, todayIso, classKey, sittingKey, isActive, recordClassMean, filterRecords, loadRules, filterForWindow, ruleStatus, monthsForAggregates, listSittings, rulesClash, _cache: cache };
   global.SomapExamRules = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 }(typeof window !== 'undefined' ? window : globalThis));

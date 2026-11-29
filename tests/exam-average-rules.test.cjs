@@ -56,4 +56,23 @@ A.appendSyntheticExamWindowRecords({
 }, A.examMonthsForWindow('annual'), out, new Set(), {});
 assert.deepStrictEqual(out.map(R.sittingKey).sort(), ['drill-2::Mar', 'joint-exams-penta-1::Apr', 'monthly::Feb', 'monthly::May']);
 
+// ---- director's rules manager helpers ----
+const at = (iso) => new Date(`${iso}T09:00:00Z`);
+assert.strictEqual(R.ruleStatus(rule, at('2026-12-01')), 'active');
+assert.strictEqual(R.ruleStatus(rule, at('2027-02-15')), 'expired');
+assert.strictEqual(R.ruleStatus(rule, at('2026-11-01')), 'scheduled');
+assert.strictEqual(R.ruleStatus({ ...rule, status: 'disabled' }, at('2026-12-01')), 'paused');
+assert.deepStrictEqual(R.monthsForAggregates({ midterm1: true }), ['Jan', 'Feb', 'Mar']);
+assert.deepStrictEqual(R.monthsForAggregates({ midterm1: true, midterm2: true }), ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Aug', 'Sep']);
+const other = { ...rule, id: 'o', scope: { type: 'classes', classes: ['class 4'] }, startDate: '2026-12-01', endDate: '2027-01-01' };
+assert.deepStrictEqual(R.rulesClash(rule, other, at('2026-11-29')), { aggregates: ['annual'], classes: ['CLASS4'] });
+assert.strictEqual(R.rulesClash(rule, { ...other, scope: { type: 'classes', classes: ['Class 5'] } }, at('2026-11-29')), null);
+assert.strictEqual(R.rulesClash(rule, { ...other, aggregates: { midterm2: true } }, at('2026-11-29')), null);
+assert.strictEqual(R.rulesClash(rule, { ...other, status: 'disabled' }, at('2026-11-29')), null);
+assert.strictEqual(R.rulesClash(rule, { ...other, startDate: '2027-02-15', endDate: '2027-03-01' }, at('2026-11-29')), null);
+assert.strictEqual(R.rulesClash(rule, { ...other, schoolId: 'other-school' }, at('2026-11-29')), null);
+assert.ok(R.rulesClash(rule, { ...other, scope: { type: 'school' } }, at('2026-11-29')));
+const listed = R.listSittings([{ monthly: { '02': { a: { english: s(40) }, b: { english: s(60) } } }, '05': { a: { english: s(90) } } }], R.monthsForAggregates({ annual: true }), {});
+assert.deepStrictEqual(listed.map((x) => [x.key, x.mean, x.students]), [['monthly::May', 90, 1], ['monthly::Feb', 50, 2]]);
+
 console.log('exam-average-rules OK');

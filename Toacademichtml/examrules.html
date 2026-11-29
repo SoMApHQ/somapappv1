@@ -1,0 +1,700 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Exam Average Rules · SoMAp</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script src="https://www.gstatic.com/firebasejs/9.6.10/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.6.10/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.6.10/firebase-database-compat.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+  <script src="../somapappv1multischool/js/context.js"></script>
+  <script src="../Todashboardhtml/yearContext.js"></script>
+  <script src="../shared/academic_annual.js"></script>
+  <script src="../shared/exam_average_rules.js"></script>
+  <style>
+    :root {
+      --ink: #0f172a; --muted: #64748b; --line: #e2e8f0; --bg: #f1f5f9; --card: #fff;
+      --brand: #4f46e5; --brand-soft: #eef2ff; --ok: #047857; --ok-soft: #d1fae5;
+      --bad: #b91c1c; --bad-soft: #fee2e2; --warn: #b45309; --warn-soft: #fef3c7;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: Poppins, system-ui, sans-serif; background: var(--bg); color: var(--ink); font-size: 14px; }
+    header { background: linear-gradient(120deg, #312e81, #4f46e5 55%, #0ea5e9); color: #fff; padding: 18px 20px 54px; }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 0 16px; }
+    .top { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .top a.back { color: #e0e7ff; text-decoration: none; font-size: 13px; }
+    h1 { margin: 6px 0 2px; font-size: 24px; font-weight: 700; }
+    .sub { color: #c7d2fe; font-size: 13px; max-width: 720px; }
+    .spacer { flex: 1; }
+    select, input[type=date], input[type=number], input[type=text], textarea {
+      font: inherit; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; background: #fff; color: var(--ink);
+    }
+    textarea { width: 100%; min-height: 54px; resize: vertical; }
+    header select { border: 0; }
+    main { margin-top: -38px; padding-bottom: 60px; }
+    .card { background: var(--card); border-radius: 16px; box-shadow: 0 1px 2px rgba(15,23,42,.06), 0 8px 24px rgba(15,23,42,.06); padding: 18px; margin-bottom: 16px; }
+    .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .btn { font: inherit; font-weight: 600; border: 0; border-radius: 10px; padding: 9px 14px; cursor: pointer; background: var(--brand); color: #fff; }
+    .btn.ghost { background: var(--brand-soft); color: var(--brand); }
+    .btn.plain { background: #f8fafc; color: var(--ink); border: 1px solid var(--line); }
+    .btn.danger { background: var(--bad-soft); color: var(--bad); }
+    .btn:disabled { opacity: .5; cursor: not-allowed; }
+    .btn.sm { padding: 6px 10px; font-size: 12.5px; }
+    .pill { display: inline-block; border-radius: 999px; padding: 2px 10px; font-size: 12px; font-weight: 600; }
+    .pill.active { background: var(--ok-soft); color: var(--ok); }
+    .pill.scheduled { background: #e0f2fe; color: #0369a1; }
+    .pill.paused { background: var(--warn-soft); color: var(--warn); }
+    .pill.expired { background: #e2e8f0; color: #475569; }
+    .rule h3 { margin: 6px 0 4px; font-size: 16px; }
+    .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 12px 0; }
+    .fact { background: #f8fafc; border-radius: 10px; padding: 8px 10px; }
+    .fact b { display: block; font-size: 13.5px; }
+    .fact span { color: var(--muted); font-size: 11.5px; text-transform: uppercase; letter-spacing: .04em; }
+    .muted { color: var(--muted); }
+    .small { font-size: 12.5px; }
+    .classgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; margin-top: 10px; }
+    .cls { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+    .cls h4 { margin: 0 0 4px; font-size: 14px; display: flex; justify-content: space-between; }
+    .chip { display: inline-block; background: var(--bad-soft); color: var(--bad); border-radius: 8px; padding: 1px 7px; font-size: 11.5px; margin: 2px 3px 0 0; }
+    .empty { text-align: center; padding: 26px; color: var(--muted); }
+    .step { border-top: 1px solid var(--line); padding: 14px 0; }
+    .step:first-of-type { border-top: 0; }
+    .step > label.h { display: block; font-weight: 600; margin-bottom: 8px; }
+    .step > label.h small { font-weight: 400; color: var(--muted); }
+    .opt { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 10px; padding: 7px 11px; margin: 0 6px 6px 0; cursor: pointer; background: #fff; }
+    .opt:has(input:checked) { border-color: var(--brand); background: var(--brand-soft); color: #3730a3; }
+    .mode { display: block; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-bottom: 8px; cursor: pointer; }
+    .mode:has(input:checked) { border-color: var(--brand); background: var(--brand-soft); }
+    .mode { padding-left: 38px; position: relative; }
+    .mode > input[type=radio] { position: absolute; left: 13px; top: 13px; margin: 0; }
+    .mode b { display: block; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #f1f5f9; }
+    th { color: var(--muted); font-weight: 500; font-size: 12px; }
+    tr.out td { color: var(--bad); }
+    tr.out td.name { text-decoration: line-through; text-decoration-color: rgba(185,28,28,.4); }
+    .bar { height: 6px; background: #e2e8f0; border-radius: 9px; overflow: hidden; min-width: 70px; }
+    .bar i { display: block; height: 100%; border-radius: 9px; }
+    details.clsprev { border: 1px solid var(--line); border-radius: 12px; margin-bottom: 8px; background: #fff; }
+    details.clsprev summary { cursor: pointer; padding: 10px 12px; font-weight: 600; display: flex; gap: 8px; align-items: center; }
+    details.clsprev summary .muted { font-weight: 400; }
+    details.clsprev .in { padding: 0 12px 10px; overflow-x: auto; }
+    .warnbox { background: var(--warn-soft); color: #78350f; border-radius: 10px; padding: 8px 12px; margin: 8px 0; font-size: 13px; }
+    .tag-new { background: #e0f2fe; color: #0369a1; border-radius: 6px; padding: 0 6px; font-size: 11px; margin-left: 4px; }
+    #gate { display: none; }
+    .loading { color: var(--muted); padding: 20px; text-align: center; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap">
+      <div class="top">
+        <a class="back" href="../dashboard.html">← Dashboard</a>
+        <span class="spacer"></span>
+        <label class="small" style="color:#e0e7ff">Year
+          <select id="yearSel"></select>
+        </label>
+      </div>
+      <h1>Exam Average Rules</h1>
+      <div class="sub"><span id="schoolName">School</span> · Choose which exams count in the Midterm, Terminal and Annual averages. Raw marks are never changed; every report card, parent/SMS link, scoresheet and Top Students list follows the same rule, and each rule switches itself off on its end date.</div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div id="gate" class="card empty">Only the school director's account can manage exam average rules.</div>
+
+    <div id="app" style="display:none">
+      <div class="card">
+        <div class="row">
+          <div>
+            <div style="font-weight:600;font-size:16px">Rules for <span id="yearLabel"></span></div>
+            <div class="muted small" id="rulesSummary">Loading…</div>
+          </div>
+          <span class="spacer"></span>
+          <button class="btn" id="newRuleBtn">+ New rule</button>
+        </div>
+      </div>
+      <div id="rulesList"><div class="loading">Loading rules…</div></div>
+      <div id="otherYears" class="muted small" style="margin:4px 4px 16px"></div>
+
+      <div id="editor" class="card" style="display:none">
+        <div class="row">
+          <div style="font-weight:700;font-size:17px" id="editorTitle">New rule</div>
+          <span class="spacer"></span>
+          <button class="btn plain sm" id="cancelEdit">Cancel</button>
+        </div>
+
+        <div class="step">
+          <label class="h">1. Name <small>— what the rule is for (parents never see this)</small></label>
+          <textarea id="fNote" placeholder="e.g. Annual 2026 leaves out exams the class failed"></textarea>
+        </div>
+
+        <div class="step">
+          <label class="h">2. Which averages does it change?</label>
+          <label class="opt"><input type="checkbox" name="agg" value="midterm1" /> Midterm 1 <small class="muted">(Jan–Mar)</small></label>
+          <label class="opt"><input type="checkbox" name="agg" value="endterm" /> Terminal <small class="muted">(Jan–May)</small></label>
+          <label class="opt"><input type="checkbox" name="agg" value="midterm2" /> Midterm 2 <small class="muted">(Jan–Sep)</small></label>
+          <label class="opt"><input type="checkbox" name="agg" value="annual" /> Annual <small class="muted">(Jan–Nov)</small></label>
+          <div class="muted small">Single monthly/exam results are never changed — only these averages.</div>
+        </div>
+
+        <div class="step">
+          <label class="h">3. Which classes?</label>
+          <label class="opt"><input type="radio" name="scope" value="school" /> Whole school</label>
+          <label class="opt"><input type="radio" name="scope" value="classes" /> Chosen classes</label>
+          <div id="classPick" style="margin-top:8px"></div>
+          <div class="muted small">Positions are ranked per class, so a rule always covers a whole class (all its streams together).</div>
+        </div>
+
+        <div class="step">
+          <label class="h">4. Which exams count?</label>
+          <label class="mode"><input type="radio" name="mode" value="all" /> <b>Count every exam</b>
+            <span class="muted small">Normal calculation. Use this to record a decision or to switch a class back to normal.</span></label>
+          <label class="mode"><input type="radio" name="mode" value="threshold" /> <b>Automatic — leave out exams where the class average is below <input type="number" id="fThreshold" min="1" max="100" step="1" value="60" style="width:70px" />%</b>
+            <span class="muted small">Re-checked every time a report opens, so later mark corrections can move an exam in or out.</span></label>
+          <label class="mode"><input type="radio" name="mode" value="fixed" /> <b>Fixed list — I choose the exams</b>
+            <span class="muted small">Starts from the threshold above; tick or untick any exam below. Saved as a frozen list, so later mark edits don't change it.</span></label>
+        </div>
+
+        <div class="step">
+          <label class="h">5. When? <small>— averages return to normal automatically on the end date</small></label>
+          <div class="row">
+            <label>Starts <input type="date" id="fStart" /></label>
+            <label>Ends (back to normal) <input type="date" id="fEnd" /></label>
+          </div>
+        </div>
+
+        <div class="step">
+          <div class="row">
+            <label class="h" style="margin:0">6. Check the exams, class by class</label>
+            <span class="spacer"></span>
+            <button class="btn ghost sm" id="previewBtn">Load / refresh exams</button>
+          </div>
+          <div id="preview" class="muted small" style="margin-top:8px">Press “Load exams” to see every exam each class sat in the chosen period, ranked by class average.</div>
+        </div>
+
+        <div class="step row">
+          <span class="spacer"></span>
+          <button class="btn plain" id="cancelEdit2">Cancel</button>
+          <button class="btn" id="saveBtn">Save rule</button>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script>
+  (function () {
+    'use strict';
+    const DIRECTOR_EMAILS = new Set(['socratesschool2020@gmail.com']);
+    const R = window.SomapExamRules;
+    const A = window.SomapAcademicAnnual;
+    const AGG_LABEL = { midterm1: 'Midterm 1', endterm: 'Terminal', midterm2: 'Midterm 2', annual: 'Annual' };
+    const MODE_LABEL = { all: 'Count every exam', threshold: 'Automatic below', snapshot: 'Fixed list', manual: 'Fixed list (hand-picked)' };
+    const STANDARD = ['Baby Class', 'Middle Class', 'Pre-Unit', 'Class 1', 'Class 2', 'Class 3', 'Class 4', 'Class 5', 'Class 6', 'Class 7'];
+    const $ = (id) => document.getElementById(id);
+    const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+    const firebaseConfig = {
+      apiKey: 'AIzaSyBhONntRE_aRsU0y1YcPZzWud3CBfwH_a8',
+      authDomain: 'somaptestt.firebaseapp.com',
+      databaseURL: 'https://somaptestt-default-rtdb.firebaseio.com',
+      projectId: 'somaptestt',
+      storageBucket: 'somaptestt.appspot.com',
+      messagingSenderId: '105526245138',
+      appId: '1:105526245138:web:b8e7c0cb82a46e861965cb',
+    };
+    if (!firebase.apps.length) firebase.initializeApp(firebaseConfig);
+    const db = firebase.database();
+    const auth = firebase.auth();
+
+    const school = window.SOMAP && SOMAP.getSchool && SOMAP.getSchool();
+    if (!school || !school.id) { window.location.href = '../somapappv1multischool/multischool.html'; return; }
+    const P = (p) => SOMAP.P(p);
+
+    const S = {
+      user: null, year: '', rules: [], classes: [], registry: [],
+      roots: new Map(),      // `${year}|${class}` -> [raw roots]
+      editing: null,         // rule being edited (null = new)
+      ticks: {},             // class -> { sittingKey: true(counted)|false(left out) }
+      touched: false,        // director changed a tick by hand
+      sittings: {},          // class -> listSittings()
+    };
+
+    // ---------- formatting ----------
+    function fmtDate(iso) {
+      if (!iso) return '—';
+      const d = new Date(`${iso}T00:00:00`);
+      return isNaN(d) ? iso : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+    }
+    function daysUntil(iso) {
+      if (!iso) return null;
+      const a = new Date(`${R.todayIso()}T00:00:00`), b = new Date(`${iso}T00:00:00`);
+      return Math.round((b - a) / 86400000);
+    }
+    function addDays(iso, n) {
+      const d = new Date(`${iso}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10);
+    }
+    function aggText(rule) { return R.AGGREGATES.filter((a) => rule.aggregates && rule.aggregates[a]).map((a) => AGG_LABEL[a]).join(', ') || '—'; }
+    function scopeList(rule) {
+      const sc = rule.scope || { type: 'school' };
+      if (sc.type !== 'classes') return null;
+      return Array.isArray(sc.classes) ? sc.classes : Object.values(sc.classes || {});
+    }
+    function scopeText(rule) { const l = scopeList(rule); return l ? (l.length === S.classes.length && l.length > 3 ? `All ${l.length} classes` : l.join(', ')) : 'Whole school'; }
+    function modeText(rule) {
+      if (rule.mode === 'threshold') return `Automatic: below ${rule.threshold}%`;
+      if (rule.mode === 'snapshot') return `Fixed list (below ${rule.threshold ?? 60}%)`;
+      return MODE_LABEL[rule.mode] || rule.mode || '—';
+    }
+    function ruleTitle(rule) {
+      const n = String(rule.title || rule.note || '').split(/[.\n]/)[0].trim();
+      return n || `${aggText(rule)} ${rule.year}`;
+    }
+    function meanColor(m, t) { if (m === null) return '#94a3b8'; if (m < t) return '#ef4444'; if (m < t + 10) return '#f59e0b'; return '#10b981'; }
+
+    // ---------- data ----------
+    async function readVal(path) { const snap = await db.ref(P(path)).once('value'); return snap.exists() ? snap.val() : null; }
+
+    async function loadRules() {
+      const raw = (await readVal(R.RULES_PATH)) || {};
+      S.allRules = Object.entries(raw).map(([id, r]) => ({ ...(r || {}), id }))
+        .sort((a, b) => Number(a.createdAt || 0) - Number(b.createdAt || 0));
+    }
+
+    async function loadClasses(year) {
+      let keys = [];
+      try {
+        const token = await auth.currentUser.getIdToken();
+        const url = `${firebaseConfig.databaseURL}/${P(`scores/${year}`)}.json?shallow=true&auth=${encodeURIComponent(token)}`;
+        const res = await fetch(url);
+        if (res.ok) keys = Object.keys((await res.json()) || {});
+      } catch (err) { console.warn('[ExamRulesAdmin] class list fallback', err); }
+      const byKey = new Map();
+      keys.forEach((k) => {
+        const name = /^\d+$/.test(k) ? `Class ${k}` : k;
+        const ck = R.classKey(name);
+        if (!byKey.has(ck)) byKey.set(ck, STANDARD.find((s) => R.classKey(s) === ck) || name);
+      });
+      STANDARD.forEach((s) => { const ck = R.classKey(s); if (!byKey.has(ck)) byKey.set(ck, s); });
+      const order = (n) => { const i = STANDARD.findIndex((s) => R.classKey(s) === R.classKey(n)); return i < 0 ? 99 : i; };
+      S.classes = Array.from(byKey.values()).sort((a, b) => order(a) - order(b) || a.localeCompare(b));
+    }
+
+    async function classRoots(cls) {
+      const key = `${S.year}|${cls}`;
+      if (S.roots.has(key)) return S.roots.get(key);
+      const p = Promise.all(A.getClassCandidates(cls).map((c) => readVal(`scores/${S.year}/${c}`).catch(() => null)))
+        .then((list) => list.filter(Boolean));
+      S.roots.set(key, p);
+      return p;
+    }
+
+    async function loadRegistry() {
+      try {
+        const raw = await readVal('academic/customExamRegistry');
+        S.registry = Array.isArray(raw) ? raw.filter(Boolean) : Object.values(raw || {});
+      } catch (_) { S.registry = []; }
+    }
+
+    // ---------- list ----------
+    function renderList() {
+      const rules = S.allRules.filter((r) => String(r.year) === String(S.year));
+      $('yearLabel').textContent = S.year;
+      const counts = rules.reduce((m, r) => { const s = R.ruleStatus(r); m[s] = (m[s] || 0) + 1; return m; }, {});
+      $('rulesSummary').textContent = rules.length
+        ? ['active', 'scheduled', 'paused', 'expired'].filter((s) => counts[s]).map((s) => `${counts[s]} ${s}`).join(' · ')
+        : 'No rules — every exam counts normally.';
+      const others = S.allRules.filter((r) => String(r.year) !== String(S.year));
+      const yrs = Array.from(new Set(others.map((r) => r.year))).sort();
+      $('otherYears').textContent = yrs.length ? `Other years with rules: ${yrs.join(', ')} (change the year above).` : '';
+      const box = $('rulesList');
+      if (!rules.length) { box.innerHTML = `<div class="card empty">No exam average rules for ${esc(S.year)}. Press “+ New rule” to leave exams out of an average.</div>`; return; }
+      box.innerHTML = rules.map((r) => {
+        const st = R.ruleStatus(r);
+        const left = daysUntil(r.endDate);
+        const endNote = st === 'expired' ? 'ended — normal averages again' : (left !== null ? `back to normal in ${left} day${left === 1 ? '' : 's'}` : 'no end date');
+        const clsCount = Object.values(r.classes || {}).reduce((n, c) => n + Object.keys((c && c.excluded) || {}).length, 0);
+        return `<div class="card rule" data-id="${esc(r.id)}">
+          <div class="row"><span class="pill ${st}">${st[0].toUpperCase() + st.slice(1)}</span>
+            <span class="muted small">Rule ${esc(r.id)}</span><span class="spacer"></span>
+            <button class="btn ghost sm" data-act="view">View exams</button>
+            ${st !== 'expired' ? '<button class="btn plain sm" data-act="edit">Edit</button>' : '<button class="btn plain sm" data-act="copy">Copy as new</button>'}
+            ${st === 'expired' ? '' : (String(r.status || 'active') === 'active' ? '<button class="btn plain sm" data-act="pause">Pause</button>' : '<button class="btn plain sm" data-act="resume">Resume</button>')}
+            ${st === 'expired' ? '' : '<button class="btn danger sm" data-act="end">End now</button>'}
+          </div>
+          <h3>${esc(ruleTitle(r))}</h3>
+          ${(() => { const rest = String(r.note || '').slice(ruleTitle(r).length).replace(/^[.s]+/, ''); return rest ? `<div class="muted small">${esc(rest)}</div>` : ''; })()}
+          <div class="facts">
+            <div class="fact"><span>Averages</span><b>${esc(aggText(r))}</b></div>
+            <div class="fact"><span>Classes</span><b>${esc(scopeText(r))}</b></div>
+            <div class="fact"><span>Exams counted</span><b>${esc(modeText(r))}</b></div>
+            <div class="fact"><span>From</span><b>${esc(fmtDate(r.startDate))}</b></div>
+            <div class="fact"><span>Until</span><b>${esc(fmtDate(r.endDate))}</b><span style="text-transform:none">${esc(endNote)}</span></div>
+            ${r.mode === 'snapshot' || r.mode === 'manual' ? `<div class="fact"><span>Left out</span><b>${clsCount} exam sitting${clsCount === 1 ? '' : 's'}</b></div>` : ''}
+          </div>
+          <div class="viewbox"></div>
+        </div>`;
+      }).join('');
+    }
+
+    async function viewRule(card, rule) {
+      const box = card.querySelector('.viewbox');
+      if (box.innerHTML) { box.innerHTML = ''; return; }
+      const fixed = rule.mode === 'snapshot' || rule.mode === 'manual';
+      const classes = scopeList(rule) || S.classes;
+      if (fixed) {
+        box.innerHTML = `<div class="classgrid">${classes.map((cls) => {
+          const b = Object.entries(rule.classes || {}).find(([n]) => R.classKey(n) === R.classKey(cls))?.[1] || {};
+          const ex = Object.entries(b.excluded || {}).sort((x, y) => (y[1].mean ?? 0) - (x[1].mean ?? 0));
+          const inc = Object.keys(b.included || {}).length;
+          return `<div class="cls"><h4>${esc(cls)}<span class="muted small">${inc} counted · ${ex.length} left out</span></h4>
+            ${ex.length ? ex.map(([k, v]) => `<span class="chip" title="${esc(k)}">${esc(v.label || k)} ${esc(v.month || '')} · ${Number(v.mean).toFixed(1)}%</span>`).join('') : '<span class="muted small">Every exam counts.</span>'}
+          </div>`;
+        }).join('')}</div>`;
+        return;
+      }
+      if (rule.mode === 'all') { box.innerHTML = '<div class="muted small">Every exam counts for these classes.</div>'; return; }
+      box.innerHTML = '<div class="loading">Checking today’s class averages…</div>';
+      const months = R.monthsForAggregates(rule.aggregates);
+      const parts = await Promise.all(classes.map(async (cls) => {
+        const list = R.listSittings(await classRoots(cls), months, { registry: S.registry });
+        const out = list.filter((s) => s.mean !== null && s.mean < Number(rule.threshold));
+        return `<div class="cls"><h4>${esc(cls)}<span class="muted small">${list.length - out.length} counted · ${out.length} left out</span></h4>
+          ${out.length ? out.map((s) => `<span class="chip">${esc(s.label)} ${esc(s.month)} · ${s.mean.toFixed(1)}%</span>`).join('') : '<span class="muted small">Every exam counts.</span>'}</div>`;
+      }));
+      box.innerHTML = `<div class="classgrid">${parts.join('')}</div>`;
+    }
+
+    // ---------- writes ----------
+    function stamp() { return { updatedAt: firebase.database.ServerValue.TIMESTAMP, updatedBy: S.user.email }; }
+    async function logHistory(id, action, extra) {
+      await db.ref(P(`${R.RULES_PATH}/${id}/history`)).push({ at: firebase.database.ServerValue.TIMESTAMP, by: S.user.email, action, ...(extra || {}) });
+    }
+    function clashWith(rule) {
+      for (const other of S.allRules) {
+        const c = R.rulesClash(rule, other);
+        if (c) return { other, c };
+      }
+      return null;
+    }
+    function clashMessage(hit) {
+      return `It overlaps “${esc(ruleTitle(hit.other))}” (${esc(hit.c.aggregates.map((a) => AGG_LABEL[a]).join(', '))}; ${esc(hit.c.classes.join(', '))}) on the same dates. Only one rule can decide a class’s average at a time — pause or end that one first, or change the classes/dates.`;
+    }
+
+    async function quickAction(rule, act) {
+      const today = R.todayIso();
+      if (act === 'pause') {
+        const ok = await Swal.fire({ icon: 'question', title: 'Pause this rule?', html: 'Averages go back to counting every exam until you press Resume.', showCancelButton: true, confirmButtonText: 'Pause' });
+        if (!ok.isConfirmed) return;
+        await db.ref(P(`${R.RULES_PATH}/${rule.id}`)).update({ status: 'disabled', ...stamp() });
+        await logHistory(rule.id, 'paused');
+      } else if (act === 'resume') {
+        const hit = clashWith({ ...rule, status: 'active' });
+        if (hit) { Swal.fire({ icon: 'warning', title: 'Cannot resume', html: clashMessage(hit) }); return; }
+        await db.ref(P(`${R.RULES_PATH}/${rule.id}`)).update({ status: 'active', ...stamp() });
+        await logHistory(rule.id, 'resumed');
+      } else if (act === 'end') {
+        const ok = await Swal.fire({ icon: 'warning', title: 'End this rule today?', html: `From today (${esc(fmtDate(today))}) every exam counts again for these averages. The rule stays in the list as ended.`, showCancelButton: true, confirmButtonText: 'End now', confirmButtonColor: '#b91c1c' });
+        if (!ok.isConfirmed) return;
+        const upd = { endDate: today, ...stamp() };
+        if (rule.startDate && rule.startDate > today) upd.startDate = today;
+        await db.ref(P(`${R.RULES_PATH}/${rule.id}`)).update(upd);
+        await logHistory(rule.id, 'ended', { previousEndDate: rule.endDate || null });
+      }
+      await refresh();
+      Swal.fire({ icon: 'success', title: 'Saved', timer: 1300, showConfirmButton: false });
+    }
+
+    // ---------- editor ----------
+    function setRadio(name, value) { document.querySelectorAll(`input[name=${name}]`).forEach((i) => { i.checked = i.value === value; }); }
+    function getRadio(name) { return document.querySelector(`input[name=${name}]:checked`)?.value || ''; }
+    function editorMode() { return getRadio('mode'); }
+    function chosenAggregates() { const o = {}; document.querySelectorAll('input[name=agg]:checked').forEach((i) => { o[i.value] = true; }); return o; }
+    function chosenClasses() {
+      if (getRadio('scope') !== 'classes') return S.classes.slice();
+      return Array.from(document.querySelectorAll('input[name=cls]:checked')).map((i) => i.value);
+    }
+
+    function openEditor(rule, asCopy) {
+      S.editing = rule && !asCopy ? rule : null;
+      S.ticks = {}; S.sittings = {}; S.touched = false;
+      $('editorTitle').textContent = S.editing ? 'Edit rule' : (asCopy ? 'New rule (copied)' : 'New rule');
+      $('fNote').value = rule ? (rule.note || rule.title || '') : '';
+      document.querySelectorAll('input[name=agg]').forEach((i) => { i.checked = rule ? Boolean(rule.aggregates && rule.aggregates[i.value]) : i.value === 'annual'; });
+      const list = rule ? scopeList(rule) : null;
+      setRadio('scope', list ? 'classes' : 'school');
+      $('classPick').innerHTML = S.classes.map((c) => `<label class="opt"><input type="checkbox" name="cls" value="${esc(c)}" ${!list || list.some((x) => R.classKey(x) === R.classKey(c)) ? 'checked' : ''}/> ${esc(c)}</label>`).join('');
+      syncScope();
+      const mode = rule ? (rule.mode === 'snapshot' || rule.mode === 'manual' ? 'fixed' : rule.mode) : 'fixed';
+      setRadio('mode', mode);
+      $('fThreshold').value = rule && rule.threshold ? rule.threshold : 60;
+      const today = R.todayIso();
+      $('fStart').value = rule && !asCopy ? (rule.startDate || today) : today;
+      $('fEnd').value = rule && !asCopy ? (rule.endDate || '') : '';
+      if (rule && S.editing && (rule.mode === 'snapshot' || rule.mode === 'manual')) {
+        Object.entries(rule.classes || {}).forEach(([cls, b]) => {
+          const name = S.classes.find((c) => R.classKey(c) === R.classKey(cls)) || cls;
+          const t = {};
+          Object.keys((b && b.included) || {}).forEach((k) => { t[k] = true; });
+          Object.keys((b && b.excluded) || {}).forEach((k) => { t[k] = false; });
+          S.ticks[name] = t;
+        });
+        S.touched = rule.mode === 'manual';
+      }
+      $('preview').innerHTML = 'Press “Load / refresh exams” to see every exam each class sat in the chosen period, ranked by class average.';
+      $('editor').style.display = '';
+      $('editor').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      if (rule) loadPreview();
+    }
+    function closeEditor() { $('editor').style.display = 'none'; S.editing = null; }
+    function syncScope() { $('classPick').style.display = getRadio('scope') === 'classes' ? '' : 'none'; }
+
+    async function loadPreview() {
+      const aggs = chosenAggregates();
+      const months = R.monthsForAggregates(aggs);
+      const box = $('preview');
+      if (!months.length) { box.innerHTML = '<div class="warnbox">Choose at least one average in step 2.</div>'; return; }
+      const classes = chosenClasses();
+      if (!classes.length) { box.innerHTML = '<div class="warnbox">Choose at least one class in step 3.</div>'; return; }
+      box.innerHTML = `<div class="loading">Reading ${classes.length} class${classes.length === 1 ? '' : 'es'}’ marks…</div>`;
+      await Promise.all(classes.map(async (cls) => { S.sittings[cls] = R.listSittings(await classRoots(cls), months, { registry: S.registry }); }));
+      renderPreview();
+    }
+
+    function defaultCounted(s, t) { return !(s.mean !== null && s.mean < t); }
+    function isCounted(cls, s) {
+      const mode = editorMode();
+      const t = Number($('fThreshold').value) || 60;
+      if (mode === 'all') return true;
+      if (mode === 'threshold') return defaultCounted(s, t);
+      const tick = S.ticks[cls] && S.ticks[cls][s.key];
+      return typeof tick === 'boolean' ? tick : defaultCounted(s, t);
+    }
+
+    function renderPreview() {
+      const box = $('preview');
+      const classes = chosenClasses().filter((c) => S.sittings[c]);
+      if (!classes.length) { box.innerHTML = ''; return; }
+      const mode = editorMode();
+      const t = Number($('fThreshold').value) || 60;
+      const fixed = mode === 'fixed';
+      const zero = [];
+      const html = classes.map((cls) => {
+        const list = S.sittings[cls];
+        const counted = list.filter((s) => isCounted(cls, s)).length;
+        if (list.length && !counted) zero.push(cls);
+        const rows = list.map((s, i) => {
+          const on = isCounted(cls, s);
+          const known = S.ticks[cls] && typeof S.ticks[cls][s.key] === 'boolean';
+          const isNew = S.editing && fixed && S.ticks[cls] && Object.keys(S.ticks[cls]).length && !known;
+          const w = Math.max(2, Math.min(100, s.mean ?? 0));
+          return `<tr class="${on ? '' : 'out'}">
+            <td>${i + 1}</td>
+            <td class="name">${esc(s.label)}${isNew ? '<span class="tag-new" title="Not in the saved list — it counts unless you untick it">new</span>' : ''}</td>
+            <td>${esc(A.MONTH_LABELS[s.month] || s.month)}</td>
+            <td style="width:160px"><div class="row" style="gap:6px;flex-wrap:nowrap"><div class="bar" style="flex:1"><i style="width:${w}%;background:${meanColor(s.mean, t)}"></i></div><b>${s.mean === null ? '—' : s.mean.toFixed(1) + '%'}</b></div></td>
+            <td class="muted">${s.students}</td>
+            <td>${fixed ? `<label class="opt" style="margin:0;padding:3px 8px"><input type="checkbox" data-cls="${esc(cls)}" data-key="${esc(s.key)}" ${on ? 'checked' : ''}/> ${on ? 'Counts' : 'Left out'}</label>` : (on ? '<span class="pill active">Counts</span>' : '<span class="pill paused" style="background:var(--bad-soft);color:var(--bad)">Left out</span>')}</td>
+          </tr>`;
+        }).join('');
+        return `<details class="clsprev" ${classes.length <= 2 ? 'open' : ''}>
+          <summary>${esc(cls)} <span class="muted small">${counted} of ${list.length} exam${list.length === 1 ? '' : 's'} counted</span>
+            ${list.length && !counted ? '<span class="pill paused">nothing counted</span>' : ''}</summary>
+          <div class="in">${list.length ? `<table><thead><tr><th>#</th><th>Exam</th><th>Month</th><th>Class average</th><th>Pupils</th><th>${fixed ? 'Count it?' : 'Result'}</th></tr></thead><tbody>${rows}</tbody></table>` : '<div class="muted small">No marks saved for this period yet.</div>'}</div>
+        </details>`;
+      }).join('');
+      box.innerHTML = (zero.length ? `<div class="warnbox">⚠ No exam would count for ${esc(zero.join(', '))}. Their average would be empty — tick at least one exam, or leave the class out of the rule.</div>` : '') + html;
+    }
+
+    function buildRule() {
+      const aggregates = chosenAggregates();
+      const mode = editorMode();
+      const t = Number($('fThreshold').value);
+      const errors = [];
+      if (!Object.keys(aggregates).length) errors.push('Choose at least one average (step 2).');
+      const scopeType = getRadio('scope');
+      const classes = chosenClasses();
+      if (scopeType === 'classes' && !classes.length) errors.push('Choose at least one class (step 3).');
+      if (!mode) errors.push('Choose which exams count (step 4).');
+      if ((mode === 'threshold' || mode === 'fixed') && !(t > 0 && t <= 100)) errors.push('The threshold must be between 1 and 100%.');
+      const startDate = $('fStart').value;
+      const endDate = $('fEnd').value;
+      if (!startDate) errors.push('Choose a start date (step 5).');
+      if (!endDate) errors.push('Choose the end date — the day averages return to normal (step 5).');
+      if (startDate && endDate && endDate <= startDate) errors.push('The end date must be after the start date.');
+      if (endDate && endDate <= R.todayIso()) errors.push('The end date has already passed — the rule would never apply.');
+      if (mode === 'fixed') {
+        const missing = classes.filter((c) => !S.sittings[c]);
+        if (missing.length) errors.push('Press “Load / refresh exams” (step 6) so the fixed list can be saved for every class.');
+      }
+      if (errors.length) return { errors };
+      const base = S.editing || {};
+      const id = base.id || `${school.id}-${S.year}-${Object.keys(aggregates).join('-')}-${Date.now().toString(36)}`.replace(/[.#$[\]/]/g, '-').toLowerCase();
+      const rule = {
+        ...base,
+        id,
+        schoolId: school.id,
+        schoolName: school.name || base.schoolName || school.id,
+        year: String(S.year),
+        aggregates,
+        scope: scopeType === 'classes' ? { type: 'classes', classes } : { type: 'school' },
+        unit: 'sitting',
+        startDate, endDate,
+        status: base.status || 'active',
+        note: $('fNote').value.trim(),
+      };
+      delete rule.history;
+      delete rule.title;
+      if (mode === 'all' || mode === 'threshold') {
+        rule.mode = mode;
+        if (mode === 'threshold') rule.threshold = t; else delete rule.threshold;
+        delete rule.classes;
+      } else {
+        rule.threshold = t;
+        const out = {};
+        let handPicked = false;
+        classes.forEach((cls) => {
+          const list = S.sittings[cls] || [];
+          const included = {}, excluded = {};
+          list.forEach((s, i) => {
+            if (/[.#$[\]/]/.test(s.key)) return;
+            const meta = { label: s.label, month: s.month, mean: s.mean, rank: i + 1, students: s.students };
+            const on = isCounted(cls, s);
+            if (on !== defaultCounted(s, t)) handPicked = true;
+            (on ? included : excluded)[s.key] = meta;
+          });
+          // Keep frozen entries for sittings that have no marks any more, so the saved decision is not lost.
+          const prev = Object.entries(base.classes || {}).find(([n]) => R.classKey(n) === R.classKey(cls))?.[1] || {};
+          Object.entries(prev.excluded || {}).forEach(([k, v]) => { if (!included[k] && !excluded[k] && S.ticks[cls]?.[k] !== true) excluded[k] = v; });
+          out[cls] = { included, excluded, sittings: list.length };
+        });
+        rule.mode = handPicked ? 'manual' : 'snapshot';
+        rule.classes = out;
+      }
+      return { rule };
+    }
+
+    async function save() {
+      const { rule, errors } = buildRule();
+      if (errors) { Swal.fire({ icon: 'warning', title: 'Almost there', html: errors.map(esc).join('<br>') }); return; }
+      const hit = clashWith(rule);
+      if (hit) { Swal.fire({ icon: 'warning', title: 'Two rules would overlap', html: clashMessage(hit) }); return; }
+      const leftOut = rule.classes ? Object.values(rule.classes).reduce((n, c) => n + Object.keys(c.excluded).length, 0) : null;
+      const zero = rule.classes ? Object.entries(rule.classes).filter(([, c]) => c.sittings && !Object.keys(c.included).length).map(([n]) => n) : [];
+      const ok = await Swal.fire({
+        icon: 'question',
+        title: S.editing ? 'Save changes?' : 'Create this rule?',
+        html: `<div style="text-align:left;font-size:14px;line-height:1.6">
+          <b>Averages:</b> ${esc(aggText(rule))}<br>
+          <b>Classes:</b> ${esc(scopeText(rule))}<br>
+          <b>Exams:</b> ${esc(modeText(rule))}${leftOut !== null ? ` — ${leftOut} sitting${leftOut === 1 ? '' : 's'} left out` : ''}<br>
+          <b>From</b> ${esc(fmtDate(rule.startDate))} <b>until</b> ${esc(fmtDate(rule.endDate))} (then back to normal)<br>
+          ${zero.length ? `<span style="color:#b91c1c">⚠ Nothing would count for ${esc(zero.join(', '))}.</span><br>` : ''}
+          <span style="color:#64748b">Report cards, parent/SMS links, scoresheets and Top Students use it the next time they open. Raw marks are not changed.</span></div>`,
+        showCancelButton: true,
+        confirmButtonText: 'Save rule',
+      });
+      if (!ok.isConfirmed) return;
+      const btn = $('saveBtn'); btn.disabled = true;
+      try {
+        const payload = { ...rule, ...stamp() };
+        if (!S.editing) { payload.createdAt = firebase.database.ServerValue.TIMESTAMP; payload.createdBy = S.user.email; }
+        const ref = db.ref(P(`${R.RULES_PATH}/${rule.id}`));
+        if (S.editing) {
+          // set() would wipe history; write every field except it.
+          const prev = S.editing;
+          const upd = { ...payload };
+          ['classes', 'threshold'].forEach((k) => { if (!(k in payload) && k in prev) upd[k] = null; });
+          await ref.update(upd);
+        } else {
+          await ref.set(payload);
+        }
+        await logHistory(rule.id, S.editing ? 'edited' : 'created', { mode: rule.mode, startDate: rule.startDate, endDate: rule.endDate });
+        closeEditor();
+        await refresh();
+        Swal.fire({ icon: 'success', title: 'Rule saved', timer: 1500, showConfirmButton: false });
+      } catch (err) {
+        console.error(err);
+        Swal.fire({ icon: 'error', title: 'Could not save', text: err?.message || String(err) });
+      } finally { btn.disabled = false; }
+    }
+
+    // ---------- wiring ----------
+    async function refresh() { await loadRules(); renderList(); }
+
+    function bind() {
+      $('newRuleBtn').onclick = () => openEditor(null);
+      $('cancelEdit').onclick = closeEditor;
+      $('cancelEdit2').onclick = closeEditor;
+      $('saveBtn').onclick = save;
+      $('previewBtn').onclick = loadPreview;
+      document.querySelectorAll('input[name=scope]').forEach((i) => i.addEventListener('change', () => { syncScope(); renderPreview(); }));
+      document.querySelectorAll('input[name=mode]').forEach((i) => i.addEventListener('change', renderPreview));
+      document.querySelectorAll('input[name=agg]').forEach((i) => i.addEventListener('change', () => { S.sittings = {}; $('preview').innerHTML = '<div class="warnbox">Averages changed — press “Load / refresh exams”.</div>'; }));
+      $('classPick').addEventListener('change', () => { if (Object.keys(S.sittings).length) loadPreview(); });
+      $('fThreshold').addEventListener('input', () => { if (!S.touched) S.ticks = {}; renderPreview(); });
+      $('preview').addEventListener('change', (e) => {
+        const cb = e.target.closest('input[data-key]');
+        if (!cb) return;
+        const cls = cb.dataset.cls;
+        S.ticks[cls] = S.ticks[cls] || {};
+        S.ticks[cls][cb.dataset.key] = cb.checked;
+        S.touched = true;
+        const open = Array.from(document.querySelectorAll('details.clsprev')).map((d) => d.open);
+        renderPreview();
+        document.querySelectorAll('details.clsprev').forEach((d, i) => { d.open = open[i]; });
+      });
+      $('rulesList').addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-act]');
+        if (!btn) return;
+        const card = btn.closest('.rule');
+        const rule = S.allRules.find((r) => r.id === card.dataset.id);
+        if (!rule) return;
+        const act = btn.dataset.act;
+        if (act === 'view') viewRule(card, rule);
+        else if (act === 'edit') openEditor(rule);
+        else if (act === 'copy') openEditor(rule, true);
+        else quickAction(rule, act).catch((err) => Swal.fire({ icon: 'error', title: 'Could not save', text: err?.message || String(err) }));
+      });
+      $('yearSel').addEventListener('change', async () => {
+        S.year = $('yearSel').value;
+        closeEditor();
+        await loadClasses(S.year);
+        renderList();
+      });
+    }
+
+    function fillYears() {
+      const ctxYear = (window.somapYearContext && somapYearContext.getSelectedYear && somapYearContext.getSelectedYear()) || String(new Date().getFullYear());
+      const now = new Date().getFullYear();
+      const years = [];
+      for (let y = now + 1; y >= 2025; y -= 1) years.push(String(y));
+      if (!years.includes(ctxYear)) years.push(ctxYear);
+      $('yearSel').innerHTML = years.map((y) => `<option ${y === ctxYear ? 'selected' : ''}>${y}</option>`).join('');
+      S.year = ctxYear;
+    }
+
+    $('schoolName').textContent = school.name || school.id;
+    auth.onAuthStateChanged(async (user) => {
+      if (!user) { window.location.href = '../index.html'; return; }
+      S.user = user;
+      if (!DIRECTOR_EMAILS.has(String(user.email || '').toLowerCase())) { $('gate').style.display = 'block'; return; }
+      $('app').style.display = '';
+      fillYears();
+      bind();
+      try {
+        await Promise.all([loadRules(), loadClasses(S.year), loadRegistry()]);
+        renderList();
+      } catch (err) {
+        console.error(err);
+        $('rulesList').innerHTML = `<div class="card empty">Could not load rules: ${esc(err?.message || err)}</div>`;
+      }
+    });
+    window.__examRulesAdmin = { S, buildRule };
+  })();
+  </script>
+</body>
+</html>

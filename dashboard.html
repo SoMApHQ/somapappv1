@@ -1637,6 +1637,44 @@
                   </div>
                 </div>
               </div>
+              <!-- SOMAP-EXAM-RULES: start (director only; shown by the script at the end of this file) -->
+              <div class="col-md-3" id="examRulesShortcut" style="display: none">
+                <div
+                  class="card stat-card stats-card"
+                  style="
+                    background: linear-gradient(
+                      135deg,
+                      rgba(129, 140, 248, 0.42),
+                      rgba(16, 185, 129, 0.24)
+                    );
+                    color: #0f172a;
+                  "
+                >
+                  <div class="card-body">
+                    <h5>🧮 Exam Average Rules</h5>
+                    <p>
+                      Choose which exams count in Midterm, Terminal and Annual
+                      averages. Switches back to normal on its end date.
+                    </p>
+                    <p style="margin: 0; font-size: 0.85rem">
+                      <b id="examRulesActive">…</b>
+                      <span id="examRulesNext"></span>
+                    </p>
+                    <a
+                      href="Toacademichtml/examrules.html"
+                      class="btn quick-action-btn"
+                      style="
+                        margin-top: 0.75rem;
+                        background: rgba(15, 23, 42, 0.85);
+                        color: #e0e7ff;
+                        border: 1px solid rgba(129, 140, 248, 0.55);
+                      "
+                      >Manage Exam Rules</a
+                    >
+                  </div>
+                </div>
+              </div>
+              <!-- SOMAP-EXAM-RULES: end -->
             </div>
           </section>
           <div id="remedialModal" class="remedial-modal" aria-hidden="true">
@@ -5692,6 +5730,38 @@
     <script src="js/inventory/inventory_ui.js?v=20261025"></script>
     <script src="js/inventory/inventory_hubcard.js?v=20261025"></script>
     <!-- SOMAP-INVENTORY: end -->
+    <!-- SOMAP-EXAM-RULES: start (card visible to the director only; read-only summary) -->
+    <script src="shared/academic_annual.js"></script>
+    <script src="shared/exam_average_rules.js"></script>
+    <script>
+      (function () {
+        var DIRECTOR_EMAILS = ["socratesschool2020@gmail.com"];
+        var card = document.getElementById("examRulesShortcut");
+        if (!card || !window.firebase || !firebase.auth || !window.SomapExamRules) return;
+        function fmt(iso) {
+          var d = new Date(iso + "T00:00:00");
+          return isNaN(d) ? iso : d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+        }
+        firebase.auth().onAuthStateChanged(function (user) {
+          var email = String((user && user.email) || "").toLowerCase();
+          if (!user || DIRECTOR_EMAILS.indexOf(email) < 0) { card.style.display = "none"; return; }
+          card.style.display = "block";
+          var path = window.SOMAP && SOMAP.P ? SOMAP.P(SomapExamRules.RULES_PATH) : SomapExamRules.RULES_PATH;
+          firebase.database().ref(path).once("value").then(function (snap) {
+            var rules = Object.values(snap.val() || {});
+            var live = rules.filter(function (r) { return SomapExamRules.ruleStatus(r) === "active"; });
+            var activeEl = document.getElementById("examRulesActive");
+            var nextEl = document.getElementById("examRulesNext");
+            activeEl.textContent = live.length ? live.length + " active rule" + (live.length === 1 ? "" : "s") : "No active rules";
+            var ends = live.map(function (r) { return r.endDate; }).filter(Boolean).sort();
+            nextEl.textContent = ends.length ? " · back to normal " + fmt(ends[0]) : " · every exam counts";
+          }).catch(function () {
+            document.getElementById("examRulesActive").textContent = "Open to manage rules";
+          });
+        });
+      })();
+    </script>
+    <!-- SOMAP-EXAM-RULES: end -->
     <!-- SOMAP-SMS: start (Mawasiliano tile badge = this school's SMS balance; read-only, hidden on any problem) -->
     <script>
       (function () {
