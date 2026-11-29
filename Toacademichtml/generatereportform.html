@@ -41,6 +41,7 @@
   <script src="../js/modules/class_teachers.js"></script>
   <script src="../shared/academic_annual.js"></script>
   <script src="../shared/exam_average_rules.js"></script>
+  <script src="js/parent_report.js"></script>
 
   <style>
     :root { color-scheme: only dark; }
@@ -1873,6 +1874,7 @@
         state.teacherBySubject = new Map();
         state.workerExitById = new Map();
         state.workerExitByName = new Map();
+        state.teacherPhoneByName = new Map();
         const assignmentDateByKey = new Map();
         const referenceDate = reportReferenceDate();
 
@@ -1901,6 +1903,8 @@
             '';
           const normalized = String(fullName || '').trim();
           if (normalized) workerNameById.set(workerId, normalized);
+          const phone = String(profile.phone || profile.phoneNumber || profile.mobile || '').trim();
+          if (normalized && phone) state.teacherPhoneByName.set(normalized.toUpperCase(), phone);
           const exit = profile.exitDate || raw?.employment?.exitDate || '';
           if (exit) state.workerExitById.set(String(workerId), exit);
           if (normalized && exit) {
@@ -3106,6 +3110,9 @@
 
       if (!months.length) return {};
       const monthMaps = await Promise.all(months.map(({ mon, raw }) => getMonthlyAttendance(year, className, mon, raw)));
+      // Per-month registers, kept for the parent written report (Toacademichtml/js/parent_report.js).
+      state.attendanceByMonth = {};
+      months.forEach(({ mon }, idx) => { state.attendanceByMonth[resolveMonthKey(mon) || mon] = monthMaps[idx] || {}; });
       const merged = {};
       for (const [idx, entry] of months.entries()) {
         const map = monthMaps[idx] || {};
@@ -3716,7 +3723,12 @@
           const carryAmount = Math.max(0, toNum(carryRow?.amount ?? carryRow?.balance ?? carryRow?.carry ?? 0));
           const fallbackRequired = Math.max(0, toNum(classFeeRow?.required || classFeeRow?.expected || classFeeRow?.total || 0));
           const fallbackPaid = Math.max(0, toNum(classFeeRow?.paid || classFeeRow?.paidAmount || 0));
-          const ledgerPaid = Math.max(0, sumPayments(extractPaymentsFromLedgerBucket(ledgerRow)));
+          const ledgerPayments = extractPaymentsFromLedgerBucket(ledgerRow);
+          const ledgerPaid = Math.max(0, sumPayments(ledgerPayments));
+          const datedPayments = Object.values(ledgerPayments || {})
+            .filter((pay) => pay && typeof pay === 'object' && (!pay.status || String(pay.status).toLowerCase() === 'approved'))
+            .map((pay) => ({ amount: toNum(pay.amount || pay.paid || pay.value || 0), ts: Number(pay.timestamp || pay.approvedAt || pay.date || 0) || Date.parse(pay.date || '') || 0 }))
+            .filter((pay) => pay.amount > 0);
           const derivedRequired = Math.max(0, (studentFeeAmount || overrideFeeAmount || classFeeAmount || fallbackRequired || toNum(stu?.totalFee || 0)) + carryAmount);
           const required = base.required > 0 ? base.required : derivedRequired;
           const paid = ledgerPaid > 0 ? ledgerPaid : (base.paid > 0 ? base.paid : Math.max(fallbackPaid, toNum(stu?.paid || 0)));
@@ -3755,7 +3767,8 @@
             debtTone: debtMeta.tone,
             debtHint: debtMeta.hint,
             debtNow: debtMeta.debtNow,
-            nextDueLabel: debtMeta.nextDueLabel
+            nextDueLabel: debtMeta.nextDueLabel,
+            payments: datedPayments
           };
           out[adm] = entry;
           outByNormalized[normalizeFeeKey(adm)] = entry;
@@ -3793,6 +3806,7 @@
             }
             if (!summary) return;
             const base = buildFinanceEntryFromRaw(summary, year);
+            base.payments = out[adm]?.payments || [];
             const fallbackRequired = Math.max(0, toNum(classFee?.required || classFee?.expected || classFee?.total || stu?.totalFee || 0));
             const fallbackPaid = Math.max(0, toNum(classFee?.paid || classFee?.paidAmount || stu?.paid || 0));
             out[adm] = {
@@ -4282,6 +4296,7 @@
           debtNow: toNum(fee.debtNow || 0),
           nextDueLabel: fee.nextDueLabel || '-',
           feeSchedule: Array.isArray(fee.schedule) ? fee.schedule : [],
+          feePayments: Array.isArray(fee.payments) ? fee.payments : [],
           presents: att.present, absents: att.absent, attendanceDays: att.days, attendancePercent: att.days ? (att.present/att.days)*100 : 0,
           subjectStats, totalScore: displayStats.total, totalMax: displayStats.max, avg, grade, comment,
           attemptedCount: displayStats.attemptedCount,
@@ -5515,6 +5530,25 @@
       }
     }
 
+    // Parent written report (Toacademichtml/js/parent_report.js). If it fails for any
+    // reason, its pages are removed and the previous written pages are drawn instead.
+    async function drawParentWrittenPages(doc, student, startY){
+      const before = doc.getNumberOfPages();
+      if (typeof window.drawParentReportPages === 'function') {
+        try {
+          await window.drawParentReportPages(doc, student, { startY });
+          doc.setFont('helvetica', 'normal');
+          return;
+        } catch (err) {
+          console.warn('[Report] parent report pages failed, using classic pages', err?.message || err);
+          while (doc.getNumberOfPages() > before) doc.deletePage(doc.getNumberOfPages());
+          doc.setPage(before);
+          doc.setFont('helvetica', 'normal');
+        }
+      }
+      drawDetailedWrittenReportPage(doc, student);
+    }
+
     function drawDetailedWrittenReportPage(doc, student){
       const assignment = getAssignmentForStudent(student);
       const model = buildWrittenReportModel(student);
@@ -5662,7 +5696,7 @@
       await ensurePdfLibsLoaded();
       const s = state.students.find(x => x.adm === adm);
       if (!s) return Swal.fire('Not found', 'Student not found.', 'info');
-      const doc = new window.jspdf.jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+      const doc = new window.jspdf.jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
       await drawReportCard(doc, s);
       const monthSlug = (state.month === 'All' ? 'Annual' : state.month);
       doc.save(`report_${s.adm}_${state.className}_${state.year}_${state.examKey}_${monthSlug}.pdf`);
@@ -5671,7 +5705,7 @@
     async function downloadBulkReportCards(){
       if (!state.filtered.length) return Swal.fire('No students', 'Filter first.', 'info');
       await ensurePdfLibsLoaded();
-      const doc = new window.jspdf.jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+      const doc = new window.jspdf.jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
       for (let i = 0; i < state.filtered.length; i++) { if (i>0) doc.addPage(); await drawReportCard(doc, state.filtered[i]); }
       const monthSlug = (state.month === 'All' ? 'Annual' : state.month);
       doc.save(`bulk_reports_${state.className}_${state.year}_${state.examKey}_${monthSlug}.pdf`);
@@ -5904,7 +5938,7 @@
         : 'Class teacher signature';
       doc.line(margin, afterFeeY, 90, afterFeeY); doc.text(classTeacherLine, margin, afterFeeY + 5);
       doc.line(120, afterFeeY, 200, afterFeeY); doc.text('Head of school signature', 120, afterFeeY + 5);
-      drawDetailedWrittenReportPage(doc, s);
+      await drawParentWrittenPages(doc, s, afterFeeY + 10);
       return doc;
     }
 
