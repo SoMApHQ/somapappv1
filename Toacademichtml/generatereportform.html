@@ -2266,7 +2266,19 @@
       }
     }
 
+    // A PDF must never be drawn from a half-finished load (e.g. right after switching
+    // Monthly -> Annual): loadAllData remembers the run in flight, PDFs wait for it.
     async function loadAllData(){
+      const run = loadAllDataRun();
+      RUNTIME.loadPromise = run;
+      try { return await run; } finally { if (RUNTIME.loadPromise === run) RUNTIME.loadPromise = null; }
+    }
+    async function waitForLoadIdle(){
+      for (let i = 0; i < 6 && RUNTIME.loadPromise; i++) {
+        try { await RUNTIME.loadPromise; } catch (_) { /* the load reports its own error */ }
+      }
+    }
+    async function loadAllDataRun(){
       const loadToken = ++RUNTIME.loadSeq;
       try {
         document.getElementById('bulkCount').textContent = '...';
@@ -5693,6 +5705,7 @@
 
     /* -------------------------- EXPORTS -------------------------- */
     async function generateSinglePdf(adm){
+      await waitForLoadIdle();
       await ensurePdfLibsLoaded();
       const s = state.students.find(x => x.adm === adm);
       if (!s) return Swal.fire('Not found', 'Student not found.', 'info');
@@ -5703,6 +5716,7 @@
     }
 
     async function downloadBulkReportCards(){
+      await waitForLoadIdle();
       if (!state.filtered.length) return Swal.fire('No students', 'Filter first.', 'info');
       await ensurePdfLibsLoaded();
       const doc = new window.jspdf.jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });

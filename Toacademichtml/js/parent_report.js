@@ -15,7 +15,7 @@
 
   // Director line shown to parents whose results need attention (per school).
   const DIRECTORS = {
-    'socrates-school': { name: 'Mwl. Mnyore', phone: '0686828732' },
+    'socrates-school': { name: 'Mwl. Mnyore', phone: '0686 828 732' },
   };
 
   const SW_MONTH = { Jan: 'Januari', Feb: 'Februari', Mar: 'Machi', Apr: 'Aprili', May: 'Mei', Jun: 'Juni', Jul: 'Julai', Aug: 'Agosti', Sep: 'Septemba', Oct: 'Oktoba', Nov: 'Novemba', Dec: 'Desemba' };
@@ -199,24 +199,82 @@
     return { rows, payments, datedReliable, paidTotal, required: num(student.totalFee), balance: num(student.balance) };
   }
 
+  /**
+   * The learner's marks for every exam sitting in the window, read straight from
+   * the window's exam records (matched by every key the learner has: record id,
+   * admission no., ...). Independent of the page's remapped caches, so a PDF can
+   * never come out without subjects.
+   */
+  function studentWindowData(student) {
+    const bySubject = new Map();
+    const series = [];
+    const exams = [];
+    (state.reportWindow?.records || []).forEach((rec) => {
+      const exam = {
+        key: `${rec.examKey || rec.examLabel || 'exam'}::${rec.monthKey || ''}`,
+        examKey: rec.examKey, examLabel: rec.examLabel || 'Exam', monthKey: rec.monthKey, monthLabel: rec.monthLabel,
+      };
+      const data = lookupIn(rec.data, student);
+      if (!data) return;
+      let s = 0; let mx = 0; let n = 0;
+      const seen = new Set();
+      Object.entries(data).forEach(([key, raw]) => {
+        const score = num(raw?.score); const max = num(raw?.max);
+        if (!attemptedItem({ score, max })) return;
+        const subject = canonicalSubjectName(raw?.subject || key);
+        if (!subject || seen.has(subject)) return; // one mark per subject per exam
+        seen.add(subject);
+        if (!bySubject.has(subject)) bySubject.set(subject, []);
+        bySubject.get(subject).push({ ...exam, score, max, pct: (score * 100) / max });
+        s += score; mx += max; n += 1;
+      });
+      if (n) { exams.push(exam); series.push({ ...exam, score: s, max: mx, attempts: n, pct: (s * 100) / mx }); }
+    });
+    const order = (a, b) => MONTH_ORDER.indexOf(a.monthKey) - MONTH_ORDER.indexOf(b.monthKey) || String(a.examLabel).localeCompare(String(b.examLabel));
+    series.sort(order); exams.sort(order);
+    bySubject.forEach((list) => list.sort(order));
+    return { bySubject, series, exams };
+  }
+
   function buildModel(student) {
-    const base = buildWrittenReportModel(student);
     const means = classMeans();
     const att = monthlyAttendance(student);
-    const series = (base.examSeries || []).map((pt) => ({
+    const win = studentWindowData(student);
+    const series = win.series.map((pt) => ({
       ...pt,
       classPct: means.overall[pt.key] ?? null,
       att: att[pt.monthKey]?.pct ?? null,
     }));
     const cohort = state.students.length || state.filtered.length || 0;
-    const subjects = (base.subjects || []).map((it) => {
-      const history = (it.history || []).slice().sort((a, b) => MONTH_ORDER.indexOf(a.monthKey) - MONTH_ORDER.indexOf(b.monthKey)).map((h) => ({
-        ...h,
-        classPct: means.bySubject[`${h.examKey || h.examLabel || 'exam'}::${h.monthKey || ''}`]?.[it.subject] ?? null,
-      }));
-      const teacher = knownTeacher(it.teacher) ? it.teacher : '';
-      return { ...it, history, teacher, phone: teacherPhone(teacher), position: student.subjectPositions?.[it.subject] || null, grade: gradeOf(it.studentPct) };
-    });
+    const peers = state.students || [];
+    const subjects = Array.from(win.bySubject.entries()).map(([subject, logs]) => {
+      const card = student.subjectStats?.subjectMap?.[subject];
+      // Same figure as the report card when the card has it; else the window sum.
+      const sumS = logs.reduce((a, l) => a + l.score, 0); const sumM = logs.reduce((a, l) => a + l.max, 0);
+      const studentPct = card && attemptedItem(card) ? num(card.percent) : (sumM > 0 ? (sumS * 100) / sumM : 0);
+      const classRecs = peers.map((pp) => pp.subjectStats?.subjectMap?.[subject]).filter((r) => attemptedItem(r));
+      const classPct = classRecs.length ? classRecs.reduce((a, r) => a + (num(r.score) * 100) / (num(r.max) || 100), 0) / classRecs.length : null;
+      const history = logs.map((h) => ({ ...h, classPct: means.bySubject[h.key]?.[subject] ?? null }));
+      let teacher = '';
+      try { teacher = getTeacherName(subject, student); } catch (_) { teacher = ''; }
+      teacher = knownTeacher(teacher) ? teacher : '';
+      return {
+        subject, studentPct, classPct, history, examsDone: logs.length, teacher, phone: teacherPhone(teacher),
+        position: student.subjectPositions?.[subject] || null, grade: gradeOf(studentPct),
+      };
+    }).sort((a, b) => b.studentPct - a.studentPct);
+    const base = {
+      show: isSyntheticWindowExam(state.examKey),
+      examBreakdown: {
+        exams: win.exams,
+        examCount: win.exams.length,
+        subjectRows: subjects.map((sub) => ({
+          subject: sub.subject,
+          averagePct: sub.studentPct,
+          cells: win.exams.map((e) => { const hit = sub.history.find((h) => h.key === e.key); return hit ? { pct: hit.pct } : { pct: null }; }),
+        })),
+      },
+    };
     const assignment = (() => { try { return getAssignmentForStudent(student); } catch (_) { return null; } })();
     const classTeacher = assignment?.classTeacher?.name ? { name: assignment.classTeacher.name, phone: prettyPhone(assignment.classTeacher.phone || '') } : null;
     const schoolId = String((window.SOMAP && SOMAP.getSchool && SOMAP.getSchool()?.id) || '').trim();
@@ -366,28 +424,109 @@
         : ` Tafadhali wasiliana na mwalimu wa darasa${m.classTeacher ? ` ${m.classTeacher.name}${m.classTeacher.phone ? ` (${m.classTeacher.phone})` : ''}` : ''} ili akuunganishe na mwalimu wa somo hili.`;
     } else if (g === 'A') act = ' Aendelee kupewa maswali yenye changamoto zaidi ili akue zaidi.';
     else act = ' Mazoezi ya mara kwa mara na kusahihisha makosa ya mitihani iliyopita yatamwinua zaidi.';
+    if (g !== 'A') act += ` Ushauri wa kujisomea: ${subjectTip(sub.subject)}.`;
     return `${open}${path}${move}${cls}${act}`.replace(/\s+/g, ' ').trim();
   }
 
+  // Practical study advice per subject (matched loosely by name).
+  function subjectTip(subject) {
+    const s = String(subject || '').toLowerCase();
+    if (/math|hesabu|hisabati/.test(s)) return 'afanye angalau maswali 10 ya hesabu kila siku, akirudia hatua za kila swali alilokosea, na ajifunze jedwali la kuzidisha mpaka aweze bila kusita';
+    if (/english/.test(s)) return 'asome hadithi fupi au kitabu cha Kiingereza kila siku, aandike maneno mapya matano na kuyatumia katika sentensi, na azungumze Kiingereza nyumbani';
+    if (/kiswahili/.test(s)) return 'asome vitabu na magazeti ya Kiswahili, aandike insha fupi kila wiki, na arudie sarufi (ngeli, nyakati, viambishi)';
+    if (/science|sayansi/.test(s)) return 'arudie michoro na maelezo ya kila mada, ajibu maswali ya mitihani iliyopita, na ahusishe anachojifunza na mazingira ya nyumbani';
+    if (/geograph|jiograf/.test(s)) return 'ajizoeze kusoma na kuchora ramani, akariri dhana kuu kwa michoro, na ajibu maswali ya mitihani iliyopita';
+    if (/histor|historia/.test(s)) return 'atengeneze muhtasari wa matukio muhimu na tarehe zake, na asimulie kwa maneno yake mada aliyosoma';
+    if (/civic|uraia|maadili|social|jamii/.test(s)) return 'asome muhtasari wa kila mada na kujadili mifano ya maisha halisi nyumbani';
+    if (/french|kifaransa/.test(s)) return 'ajifunze msamiati mpya kila siku na kusoma kwa sauti sentensi fupi za Kifaransa';
+    if (/art|sanaa|draw/.test(s)) return 'afanye mazoezi ya kuchora na kubuni kazi ndogo nyumbani kila wiki';
+    if (/ict|computer|tehama|dsa/.test(s)) return 'arudie dhana kuu kwa vitendo na kuandika maelezo mafupi ya kila mada';
+    if (/religion|dini|bible|quran/.test(s)) return 'asome na kujadili mafundisho ya kila wiki na kuandika mambo makuu aliyojifunza';
+    return 'arudie madaftari yake kila siku na ajibu maswali ya mitihani iliyopita';
+  }
+
+  /** Overall written analysis (several short paragraphs). */
+  function overallAnalysis(m, student) {
+    const n = m.first;
+    const examList = m.series.map(examName);
+    const win = state.examType === 'Annual' ? `mwaka ${state.year} (Januari hadi Novemba)` : `kipindi cha ${state.examType} ${state.year}`;
+    const paras = [];
+    let p1 = `Taarifa hii inaeleza kwa kina maendeleo ya ${n} katika ${win}. Wastani wake wa jumla umetokana na mitihani ${m.series.length} iliyohesabiwa: ${listJoin(examList)}.`;
+    p1 += ` Amepata wastani wa ${pct1(m.avg)}, daraja ${m.grade} (${GRADE[m.grade].word.toLowerCase()})${m.position ? `, na ameshika nafasi ya ${m.position} kati ya wanafunzi ${m.cohort}` : ''}.`;
+    if (m.classAvg > 0) p1 += ` Wastani wa darasa zima ni ${pct1(m.classAvg)}, hivyo ${Math.abs(m.avg - m.classAvg) < 1 ? 'yuko sawa na wastani wa darasa' : `yuko ${m.avg > m.classAvg ? 'juu' : 'chini'} ya wastani wa darasa kwa alama ${Math.abs(m.avg - m.classAvg).toFixed(1)}`}.`;
+    paras.push(p1);
+    const subs = m.subjects;
+    if (subs.length) {
+      const top = subs.slice(0, Math.min(3, subs.length));
+      const bottom = subs.slice().reverse().filter((s) => !top.includes(s)).slice(0, 3);
+      const aSubs = subs.filter((s) => s.grade === 'A').map((s) => s.subject);
+      const topText = listJoin(top.map((s) => `${s.subject} (${pct1(s.studentPct)})`));
+      let p2 = top[0].studentPct >= 60.5
+        ? `Masomo anayoyamudu zaidi ni ${topText}.`
+        : `Hakuna somo alilofikia kiwango kinachoridhisha (60% au zaidi). Masomo aliyofanya afadhali kidogo kuliko mengine ni ${topText}, lakini nayo bado yanahitaji kazi.`;
+      if (aSubs.length) p2 += ` Amepata daraja A katika ${listJoin(aSubs)}; hili ni jambo la kujivunia na la kumpongeza.`;
+      if (bottom.length) {
+        p2 += ` Masomo yanayohitaji nguvu zaidi ni ${listJoin(bottom.map((s) => `${s.subject} (${pct1(s.studentPct)})`))}.`;
+        const veryWeak = bottom.filter((s) => s.studentPct < 40.5).map((s) => s.subject);
+        if (veryWeak.length) p2 += ` ${listJoin(veryWeak)} ${veryWeak.length > 1 ? 'yako' : 'liko'} chini ya 40%, kiwango kinachohitaji mpango maalumu wa marudio kati ya nyumbani na shule.`;
+      }
+      const rising = subs.filter((s) => s.history.length >= 2 && s.history[s.history.length - 1].pct - s.history[0].pct > 5).map((s) => s.subject);
+      const falling = subs.filter((s) => s.history.length >= 2 && s.history[s.history.length - 1].pct - s.history[0].pct < -5).map((s) => s.subject);
+      if (rising.length) p2 += ` Masomo yanayopanda tangu mwanzo wa kipindi: ${listJoin(rising)}.`;
+      if (falling.length) p2 += ` Masomo yanayoshuka: ${listJoin(falling)}; haya yanahitaji kufuatiliwa mapema.`;
+      paras.push(p2);
+    }
+    const attPct = num(student.attendancePercent);
+    let p3 = `Kuhusu mahudhurio, ${n} amehudhuria ${pct1(attPct)} ya siku za masomo${student.attendanceDays ? ` (siku ${student.presents} kati ya ${student.attendanceDays})` : ''}. `;
+    p3 += attPct >= 95 ? 'Haya ni mahudhurio mazuri sana.' : attPct >= 85 ? 'Mahudhurio yanaridhisha lakini bado kuna siku alizokosa.' : 'Mahudhurio haya ni hafifu na yanaathiri mwendelezo wa masomo yake.';
+    p3 += m.fees.balance <= 0.5 ? ' Ada ya shule imekamilika, hivyo anasoma bila kikwazo cha malipo.' : ` Bado kuna salio la ada la ${money(m.fees.balance)}.`;
+    paras.push(p3);
+    return paras;
+  }
+
+  /** Conclusion with a concrete target for the next period. */
+  function conclusion(m) {
+    const n = m.first;
+    const next = { F: 20.5, D: 40.5, C: 60.5, B: 80.5 }[m.grade];
+    const target = next ? Math.min(100, Math.max(next, m.avg + 5)) : Math.min(100, Math.max(85, m.avg));
+    const best = m.subjects[0]; const weakest = m.subjects[m.subjects.length - 1];
+    const list = m.series;
+    const d = list.length >= 2 ? list[list.length - 1].pct - list[0].pct : 0;
+    let s = `Kwa ujumla, ${n} ${performanceBandNarrative(m.avg)}.`;
+    if (best) s += ` Nguvu yake kuu ni ${best.subject} (${pct1(best.studentPct)})`;
+    if (weakest && weakest !== best) s += `, na eneo la kwanza la kuwekea nguvu ni ${weakest.subject} (${pct1(weakest.studentPct)})`;
+    s += '.';
+    if (list.length >= 2) s += d > 5 ? ' Mwelekeo wake ni wa kupanda, jambo linalotupa matumaini makubwa.' : d < -5 ? ' Mwelekeo wake ni wa kushuka, hivyo hatua za haraka zinahitajika sasa, si baadaye.' : ' Kiwango chake kimekuwa thabiti; sasa anahitaji msukumo wa kupanda zaidi.';
+    s += next
+      ? ` Lengo letu kwa kipindi kijacho ni afikie wastani wa angalau ${target.toFixed(0)}%${next <= 80.5 ? `, yaani daraja ${gradeOf(next)}` : ''}.`
+      : ` Lengo letu kwa kipindi kijacho ni adumishe daraja A kwa wastani wa angalau ${target.toFixed(0)}%.`;
+    s += ` Tukishirikiana, wewe ukiwa nyumbani, ${n} mwenyewe na sisi walimu hapa shuleni, tuna uhakika lengo hili linafikika.`;
+    return s;
+  }
+
   function actionPlan(m, student) {
-    const weak = m.subjects.filter((s) => s.studentPct < 50);
+    const weak = m.subjects.filter((s) => s.studentPct < 60.5).sort((a, b) => a.studentPct - b.studentPct);
     const strong = m.subjects.filter((s) => s.studentPct >= 80.5);
     const parent = [];
     const child = [];
     const school = [];
-    if (weak.length) parent.push(`Fuatilia kwa karibu ${weak.map((s) => s.subject).join(', ')}: kagua madaftari na kazi za nyumbani kila wiki.`);
-    if (num(student.attendancePercent) < 90) parent.push('Hakikisha anahudhuria kila siku na kufika shuleni mapema.');
+    if (weak.length) parent.push(`Kagua madaftari ya ${listJoin(weak.slice(0, 3).map((s) => s.subject))} kila wiki na uulize alichojifunza.`);
+    if (num(student.attendancePercent) < 90) parent.push('Hakikisha anahudhuria kila siku na kufika shuleni mapema; kila siku anayokosa ni somo analopoteza.');
     if (m.fees.balance > 0.5) parent.push(`Kamilisha salio la ada la ${money(m.fees.balance)} ili asikatizwe masomo.`);
-    parent.push('Mpe muda na mahali tulivu pa kujisomea nyumbani, angalau saa moja kila siku.');
-    if (strong.length) parent.push(`Mpongeze kwa ${strong.map((s) => s.subject).join(', ')}; pongezi zinajenga ari.`);
-    child.push('Aandike makosa ya kila mtihani na ayarudie mpaka aweze kujibu bila msaada.');
-    if (weak.length) child.push(`Atenge muda wa ziada kila siku kwa ${weak[0].subject}${weak[1] ? ` na ${weak[1].subject}` : ''}.`);
-    child.push('Aulize mwalimu pale asipoelewa, mapema kabla ya mtihani.');
-    school.push(weak.length ? 'Walimu wa masomo dhaifu watampa mazoezi ya ziada na kufuatilia maendeleo yake kila wiki.' : 'Walimu watampa kazi zenye changamoto zaidi ili kumkuza.');
-    school.push('Mwalimu wa darasa atawasiliana nawe pale tutakapoona mabadiliko yoyote.');
+    parent.push('Mpe muda na mahali tulivu pa kujisomea nyumbani, angalau saa moja kila siku, bila televisheni wala simu.');
+    parent.push('Hakikisha analala mapema na kupata kifungua kinywa kabla ya kuja shuleni.');
+    if (strong.length) parent.push(`Mpongeze kwa ${listJoin(strong.map((s) => s.subject))}; pongezi zinajenga ari ya kusoma.`);
+    else parent.push('Mpongeze kwa kila hatua ndogo ya kupanda; pongezi zinajenga ari ya kusoma.');
+    weak.slice(0, 2).forEach((s) => child.push(`${s.subject}: ${subjectTip(s.subject)}.`));
+    child.push('Aandike makosa ya kila mtihani kwenye daftari maalumu na ayarudie mpaka aweze kujibu bila msaada.');
+    child.push('Aulize mwalimu pale asipoelewa, mapema kabla ya mtihani unaofuata.');
+    if (!weak.length) child.push('Ajipe changamoto mpya: maswali magumu zaidi na kusoma vitabu vya ziada.');
+    school.push(weak.length ? `Walimu wa ${listJoin(weak.slice(0, 3).map((s) => s.subject))} watampa mazoezi ya ziada na kufuatilia maendeleo yake kila wiki.` : 'Walimu watampa kazi zenye changamoto zaidi ili kukuza kipaji chake.');
+    school.push('Mwalimu wa darasa atafuatilia mahudhurio, nidhamu na kazi zake za kila siku.');
+    school.push('Shule itawasiliana nawe mapema pale tutakapoona mabadiliko yoyote, mazuri au mabaya.');
     return [
-      { title: 'Kwa mzazi', items: parent.slice(0, 4), color: C.brand },
-      { title: 'Kwa mwanafunzi', items: child.slice(0, 3), color: C.indigo },
+      { title: 'Kwa mzazi', items: parent.slice(0, 5), color: C.brand },
+      { title: 'Kwa mwanafunzi', items: child.slice(0, 4), color: C.indigo },
       { title: 'Shuleni', items: school, color: C.gold },
     ];
   }
@@ -454,8 +593,9 @@
     const newPage = () => { doc.addPage(); page += 1; header(); };
     const firstPage = () => { if (inlineStart) { page = 1; doc.setPage(doc.getNumberOfPages()); header(); } else newPage(); };
     const ensure = (h) => { if (y + h > BOTTOM) newPage(); };
-    const sectionTitle = (title, sub) => {
-      ensure(14);
+    // keep = room the section's first content needs, so a title never sits alone at a page bottom.
+    const sectionTitle = (title, sub, keep = 30) => {
+      ensure(14 + keep);
       fill(C.brand2); doc.roundedRect(M, y, 1.6, 6.5, 0.8, 0.8, 'F');
       font('bold'); doc.setFontSize(11.5); color(C.ink); doc.text(title, M + 4, y + 5.2);
       if (sub) { font(); doc.setFontSize(7.6); color(C.muted); doc.text(sub, M + W, y + 5.2, { align: 'right' }); }
@@ -514,8 +654,13 @@
     });
     y += ch * 2 + 4 + 6;
 
+    // ---- 1. overall written analysis ----
+    sectionTitle('1. Uchambuzi wa jumla', examTitle, 30);
+    overallAnalysis(model, student).forEach((para) => paragraph(para, { size: 8.9, lh: 4.35, gap: 2.2 }));
+    y += 2;
+
     // ---- exam journey chart ----
-    sectionTitle('Safari ya mitihani', 'Mstari wa rangi: mwanafunzi  ·  Mstari wa vitone: wastani wa darasa');
+    sectionTitle('2. Safari ya mitihani', 'Mstari wa rangi: mwanafunzi  ·  Mstari wa vitone: wastani wa darasa', 60);
     ensure(58);
     drawChart(doc, model.series, M, y, W, 54, { font, fill, stroke, color });
     y += 58;
@@ -531,52 +676,11 @@
     });
     y += 3;
 
-    // ---- attendance ----
-    sectionTitle('Mahudhurio na matokeo', 'Kila mwezi wa kipindi');
-    const attMonths = Object.keys(model.att).sort((a, b) => MONTH_ORDER.indexOf(a) - MONTH_ORDER.indexOf(b));
-    if (attMonths.length) {
-      ensure(30);
-      const bw = W / attMonths.length;
-      attMonths.forEach((k, i) => {
-        const a = model.att[k].pct; const gg = GRADE[a >= 95 ? 'A' : a >= 85 ? 'B' : a >= 75 ? 'C' : 'F'];
-        const bx = M + i * bw + 1.5; const bh = Math.max(1.5, (a / 100) * 18);
-        fill(C.paper); doc.roundedRect(bx, y, bw - 3, 18, 1.5, 1.5, 'F');
-        fill(gg.fg); doc.roundedRect(bx, y + 18 - bh, bw - 3, bh, 1.5, 1.5, 'F');
-        font('bold'); doc.setFontSize(6.6); color(a >= 30 ? C.white : C.ink); doc.text(`${Math.round(a)}%`, bx + (bw - 3) / 2, y + 16.3, { align: 'center' });
-        font(); doc.setFontSize(6.6); color(C.muted); doc.text(swMonth(k).slice(0, 3), bx + (bw - 3) / 2, y + 22, { align: 'center' });
-      });
-      y += 26;
-    }
-    paragraph(attendanceAnalysis(model, student), { size: 8.6 });
-    y += 2;
-
-    // ---- fees ----
-    sectionTitle('Ada: malipo na muda wake', model.fees.required > 0 ? `Ada ya mwaka ${money(model.fees.required)}` : '');
-    paragraph(feeAnalysis(model), { size: 8.6 });
-    if (model.fees.rows.length) {
-      ensure(22);
-      const toneColor = { ok: GRADE.A, late: GRADE.C, over: GRADE.F, wait: { fg: C.muted, soft: C.paper } };
-      doc.autoTable({
-        startY: y,
-        head: [['Awamu', 'Kiasi', 'Tarehe ya mwisho', 'Ilikamilika', 'Hali']],
-        body: model.fees.rows.map((r) => [r.label, money(r.amount), fmtDate(r.due), r.coveredAt ? fmtDate(r.coveredAt) : '-', r.status]),
-        theme: 'plain',
-        styles: { font: FONT, fontSize: 7.6, textColor: C.body, cellPadding: { top: 1.6, bottom: 1.6, left: 2, right: 2 } },
-        headStyles: { font: FONT, fontStyle: 'bold', fillColor: C.brand, textColor: 255, fontSize: 7.6 },
-        alternateRowStyles: { fillColor: [248, 250, 252] },
-        columnStyles: { 1: { halign: 'right' }, 4: { fontStyle: 'bold' } },
-        margin: { left: M, right: M, top: 21, bottom: 14 },
-        didParseCell: (d) => { if (d.section === 'body' && d.column.index === 4) { const t = toneColor[model.fees.rows[d.row.index].tone]; d.cell.styles.textColor = t.fg; d.cell.styles.fillColor = t.soft; } },
-        didDrawPage: () => { if (doc.getNumberOfPages() > startPages + page) { page += 1; header(); } },
-      });
-      y = doc.lastAutoTable.finalY + 6;
-    }
-
     // ---- subject x exam matrix ----
     const ex0 = model.base.examBreakdown;
     const ex = { ...ex0, subjectRows: ex0.subjectRows.filter((r) => r.cells.some((c) => c.pct !== null)) };
     if (ex.subjectRows.length && ex.exams.length) {
-      sectionTitle('Alama za kila somo kwa kila mtihani', 'Kijani A · Bluu B · Njano C · Machungwa D · Nyekundu F');
+      sectionTitle('3. Alama za kila somo kwa kila mtihani', 'Kijani A · Bluu B · Njano C · Machungwa D · Nyekundu F', 40);
       ensure(30);
       const heads = ['Somo', ...ex.exams.map((e) => `${swMonth(e.monthKey).slice(0, 3)}\n${prettyExam(e.examLabel).replace('Mtihani wa mwezi', 'Mwezi').slice(0, 14)}`), 'Wastani'];
       doc.autoTable({
@@ -602,7 +706,7 @@
     }
 
     // ---- per subject analysis ----
-    sectionTitle('Uchambuzi wa kila somo', 'Kutoka somo bora hadi linalohitaji msaada zaidi');
+    sectionTitle('4. Uchambuzi wa kila somo', 'Kutoka somo bora hadi linalohitaji msaada zaidi', 48);
     model.subjects.forEach((sub) => {
       const gg = GRADE[sub.grade];
       const story = subjectStory(sub, model);
@@ -628,8 +732,61 @@
     });
     y += 2;
 
+    // ---- attendance ----
+    sectionTitle('5. Mahudhurio na matokeo', 'Kila mwezi wa kipindi', 34);
+    const attMonths = Object.keys(model.att).sort((a, b) => MONTH_ORDER.indexOf(a) - MONTH_ORDER.indexOf(b));
+    if (attMonths.length) {
+      ensure(30);
+      const bw = W / attMonths.length;
+      attMonths.forEach((k, i) => {
+        const a = model.att[k].pct; const gg = GRADE[a >= 95 ? 'A' : a >= 85 ? 'B' : a >= 75 ? 'C' : 'F'];
+        const bx = M + i * bw + 1.5; const bh = Math.max(1.5, (a / 100) * 18);
+        fill(C.paper); doc.roundedRect(bx, y, bw - 3, 18, 1.5, 1.5, 'F');
+        fill(gg.fg); doc.roundedRect(bx, y + 18 - bh, bw - 3, bh, 1.5, 1.5, 'F');
+        font('bold'); doc.setFontSize(6.6); color(a >= 30 ? C.white : C.ink); doc.text(`${Math.round(a)}%`, bx + (bw - 3) / 2, y + 16.3, { align: 'center' });
+        font(); doc.setFontSize(6.6); color(C.muted); doc.text(swMonth(k).slice(0, 3), bx + (bw - 3) / 2, y + 22, { align: 'center' });
+      });
+      y += 26;
+    }
+    paragraph(attendanceAnalysis(model, student), { size: 8.6 });
+    y += 2;
+
+    // ---- fees ----
+    sectionTitle('6. Ada: malipo na muda wake', model.fees.required > 0 ? `Ada ya mwaka ${money(model.fees.required)}` : '');
+    paragraph(feeAnalysis(model), { size: 8.6 });
+    if (model.fees.rows.length) {
+      ensure(22);
+      const toneColor = { ok: GRADE.A, late: GRADE.C, over: GRADE.F, wait: { fg: C.muted, soft: C.paper } };
+      doc.autoTable({
+        startY: y,
+        head: [['Awamu', 'Kiasi', 'Tarehe ya mwisho', 'Ilikamilika', 'Hali']],
+        body: model.fees.rows.map((r) => [r.label, money(r.amount), fmtDate(r.due), r.coveredAt ? fmtDate(r.coveredAt) : '-', r.status]),
+        theme: 'plain',
+        styles: { font: FONT, fontSize: 7.6, textColor: C.body, cellPadding: { top: 1.6, bottom: 1.6, left: 2, right: 2 } },
+        headStyles: { font: FONT, fontStyle: 'bold', fillColor: C.brand, textColor: 255, fontSize: 7.6 },
+        alternateRowStyles: { fillColor: [248, 250, 252] },
+        columnStyles: { 1: { halign: 'right' }, 4: { fontStyle: 'bold' } },
+        margin: { left: M, right: M, top: 21, bottom: 14 },
+        didParseCell: (d) => { if (d.section === 'body' && d.column.index === 4) { const t = toneColor[model.fees.rows[d.row.index].tone]; d.cell.styles.textColor = t.fg; d.cell.styles.fillColor = t.soft; } },
+        didDrawPage: () => { if (doc.getNumberOfPages() > startPages + page) { page += 1; header(); } },
+      });
+      y = doc.lastAutoTable.finalY + 6;
+    }
+
+    // ---- 7. conclusion ----
+    sectionTitle('7. Hitimisho', 'Tunakoelekea', 34);
+    {
+      const text = conclusion(model);
+      const h = textBlockHeight(text, 8.9, W - 10, 4.35) + 8;
+      ensure(h + 2);
+      fill(GRADE[model.grade].soft); stroke(GRADE[model.grade].bg); doc.setLineWidth(0.4); doc.roundedRect(M, y, W, h, 3, 3, 'FD');
+      fill(GRADE[model.grade].fg); doc.roundedRect(M, y, 2.4, h, 1.2, 1.2, 'F');
+      font(); doc.setFontSize(8.9); color(C.body); doc.text(doc.splitTextToSize(text, W - 10), M + 6, y + 6);
+      y += h + 6;
+    }
+
     // ---- action plan ----
-    sectionTitle('Hatua tunazopendekeza', 'Ushirikiano wa nyumbani na shuleni');
+    sectionTitle('8. Hatua tunazopendekeza', 'Ushirikiano wa nyumbani na shuleni', 60);
     const plan = actionPlan(model, student);
     const pw = (W - 8) / 3;
     const ph = Math.max(...plan.map((p) => p.items.reduce((s, it) => s + textBlockHeight(`• ${it}`, 7.8, pw - 7, 3.7) + 1.2, 0))) + 11;
@@ -669,7 +826,7 @@
       const boxH = 10 + introH + lines.length * 5.2 + 3;
       ensure(boxH + 2 + 22); // contact box and signatures stay together (no lone signature page)
       fill(tone.soft); stroke(tone.fg); doc.setLineWidth(0.5); doc.roundedRect(M, y, W, boxH, 3, 3, 'FD');
-      font('bold'); doc.setFontSize(10); color(tone.fg); doc.text(needHelp ? 'Tupigie simu: tumsaidie pamoja' : 'Mawasiliano', M + 5, y + 6.5);
+      font('bold'); doc.setFontSize(10); color(tone.fg); doc.text(needHelp ? '9. Tupigie simu: tumsaidie pamoja' : '9. Mawasiliano', M + 5, y + 6.5);
       font(); doc.setFontSize(8.4); color(C.body); doc.text(doc.splitTextToSize(intro, W - 10), M + 5, y + 11.5);
       let ly = y + 11.5 + introH + 1.5;
       lines.forEach(([a, b]) => {
