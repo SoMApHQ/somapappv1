@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="sw">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Preform One • SMS kwa wazazi</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+  <script src="https://www.gstatic.com/firebasejs/9.6.10/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.6.10/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.6.10/firebase-database-compat.js"></script>
+  <script>
+    if (!firebase.apps.length) {
+      firebase.initializeApp({
+        apiKey: 'AIzaSyBhONntRE_aRsU0y1YcPZzWud3CBfwH_a8',
+        authDomain: 'somaptestt.firebaseapp.com',
+        databaseURL: 'https://somaptestt-default-rtdb.firebaseio.com',
+        projectId: 'somaptestt',
+        storageBucket: 'somaptestt.appspot.com',
+        messagingSenderId: '105526245138',
+        appId: '1:105526245138:web:b8e7c0cb82a46e861965cb',
+      });
+    }
+  </script>
+  <script src="../somapappv1multischool/js/context.js"></script>
+  <script src="../shared/sms_core.js"></script>
+  <script src="sms-service.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+  <script src="../preformonehtml/prefone_idcard.js"></script>
+  <style>
+    :root { --bg:#f4f5fb; --card:#fff; --ink:#1f2937; --muted:#6b7280; --line:#e5e7eb; --accent:#4f46e5; --accent-ink:#fff; --soft:#eef2ff;
+            --ok:#047857; --ok-bg:#ecfdf5; --warn:#b45309; --warn-bg:#fffbeb; --bad:#b91c1c; --bad-bg:#fef2f2; --navy:#0b1f4b; --gold:#f5b301; }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) { --bg:#0b1120; --card:#111827; --ink:#e5e7eb; --muted:#9ca3af; --line:#1f2937; --accent:#818cf8; --accent-ink:#0b1120; --soft:#1e1b4b;
+        --ok:#34d399; --ok-bg:#052e22; --warn:#fbbf24; --warn-bg:#2b2006; --bad:#f87171; --bad-bg:#2c0b0b; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif; }
+    main { max-width: 1150px; margin: 0 auto; padding: 16px; }
+    h1 { font-size: 22px; margin: 0; } h2 { font-size: 16px; margin: 0 0 10px; }
+    a { color: var(--accent); } .muted { color: var(--muted); } .small { font-size: 12px; }
+    header.top { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; align-items: center; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; margin: 12px 0; }
+    .step { display: inline-flex; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); align-items: center; justify-content: center; font-size: 12px; margin-right: 6px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; align-items: end; }
+    label.f { display: block; font-size: 12px; color: var(--muted); }
+    input, select, textarea { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; width: 100%; }
+    textarea { min-height: 92px; resize: vertical; }
+    .btn { border: 0; border-radius: 8px; padding: 8px 14px; font: inherit; font-weight: 600; cursor: pointer; background: var(--accent); color: var(--accent-ink); }
+    .btn.ghost { background: transparent; color: var(--ink); border: 1px solid var(--line); font-weight: 400; }
+    .btn:disabled { opacity: .5; cursor: default; }
+    .pill { border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px; font-size: 12px; }
+    .banner { padding: 8px 12px; border-radius: 8px; font-weight: 700; margin: 10px 0; }
+    .banner.live { background: var(--bad-bg); color: var(--bad); } .banner.sandbox, .banner.dryrun { background: var(--warn-bg); color: var(--warn); }
+    .alert { padding: 10px 12px; border-radius: 8px; margin: 8px 0; }
+    .alert.bad { background: var(--bad-bg); color: var(--bad); } .alert.warn { background: var(--warn-bg); color: var(--warn); } .alert.ok { background: var(--ok-bg); color: var(--ok); }
+    .hero { background: linear-gradient(120deg, var(--navy), #1e3a8a); color: #fff; border: 0; position: relative; overflow: hidden; }
+    .hero::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: var(--gold); }
+    .hero h2 { color: #fff; display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .hero select { width: auto; background: rgba(255,255,255,.12); color: #fff; border-color: rgba(255,255,255,.25); }
+    .hero select option { color: #111; }
+    .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+    .tile { background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.16); border-radius: 12px; padding: 10px 12px; color: #fff; text-align: left; font: inherit; cursor: pointer; transition: background .15s, transform .15s; }
+    .tile:hover { background: rgba(255,255,255,.16); transform: translateY(-1px); }
+    .tile .v { font-size: 22px; font-weight: 800; line-height: 1.2; } .tile .l { font-size: 12px; opacity: .85; } .tile .s { font-size: 11px; opacity: .75; margin-top: 2px; }
+    .tile i { color: var(--gold); margin-right: 4px; }
+    .tile.static { cursor: default; } .tile.static:hover { transform: none; background: rgba(255,255,255,.08); }
+    .choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; }
+    .choice { text-align: left; border: 1px solid var(--line); background: var(--card); color: var(--ink); border-radius: 10px; padding: 10px; cursor: pointer; font: inherit; }
+    .choice.active { border-color: var(--accent); background: var(--soft); box-shadow: 0 0 0 1px var(--accent) inset; }
+    .choice b { display: block; } .choice span { color: var(--muted); font-size: 12px; } .choice i { color: var(--accent); margin-right: 4px; }
+    .tablewrap { overflow: auto; max-height: 460px; border: 1px solid var(--line); border-radius: 10px; }
+    table { width: 100%; border-collapse: collapse; min-width: 680px; }
+    th, td { text-align: left; padding: 7px 9px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { position: sticky; top: 0; background: var(--card); font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; z-index: 1; }
+    tr.off td { opacity: .45; }
+    .badge { display: inline-block; border-radius: 6px; padding: 0 6px; font-size: 11px; font-weight: 700; }
+    .badge.ok { background: var(--ok-bg); color: var(--ok); } .badge.warn { background: var(--warn-bg); color: var(--warn); } .badge.bad { background: var(--bad-bg); color: var(--bad); }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }
+    .stat { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
+    .stat .v { font-size: 20px; font-weight: 700; } .stat .l { font-size: 12px; color: var(--muted); }
+    .stat.bad .v { color: var(--bad); } .stat.ok .v { color: var(--ok); } .stat.warn .v { color: var(--warn); }
+    .preview { border-left: 3px solid var(--accent); background: var(--soft); padding: 8px 10px; border-radius: 6px; margin: 6px 0; white-space: pre-wrap; word-break: break-word; }
+    .preview .meta { font-size: 12px; color: var(--muted); margin-bottom: 2px; }
+    .progress { height: 10px; background: var(--line); border-radius: 999px; overflow: hidden; margin: 8px 0; }
+    .progress > div { height: 100%; width: 0; background: var(--accent); transition: width .3s; }
+    .mono { font-family: ui-monospace, Consolas, monospace; }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+    .chip { border: 1px solid var(--accent); background: var(--card); color: var(--accent); border-radius: 999px; padding: 2px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+    .counter { font-size: 12px; color: var(--muted); margin-top: 4px; } .counter.warn { color: var(--warn); font-weight: 600; }
+    details summary { cursor: pointer; color: var(--muted); margin: 6px 0; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+<main>
+  <header class="top">
+    <div>
+      <h1><i class="fas fa-school"></i> Preform One • Wazazi</h1>
+      <div class="muted"><span id="schoolName">—</span> • ada, matokeo, vitambulisho, mahudhurio na taarifa</div>
+    </div>
+    <div class="row">
+      <span class="pill" id="walletPill"><i class="fas fa-wallet"></i> Salio: —</span>
+      <a class="btn ghost" href="sms.html"><i class="fas fa-arrow-left"></i> Mawasiliano</a>
+    </div>
+  </header>
+  <div id="banner" class="banner" hidden></div>
+  <div id="loginBox" class="card" hidden>Hujaingia. <button id="login" class="btn" type="button">Ingia na Google</button></div>
+  <div id="fatal" class="alert bad" hidden></div>
+
+  <div id="app" hidden>
+    <!-- ============ Hali ya Preform One ============ -->
+    <section class="card hero">
+      <h2><span><i class="fas fa-chart-simple"></i> Hali ya Preform One</span>
+        <label class="row small">Mwaka <select id="year"></select></label></h2>
+      <div class="tiles" id="tiles"><div class="tile static"><div class="l">Inapakia…</div></div></div>
+      <div id="issues" class="small" style="margin-top:10px;opacity:.9"></div>
+    </section>
+
+    <!-- ============ 1 Aina ============ -->
+    <section class="card">
+      <h2><span class="step">1</span>Unataka kutuma nini?</h2>
+      <div class="choices" id="types">
+        <button class="choice" data-type="fee"><b><i class="fas fa-money-bill-wave"></i>Deni la ada</b><span>"Ndugu mzazi wa… unadaiwa…"</span></button>
+        <button class="choice" data-type="general"><b><i class="fas fa-bullhorn"></i>Ujumbe wa kawaida</b><span>Taarifa kwa wazazi wote</span></button>
+        <button class="choice" data-type="results"><b><i class="fas fa-graduation-cap"></i>Matokeo</b><span>Wastani + kiungo cha ripoti</span></button>
+        <button class="choice" data-type="id"><b><i class="fas fa-id-card"></i>Kitambulisho</b><span>Kiungo cha kupakua kitambulisho</span></button>
+        <button class="choice" data-type="attendance"><b><i class="fas fa-calendar-check"></i>Mahudhurio</b><span>Siku alizokosa mwezi huu</span></button>
+      </div>
+
+      <div id="opt-fee" class="grid" style="margin-top:10px" hidden>
+        <div><label class="f">Deni kuanzia (TSh)</label><input id="minDebt" type="number" min="1" step="1000" value="1"></div>
+        <div class="small muted">Wanafunzi wa SOCRATES (hawalipi ada ya Preform One) hawatumiwi. Deni = ada − malipo yaliyoidhinishwa.</div>
+      </div>
+      <div id="opt-results" style="margin-top:10px" hidden>
+        <div class="grid">
+          <div><label class="f">Mtihani</label><select id="examType"><option>Monthly</option><option>Midterm</option><option>End Term</option></select></div>
+          <div><label class="f">Mwezi</label><select id="examMonth"><option value="Sep">Septemba</option><option value="Oct">Oktoba</option><option value="Nov">Novemba</option><option value="Dec">Desemba</option></select></div>
+          <div><button class="btn" id="prepareResults" type="button" disabled><i class="fas fa-calculator"></i> Andaa matokeo</button></div>
+        </div>
+        <div id="engineStatus" class="alert warn small">Inaandaa ukurasa wa Report Form…</div>
+        <div id="resultsAvail" class="small muted"></div>
+      </div>
+      <div id="opt-id" class="small muted" style="margin-top:10px" hidden>Kila mtoto anapata kiungo chake (PDF ya kitambulisho, mbele na nyuma, ukubwa wa kadi ya ATM). Mzazi anafungua na kubonyeza <b>Pakua PDF</b>. Kiungo kinafanya kazi siku 60.</div>
+      <div id="opt-attendance" class="grid" style="margin-top:10px" hidden>
+        <div><label class="f">Mwezi</label><select id="attMonth"></select></div>
+        <div><label class="f">Siku za kutokuja kuanzia</label><input id="minAbsent" type="number" min="1" value="1"></div>
+        <div class="small muted">Siku zisizowekwa alama hazihesabiwi.</div>
+      </div>
+    </section>
+
+    <!-- ============ 2 Wapokeaji ============ -->
+    <section class="card" id="recipientsCard" hidden>
+      <h2><span class="step">2</span>Wapokeaji</h2>
+      <div class="row">
+        <button class="btn ghost" id="checkAll" type="button"><i class="fas fa-check-double"></i> Wote</button>
+        <button class="btn ghost" id="checkNone" type="button"><i class="fas fa-xmark"></i> Ondoa wote (kisha chagua mwenyewe)</button>
+        <input id="search" type="search" autocomplete="off" placeholder="Tafuta jina, namba ya usajili au simu" style="flex:1 1 240px;width:auto">
+        <span class="small muted" id="recipientCount"></span>
+      </div>
+      <div class="small muted" style="margin:6px 0">Wote wamewekewa tiki. Kutuma kwa "wote isipokuwa…", ondoa tiki kwa usiowataka.</div>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th></th><th>Mwanafunzi</th><th id="detailHead">Maelezo</th><th>Namba ya mzazi</th><th>SMS</th></tr></thead>
+          <tbody id="families"></tbody>
+        </table>
+      </div>
+      <details id="skippedBox" hidden><summary id="skippedSummary"></summary><div class="small" id="skippedList"></div></details>
+    </section>
+
+    <!-- ============ 3 Ujumbe ============ -->
+    <section class="card" id="messageCard" hidden>
+      <h2><span class="step">3</span>Ujumbe</h2>
+      <div class="grid">
+        <div><label class="f">Jina la shule ndani ya ujumbe ({school})</label><input id="fSchool"></div>
+        <div><label class="row small" style="margin-top:18px"><input type="checkbox" id="shortNames" style="width:auto" checked> Majina ya kwanza tu (husaidia kubaki ndani ya SMS 1)</label></div>
+      </div>
+      <label class="f" style="margin-top:8px">Andika / hariri ujumbe</label>
+      <textarea id="message"></textarea>
+      <div class="chips" id="placeholders"></div>
+      <div class="counter" id="counter"></div>
+      <div class="small muted" id="multiNote"></div>
+      <h3 class="small muted">Hakiki (ujumbe halisi 3 wa kwanza)</h3>
+      <div id="previews" class="muted">—</div>
+      <button class="btn ghost" id="samplePreview" type="button" hidden><i class="fas fa-eye"></i> Fungua kiungo cha mfano (bila kutuma SMS)</button>
+    </section>
+
+    <!-- ============ 4 Tuma ============ -->
+    <section class="card" id="sendCard" hidden>
+      <h2><span class="step">4</span>Thibitisha na tuma</h2>
+      <div class="stats" id="summary"></div>
+      <div id="warnBox"></div>
+      <div class="row" style="margin-top:10px"><button class="btn" id="sendBtn" type="button"><i class="fas fa-paper-plane"></i> Tuma</button><span class="small muted" id="sendHint"></span></div>
+      <div id="sendProgress" hidden><div class="progress"><div id="sendBar"></div></div><div class="small muted" id="sendText"></div></div>
+      <div id="sendResult"></div>
+      <div class="row"><button class="btn ghost" id="retryBtn" type="button" hidden>Jaribu tena zilizoshindwa</button><button class="btn ghost" id="csvBtn" type="button" hidden>Pakua CSV</button></div>
+    </section>
+
+    <!-- ============ Historia ============ -->
+    <section class="card">
+      <h2 class="row" style="justify-content:space-between"><span><i class="fas fa-clock-rotate-left"></i> Historia ya SMS za Preform One</span><button class="btn ghost" id="historyBtn" type="button">Onyesha</button></h2>
+      <div class="tablewrap" id="historyWrap" hidden>
+        <table><thead><tr><th>Tarehe</th><th>Jina</th><th>Hali</th><th>Zimetumwa</th><th>Zimeshindwa</th><th>SMS</th><th>Aliyetuma</th></tr></thead><tbody id="historyRows"></tbody></table>
+      </div>
+      <div class="small muted" id="historyNote">Kila SMS huhifadhiwa kwenye mfumo wa SMS (siyo Firebase): tarehe, aina, namba, ujumbe na hali ya kufika. Maelezo kamili: Mawasiliano → Historia.</div>
+    </section>
+  </div>
+</main>
+<script src="prefone.js"></script>
+</body>
+</html>

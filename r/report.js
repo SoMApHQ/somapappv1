@@ -17,6 +17,7 @@
   const MONTHS_SW = ['Januari', 'Februari', 'Machi', 'Aprili', 'Mei', 'Juni', 'Julai', 'Agosti', 'Septemba', 'Oktoba', 'Novemba', 'Desemba'];
   const dateSw = (ms) => { const d = new Date(Number(ms)); return `${d.getDate()} ${MONTHS_SW[d.getMonth()]} ${d.getFullYear()}`; };
   let file = null; // { bytes, filename }
+  let docTitle = 'Ripoti ya matokeo'; // ID card links (file kitambulisho_*) get their own title
   let zoomIndex = 0;
 
   function showError(title, text) {
@@ -57,7 +58,7 @@
 
   async function share() {
     try {
-      if (navigator.share) await navigator.share({ title: 'Ripoti ya matokeo', url: window.location.href });
+      if (navigator.share) await navigator.share({ title: docTitle, url: window.location.href });
       else { await navigator.clipboard.writeText(window.location.href); $('shareBtn').textContent = 'Imenakiliwa'; }
     } catch (_) { /* cancelled */ }
   }
@@ -77,7 +78,7 @@
       box.appendChild(slot);
       slots.push(slot);
     }
-    $('sub').textContent = `Kurasa ${pdf.numPages} • sogeza chini kuona zote`;
+    $('sub').textContent = docTitle === 'Ripoti ya matokeo' ? `Kurasa ${pdf.numPages} • sogeza chini kuona zote` : 'Upande wa mbele na wa nyuma • bonyeza Pakua PDF';
     $('loading').hidden = true;
     for (let i = 1; i <= pdf.numPages; i++) {
       const page = await pdf.getPage(i);
@@ -119,6 +120,12 @@
       return;
     }
     file = { bytes: new Uint8Array(await res.arrayBuffer()), filename: res.headers.get('x-report-filename') || 'report.pdf' };
+    if (/^kitambulisho_/i.test(file.filename)) {
+      docTitle = 'Kitambulisho cha mwanafunzi';
+      document.title = docTitle;
+      const t = document.querySelector('.title b');
+      if (t) t.textContent = docTitle;
+    }
     $('pdfBtn').disabled = false;
     $('shareBtn').disabled = false;
     const expires = res.headers.get('x-report-expires');

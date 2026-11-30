@@ -235,6 +235,7 @@
 
     function loadScores() {
       document.getElementById('loading').style.display = 'block';
+      dirtyAdms.clear(); // rows are rebuilt from the database below
       maxScore = parseInt(document.getElementById('maxScore').value);
       const examType = document.getElementById('examType').value;
       const month = document.getElementById('month').value;
@@ -362,10 +363,10 @@
         return;
       }
       tbody.innerHTML = allData.map(row => `
-        <tr class="hover:bg-white/10">
+        <tr class="hover:bg-white/10" data-adm="${row.adm}">
           <td class="p-3">${row.pos}</td>
           <td class="p-3">${row.adm}</td>
-          <td class="p-3">${row.name}${row.reportingDate ? `<br><small>${new Date(row.reportingDate).toLocaleDateString('en-GB')}</small>` : ''}</td>
+          <td class="p-3">${row.name}${row.reportingDate ? `<br><small>${new Date(row.reportingDate).toLocaleDateString('en-GB')}</small>` : ''}<br><a href="${reportFormUrl(row.adm)}" class="inline-block mt-1 text-xs bg-purple-500/80 hover:bg-purple-600 px-2 py-0.5 rounded"><i class="fas fa-file-lines mr-1"></i>Report</a></td>
           <td class="p-3">${row.due.toLocaleString()}/${row.paid.toLocaleString()}/${row.bal.toLocaleString()}</td>
           ${SUBJECTS.map(sub => `
             <td class="p-3">
@@ -373,15 +374,117 @@
               <br><small>/${editingData[row.adm][sub].max} (Pos: ${row.subjectPos[sub] || '-'})</small>
             </td>
           `).join('')}
-          <td class="p-3 font-bold">${row.total}/${row.maxTotal}</td>
-          <td class="p-3 font-bold ${row.avg >= 70 ? 'avg-green' : row.avg >= 50 ? 'avg-yellow' : 'avg-red'}">${row.avg}%</td>
+          <td class="p-3 font-bold js-total">${row.total}/${row.maxTotal}</td>
+          <td class="p-3 font-bold js-avg ${row.avg >= 70 ? 'avg-green' : row.avg >= 50 ? 'avg-yellow' : 'avg-red'}">${row.avg}%</td>
           <td class="p-3">${row.pos}</td>
-          <td class="p-3"><span class="status-pill ${row.grade === 'A' ? 'grade-a' : row.grade === 'B' ? 'grade-b' : 'grade-f'}">${row.grade}</span></td>
+          <td class="p-3"><span class="status-pill js-grade ${row.grade === 'A' ? 'grade-a' : row.grade === 'B' ? 'grade-b' : 'grade-f'}">${row.grade}</span></td>
           <td class="p-3">${row.pres}/${row.abs}</td>
           <td class="p-3"><input type="text" value="${row.comment}" class="w-full p-1 bg-white/20 text-white rounded" onchange="updateComment('${row.adm}', this.value)"></td>
         </tr>
       `).join('');
     }
+
+    // ---- Restored 2026-11-30: these four were deleted in commit dd4c366 (2025-10-08), so the
+    // buttons and score boxes silently did nothing and no Preform One score was ever saved.
+    // Differences from the old version: a score is matched on exam type AND month (the old save
+    // matched month only and could overwrite another exam of the same month), only rows you
+    // actually edited are saved (untouched students get no fake 0 entry), nothing is ever deleted.
+    const dirtyAdms = new Set();
+    const scoreGrade = avg => avg >= 80 ? 'A' : avg >= 60 ? 'B' : 'F';
+
+    function reportFormUrl(adm) {
+      const p = new URLSearchParams({
+        year: String(currentYear),
+        exam: document.getElementById('examType').value,
+        month: document.getElementById('month').value
+      });
+      if (adm) p.set('adm', adm);
+      return 'prefonereportform.html?' + p.toString();
+    }
+
+    function updateSubject(adm, sub, value) {
+      const row = allData.find(r => r.adm === adm);
+      if (!row || !editingData[adm] || !editingData[adm][sub]) return;
+      const num = Number(value);
+      const max = Number(editingData[adm][sub].max) || maxScore;
+      if (value === '' || !Number.isFinite(num) || num < 0 || num > max) {
+        Swal.fire({ toast: true, position: 'top-end', timer: 2500, showConfirmButton: false, icon: 'warning', title: `${sub}: score must be 0 – ${max}` });
+        renderScoresTable();
+        return;
+      }
+      editingData[adm][sub].score = num;
+      const subjectsData = Object.values(editingData[adm]);
+      row.total = subjectsData.reduce((s, x) => s + (Number(x.score) || 0), 0);
+      row.maxTotal = subjectsData.reduce((s, x) => s + (Number(x.max) || 0), 0);
+      row.avg = row.maxTotal > 0 ? Number(((row.total / row.maxTotal) * 100).toFixed(2)) : 0;
+      row.grade = scoreGrade(row.avg);
+      dirtyAdms.add(adm);
+      // Update only this row (no full re-render, so typing + Tab keeps working)
+      const tr = document.querySelector(`#scoresBody tr[data-adm="${CSS.escape(adm)}"]`);
+      if (tr) {
+        tr.querySelector('.js-total').textContent = `${row.total}/${row.maxTotal}`;
+        const avgCell = tr.querySelector('.js-avg');
+        avgCell.textContent = `${row.avg}%`;
+        avgCell.className = `p-3 font-bold js-avg ${row.avg >= 70 ? 'avg-green' : row.avg >= 50 ? 'avg-yellow' : 'avg-red'}`;
+        const g = tr.querySelector('.js-grade');
+        g.textContent = row.grade;
+        g.className = `status-pill js-grade ${row.grade === 'A' ? 'grade-a' : row.grade === 'B' ? 'grade-b' : 'grade-f'}`;
+      }
+      updateGlobalStats([...allData].sort((a, b) => b.avg - a.avg));
+    }
+
+    function updateComment(adm, comment) {
+      db.ref(`/schools/Socrates School Preform one/${currentYear}/students/${adm}`).update({ comment })
+        .catch(err => { console.error('Comment error:', err); Swal.fire('Error', 'Comment not saved: ' + err.message, 'error'); });
+    }
+
+    async function saveScores() {
+      if (!allData.length) return Swal.fire('No Data', 'No scores to save.', 'info');
+      if (!dirtyAdms.size) return Swal.fire('Nothing changed', 'Type scores first, then press Save All.', 'info');
+      const examType = document.getElementById('examType').value;
+      const month = document.getElementById('month').value;
+      const year = currentYear;
+      const rows = allData.filter(r => dirtyAdms.has(r.adm));
+      Swal.fire({ title: `Saving ${rows.length} student(s)…`, allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+      const results = await Promise.allSettled(rows.map(async row => {
+        const scoresRef = db.ref(`/schools/Socrates School Preform one/${year}/students/${row.adm}/scores`);
+        const snap = await scoresRef.once('value');
+        const existingKey = Object.entries(snap.val() || {})
+          .find(([, sc]) => sc && sc.examType === examType && sc.month === month)?.[0];
+        const entry = {
+          examType,
+          month,
+          subjects: editingData[row.adm],
+          total: row.total,
+          maxTotal: row.maxTotal,
+          avg: row.avg,
+          grade: row.grade,
+          updatedAt: Date.now()
+        };
+        if (existingKey) await scoresRef.child(existingKey).update(entry);
+        else await scoresRef.push(entry);
+        dirtyAdms.delete(row.adm);
+      }));
+      const failed = results.filter(r => r.status === 'rejected');
+      if (failed.length) {
+        console.error('Save errors:', failed.map(f => f.reason));
+        await Swal.fire('Partly saved', `${rows.length - failed.length} saved, ${failed.length} failed. Press Save All again to retry the failed ones.`, 'warning');
+      } else {
+        await Swal.fire('Saved!', `${rows.length} student(s) saved for ${examType} ${month} ${year}.`, 'success');
+      }
+      loadScores();
+    }
+
+    // "PDF Reports": the full report cards live on the Report Forms page (one PDF for everyone).
+    function generateReportCards() {
+      if (dirtyAdms.size) {
+        Swal.fire('Unsaved scores', 'Press Save All first, so the report cards include your latest scores.', 'warning');
+        return;
+      }
+      window.location.href = reportFormUrl('') + '&bulk=1';
+    }
+
+    window.addEventListener('beforeunload', e => { if (dirtyAdms.size) { e.preventDefault(); e.returnValue = ''; } });
 
     document.getElementById('theadRow').innerHTML = `
       <th class="p-3">#</th>

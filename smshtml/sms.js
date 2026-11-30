@@ -83,6 +83,8 @@
     showMode();
     $('tabs').hidden = false;
     $('panel-send').hidden = false;
+    // Preform One is part of Socrates School: its own SMS hub (prefone.html), Socrates wallet + sender.
+    if (state.schoolId === 'socrates-school' && $('prefoneTile')) $('prefoneTile').hidden = false;
     $('fSchool').value = me.schoolName || '';
     applySenderRules();
     if (me.canSend && me.wallet && Number(me.wallet.balance) <= 0) {

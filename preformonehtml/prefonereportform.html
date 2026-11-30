@@ -580,11 +580,29 @@
       logoDataUrl: null
     };
 
+    // Links from the scoresheet: ?year=2026&exam=Monthly&month=Sep[&adm=PF1-…][&bulk=1]
+    const URL_PARAMS = new URLSearchParams(window.location.search);
+    (function applyUrlParams() {
+      const y = parseInt(URL_PARAMS.get('year'), 10);
+      if (y >= YEAR_START && y <= YEAR_END) state.currentYear = y;
+      const exam = URL_PARAMS.get('exam');
+      if (['Monthly', 'Midterm', 'End Term'].includes(exam)) state.examType = exam;
+      const month = URL_PARAMS.get('month');
+      if (MONTH_LABELS[month]) state.month = month;
+      if (URL_PARAMS.get('adm')) state.selectedAdm = URL_PARAMS.get('adm');
+    })();
+
     document.addEventListener('DOMContentLoaded', () => {
       populateYearOptions();
+      document.getElementById('examType').value = state.examType;
+      document.getElementById('monthSelect').value = state.month;
       attachListeners();
       preloadLogo();
-      loadTeachers().then(loadStudents);
+      loadTeachers().then(loadStudents).then(() => {
+        const adm = URL_PARAMS.get('adm');
+        if (adm && state.students.some(s => s.adm === adm)) setSelectedStudent(adm);
+        if (URL_PARAMS.get('bulk') === '1' && !window.__prefoneBridge) downloadBulkReportCards();
+      });
       updatePreview();
     });
 
@@ -1150,15 +1168,41 @@
       return str.replace(/[&<>\"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c] || c));
     }
 
-    async function generateSinglePdf(adm) {
+    // ---- Figures printed on the card AND used in the parents' SMS (one source, never two).
+    function reportFigures(student) {
+      const withResults = state.students.filter(s => s.scoreEntry);
+      const classAvg = withResults.length ? withResults.reduce((t, s) => t + (s.avg || 0), 0) / withResults.length : 0;
+      const n = withResults.length;
+      return {
+        hasResults: Boolean(student && student.scoreEntry),
+        avgText: `${Number(student?.avg || 0).toFixed(1)}%`,
+        posLabel: student && student.scoreEntry ? `${student.overallPosition}/${Math.max(n, student.overallPosition)}` : '-',
+        classAvgText: n ? `${classAvg.toFixed(1)}%` : '-',
+        cohort: n
+      };
+    }
+
+    function reportFileName(student) {
+      return `prefone_report_${student.adm}_${state.month}_${state.examType}.pdf`;
+    }
+
+    // The ONE way a report card PDF is made: Download PDF, bulk download and the parents' link
+    // (smshtml/prefone-bridge.js) all call this, so the parent sees exactly this file.
+    async function buildReportPdf(adm) {
       const student = state.students.find(s => s.adm === adm);
-      if (!student) {
+      if (!student) return null;
+      const doc = new window.jspdf.jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+      await drawReportCard(doc, student);
+      return { doc, student, filename: reportFileName(student) };
+    }
+
+    async function generateSinglePdf(adm) {
+      const built = await buildReportPdf(adm);
+      if (!built) {
         Swal.fire('Not found', 'Student could not be located.', 'info');
         return;
       }
-      const doc = new window.jspdf.jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-      await drawReportCard(doc, student);
-      doc.save(`prefone_report_${student.adm}_${state.month}_${state.examType}.pdf`);
+      built.doc.save(built.filename);
     }
 
     async function downloadBulkReportCards() {
@@ -1166,83 +1210,269 @@
         Swal.fire('No students', 'Apply filters that return students before exporting.', 'info');
         return;
       }
+      // Only learners who sat this exam (a card full of zeros helps nobody).
+      const list = state.filtered.filter(s => s.scoreEntry);
+      if (!list.length) {
+        Swal.fire('No scores yet', `No scores are saved for ${state.examType} ${MONTH_LABELS[state.month] || state.month} ${state.currentYear}. Enter them on the Scoresheet and press Save All.`, 'info');
+        return;
+      }
+      Swal.fire({ title: `Preparing ${list.length} report cards…`, allowOutsideClick: false, didOpen: () => Swal.showLoading() });
       const doc = new window.jspdf.jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-      for (let i = 0; i < state.filtered.length; i++) {
+      for (let i = 0; i < list.length; i++) {
         if (i > 0) doc.addPage();
-        await drawReportCard(doc, state.filtered[i]);
+        await drawReportCard(doc, list[i]);
       }
       doc.save(`prefone_bulk_report_cards_${state.currentYear}_${state.month}.pdf`);
+      Swal.close();
+    }
+
+    // ---- Report card design (redesigned 2026-11-30). Figures come only from composeStudentRecord,
+    // assignPositions and reportFigures above — the drawing never recalculates anything.
+    const RC = {
+      navy: [12, 30, 76], royal: [30, 64, 175], gold: [217, 160, 20], ink: [15, 23, 42],
+      muted: [100, 116, 139], line: [226, 232, 240], soft: [241, 245, 249], tint: [238, 242, 255],
+      school: 'SOCRATES SCHOOL',
+      address: 'P.O. Box 14256, Arusha, Tanzania  •  0686 828 732 / 0689 649 822  •  socratesschool2020@gmail.com'
+    };
+    const GRADE_RGB = { A: [22, 163, 74], B: [37, 99, 235], C: [202, 138, 4], D: [234, 88, 12], F: [220, 38, 38] };
+
+    function headRemark(avg) {
+      if (avg >= 80) return 'Outstanding work. We are proud of this result; keep the same discipline and curiosity.';
+      if (avg >= 65) return 'Very good. With steady revision this learner can reach the top grade.';
+      if (avg >= 50) return 'Fair progress. Daily practice in the weaker subjects will lift the average.';
+      if (avg >= 35) return 'Below expectations. Home follow-up and extra practice are needed now.';
+      return 'Serious support is needed. Please meet the class teacher as soon as possible.';
+    }
+
+    function imageFormat(dataUrl) {
+      return /^data:image\/png/i.test(dataUrl || '') ? 'PNG' : 'JPEG';
+    }
+
+    // Keeps every report small enough for the parents' link (photos can be several MB).
+    function shrinkPhoto(dataUrl, maxPx = 420) {
+      return new Promise(resolve => {
+        if (!dataUrl) return resolve(null);
+        const img = new Image();
+        img.onload = () => {
+          try {
+            const scale = Math.min(1, maxPx / Math.max(img.width, img.height));
+            const c = document.createElement('canvas');
+            c.width = Math.max(1, Math.round(img.width * scale));
+            c.height = Math.max(1, Math.round(img.height * scale));
+            const ctx = c.getContext('2d');
+            ctx.fillStyle = '#fff';
+            ctx.fillRect(0, 0, c.width, c.height);
+            ctx.drawImage(img, 0, 0, c.width, c.height);
+            resolve({ data: c.toDataURL('image/jpeg', 0.86), w: c.width, h: c.height });
+          } catch (e) { resolve(null); }
+        };
+        img.onerror = () => resolve(null);
+        img.src = dataUrl;
+      });
+    }
+
+    function fitText(doc, text, width) {
+      const s = String(text ?? '-');
+      if (doc.getTextWidth(s) <= width) return s;
+      let out = s;
+      while (out.length > 1 && doc.getTextWidth(out + '…') > width) out = out.slice(0, -1);
+      return out + '…';
     }
 
     async function drawReportCard(doc, student) {
-      const margin = 14;
-      const headerY = 14;
-      const contentStartY = 48;
-      doc.setFillColor(15, 23, 42);
-      doc.rect(0, 0, 210, 32, 'F');
+      const W = 210, M = 12, CW = W - 2 * M;
+      const fig = reportFigures(student);
+      const fullName = `${student.firstName || ''} ${student.middleName || ''} ${student.lastName || ''}`.replace(/\s+/g, ' ').trim() || student.adm;
+      const socrates = typeof isSocratesJoined === 'function' && isSocratesJoined(state.rawStudents?.[student.adm]);
+
+      // ---------- header band
+      doc.setFillColor(...RC.navy); doc.rect(0, 0, W, 38, 'F');
+      doc.setFillColor(...RC.royal); doc.triangle(W - 78, 0, W, 0, W, 38, 'F');
+      doc.setFillColor(...RC.gold); doc.rect(0, 38, W, 1.4, 'F');
+      doc.setFillColor(255, 255, 255); doc.roundedRect(M, 6, 30, 26, 3, 3, 'F');
       if (state.logoDataUrl) {
-        doc.addImage(state.logoDataUrl, 'PNG', margin, headerY - 2, 20, 20);
+        try { doc.addImage(state.logoDataUrl, imageFormat(state.logoDataUrl), M + 1.6, 8.2, 26.8, 21.6); } catch (e) { /* logo optional */ }
       }
-      doc.setTextColor(226, 232, 240);
-      doc.setFontSize(12);
-      doc.text('Socrates School Tanzania', margin + 25, headerY + 2);
-      doc.setFontSize(16);
-      doc.text('Preform One Academic Report Card', margin + 25, headerY + 12);
-      doc.setFontSize(10);
-      doc.text(`Year ${state.currentYear}  |  Exam ${student.examLabel} (${student.monthLabel})`, margin + 25, headerY + 20);
+      doc.setTextColor(255, 255, 255);
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(19);
+      doc.text(RC.school, M + 36, 15.5);
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(10.5); doc.setTextColor(253, 230, 138);
+      doc.text('PREFORM ONE  •  ACADEMIC REPORT CARD', M + 36, 22.5);
+      doc.setFontSize(7.2); doc.setTextColor(203, 213, 225);
+      doc.text(RC.address, M + 36, 29);
+      doc.setTextColor(255, 255, 255); doc.setFont('helvetica', 'bold'); doc.setFontSize(10);
+      doc.text(`${String(student.examLabel || '').toUpperCase()} EXAM`, W - M, 14, { align: 'right' });
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5);
+      doc.text(`${student.monthLabel} ${state.currentYear}`, W - M, 20, { align: 'right' });
 
-      const resolvedPhotoUrl = resolveStudentPhoto(student).trim();
-      const photoData = resolvedPhotoUrl ? await loadImageAsDataURL(resolvedPhotoUrl) : null;
-      if (photoData) {
-        doc.addImage(photoData, 'JPEG', 160, headerY - 2, 30, 40);
+      // ---------- learner panel
+      const pY = 45, pH = 42;
+      doc.setFillColor(...RC.soft); doc.setDrawColor(...RC.line); doc.roundedRect(M, pY, CW, pH, 3, 3, 'FD');
+      const photoX = M + 4, photoY = pY + 4, photoW = 27, photoH = 34;
+      doc.setFillColor(255, 255, 255); doc.roundedRect(photoX - 1, photoY - 1, photoW + 2, photoH + 2, 2, 2, 'F');
+      const photoUrl = resolveStudentPhoto(student).trim();
+      const photo = photoUrl ? await shrinkPhoto(await loadImageAsDataURL(photoUrl)) : null;
+      if (photo) {
+        // cover-fit into the frame
+        const r = Math.max(photoW / photo.w, photoH / photo.h);
+        const dw = photo.w * r, dh = photo.h * r;
+        doc.saveGraphicsState();
+        doc.rect(photoX, photoY, photoW, photoH, null);
+        doc.clip(); doc.discardPath();
+        doc.addImage(photo.data, 'JPEG', photoX + (photoW - dw) / 2, photoY + (photoH - dh) / 2, dw, dh);
+        doc.restoreGraphicsState();
       } else {
-        doc.setDrawColor(148, 163, 184);
-        doc.rect(160, headerY - 2, 30, 40);
-        doc.text('Photo', 165, headerY + 18);
+        doc.setFillColor(226, 232, 240); doc.rect(photoX, photoY, photoW, photoH, 'F');
+        const initials = fullName.split(' ').filter(Boolean).slice(0, 2).map(w => w[0]).join('').toUpperCase();
+        doc.setTextColor(...RC.muted); doc.setFont('helvetica', 'bold'); doc.setFontSize(18);
+        doc.text(initials || '?', photoX + photoW / 2, photoY + photoH / 2 + 3, { align: 'center' });
+      }
+      const tx = M + 38;
+      doc.setTextColor(...RC.ink); doc.setFont('helvetica', 'bold'); doc.setFontSize(15);
+      doc.text(fitText(doc, fullName.toUpperCase(), CW - 42), tx, pY + 10);
+      const field = (label, value, x, y, w) => {
+        doc.setFont('helvetica', 'normal'); doc.setFontSize(6.8); doc.setTextColor(...RC.muted);
+        doc.text(label.toUpperCase(), x, y);
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(9.4); doc.setTextColor(...RC.ink);
+        doc.text(fitText(doc, value || '-', w), x, y + 4.4);
+      };
+      const colW = (CW - 42) / 3;
+      field('Admission No.', student.adm, tx, pY + 17, colW - 3);
+      field('Class', 'Preform One', tx + colW, pY + 17, colW - 3);
+      field('Gender', student.gender || '-', tx + colW * 2, pY + 17, colW - 3);
+      field('Date of birth', formatDate(student.dob), tx, pY + 28, colW - 3);
+      field('Parent / Guardian', student.parentName, tx + colW, pY + 28, colW - 3);
+      field('Parent phone', student.parentContact, tx + colW * 2, pY + 28, colW - 3);
+
+      // ---------- KPI tiles
+      const kY = pY + pH + 5, kH = 21, gap = 4, kW = (CW - gap * 3) / 4;
+      const gRgb = GRADE_RGB[student.grade] || RC.royal;
+      const attText = student.attendanceDays ? `${student.attendancePercent.toFixed(0)}%` : '-';
+      const tiles = [
+        { v: fig.hasResults ? fig.avgText : '-', l: fig.hasResults ? `AVERAGE  •  GRADE ${student.grade}` : 'AVERAGE', c: fig.hasResults ? gRgb : RC.muted },
+        { v: fig.posLabel, l: 'POSITION IN CLASS', c: RC.royal },
+        { v: fig.classAvgText, l: 'CLASS AVERAGE', c: RC.navy },
+        { v: attText, l: student.attendanceDays ? `ATTENDANCE (${student.presents}/${student.attendanceDays} DAYS)` : 'ATTENDANCE (NOT MARKED)', c: [13, 148, 136] }
+      ];
+      tiles.forEach((t, i) => {
+        const x = M + i * (kW + gap);
+        doc.setFillColor(255, 255, 255); doc.setDrawColor(...RC.line); doc.roundedRect(x, kY, kW, kH, 2.5, 2.5, 'FD');
+        doc.setFillColor(...t.c); doc.roundedRect(x, kY, 2.2, kH, 1, 1, 'F');
+        doc.setTextColor(...t.c); doc.setFont('helvetica', 'bold'); doc.setFontSize(16);
+        doc.text(String(t.v), x + 6, kY + 10.5);
+        doc.setTextColor(...RC.muted); doc.setFont('helvetica', 'normal'); doc.setFontSize(6.4);
+        doc.text(fitText(doc, t.l, kW - 8), x + 6, kY + 16.5);
+      });
+
+      let y = kY + kH + 5;
+      if (!fig.hasResults) {
+        doc.setFillColor(254, 242, 242); doc.roundedRect(M, y, CW, 8, 2, 2, 'F');
+        doc.setTextColor(185, 28, 28); doc.setFont('helvetica', 'bold'); doc.setFontSize(8.5);
+        doc.text(`No scores are recorded for ${student.examLabel} ${student.monthLabel} ${state.currentYear} yet.`, M + 4, y + 5.3);
+        y += 11;
       }
 
-      doc.setTextColor(15, 23, 42);
-      doc.setFontSize(11);
-      doc.text(`Student: ${student.firstName || ''} ${student.middleName || ''} ${student.lastName || ''}`.replace(/\s+/g, ' ').trim(), margin, contentStartY);
-      doc.text(`Admission: ${student.adm}`, margin, contentStartY + 6);
-      doc.text(`Date of birth: ${formatDate(student.dob)}`, margin, contentStartY + 12);
-      doc.text(`Reporting: ${formatDate(student.reportingDate)}`, margin, contentStartY + 18);
-      doc.text(`Parent: ${student.parentName || '-'} (${student.parentContact || '-'})`, margin, contentStartY + 24);
-
-      doc.text(`Average: ${student.avg.toFixed(1)}%`, 120, contentStartY);
-      doc.text(`Grade: ${student.grade}`, 120, contentStartY + 6);
-      const cohortSize = state.students.length || state.filtered.length || 0;
-      doc.text(`Overall position: ${student.overallPosition} / ${cohortSize}`, 120, contentStartY + 12);
-      doc.text(`Attendance: ${student.attendancePercent.toFixed(1)}% (${student.presents}/${student.attendanceDays})`, 120, contentStartY + 18);
-      doc.text(`Fees: Due TSh ${formatCurrency(student.totalFee)} | Paid TSh ${formatCurrency(student.paid)} | Balance TSh ${formatCurrency(student.balance)}`, 120, contentStartY + 24);
-
-      doc.autoTable({
-        startY: contentStartY + 32,
-        head: [["#","Subject","Score","Max","%","Pos","Teacher"]],
-        body: student.subjectStats.subjects.map((entry, index) => [
-          index + 1,
-          entry.subject,
-          formatNumber(entry.score),
-          formatNumber(entry.max),
-          entry.percent.toFixed(1),
-          entry.position || '-',
-          entry.teacher || 'Teacher'
-        ]),
-        styles: { fontSize: 9, textColor: [15, 23, 42] },
-        headStyles: { fillColor: [30, 64, 175], textColor: 255, fontSize: 9 },
-        alternateRowStyles: { fillColor: [241, 245, 249] },
-        theme: 'grid',
-        margin: { left: margin, right: margin }
+      // ---------- subjects table
+      const rows = student.subjectStats.subjects.map((e, i) => {
+        const g = deriveGrade(e.percent);
+        return [i + 1, e.subject, formatNumber(e.score), formatNumber(e.max), `${e.percent.toFixed(1)}%`, '', g, e.position || '-', e.teacher || '-'];
       });
-      const afterTable = doc.lastAutoTable.finalY + 6;
-      doc.setFontSize(10);
-      doc.text('Teacher comments:', margin, afterTable);
-      doc.text(doc.splitTextToSize(student.comment || student.autoComment || '', 180), margin, afterTable + 6);
-      doc.setDrawColor(148, 163, 184);
-      doc.line(margin, afterTable + 30, 90, afterTable + 30);
-      doc.text('Class teacher signature', margin, afterTable + 35);
-      doc.line(120, afterTable + 30, 200, afterTable + 30);
-      doc.text('Head of school signature', 120, afterTable + 35);
+      doc.autoTable({
+        startY: y,
+        head: [['#', 'Subject', 'Score', 'Max', '%', 'Performance', 'Grade', 'Pos', 'Teacher']],
+        body: rows,
+        foot: [['', 'TOTAL', formatNumber(student.totalScore), formatNumber(student.totalMax), fig.avgText, '', fig.hasResults ? student.grade : '-', fig.posLabel, '']],
+        theme: 'grid',
+        margin: { left: M, right: M },
+        styles: { fontSize: 8.4, textColor: RC.ink, lineColor: RC.line, lineWidth: 0.2, cellPadding: { top: 1.6, bottom: 1.6, left: 2, right: 2 }, valign: 'middle' },
+        headStyles: { fillColor: RC.navy, textColor: 255, fontStyle: 'bold', fontSize: 8 },
+        footStyles: { fillColor: RC.tint, textColor: RC.navy, fontStyle: 'bold' },
+        alternateRowStyles: { fillColor: [248, 250, 252] },
+        columnStyles: {
+          0: { cellWidth: 7, halign: 'center' }, 1: { cellWidth: 42, fontStyle: 'bold' }, 2: { cellWidth: 13, halign: 'center' },
+          3: { cellWidth: 11, halign: 'center' }, 4: { cellWidth: 15, halign: 'center' }, 5: { cellWidth: 34 },
+          6: { cellWidth: 13, halign: 'center', fontStyle: 'bold' }, 7: { cellWidth: 11, halign: 'center' }, 8: { cellWidth: 'auto' }
+        },
+        didParseCell: data => {
+          if (data.section === 'body' && data.column.index === 6) data.cell.styles.textColor = GRADE_RGB[data.cell.raw] || RC.ink;
+        },
+        didDrawCell: data => {
+          if (data.section !== 'body' || data.column.index !== 5) return;
+          const entry = student.subjectStats.subjects[data.row.index];
+          if (!entry) return;
+          const bx = data.cell.x + 2, bw = data.cell.width - 4, bh = 2.6, by = data.cell.y + data.cell.height / 2 - bh / 2;
+          doc.setFillColor(...RC.line); doc.roundedRect(bx, by, bw, bh, 1.2, 1.2, 'F');
+          const pct = Math.max(0, Math.min(100, entry.percent));
+          if (pct > 0) { doc.setFillColor(...(GRADE_RGB[deriveGrade(entry.percent)] || RC.royal)); doc.roundedRect(bx, by, Math.max(2.4, bw * pct / 100), bh, 1.2, 1.2, 'F'); }
+        }
+      });
+
+      y = doc.lastAutoTable.finalY + 5;
+      if (y > 215) { doc.addPage(); y = 16; }
+
+      // ---------- strengths / support / fees
+      const bW = (CW - 8) / 3, bH = 24;
+      const box = (x, title, rgb) => {
+        doc.setFillColor(255, 255, 255); doc.setDrawColor(...RC.line); doc.roundedRect(x, y, bW, bH, 2.5, 2.5, 'FD');
+        doc.setFillColor(...rgb); doc.roundedRect(x, y, bW, 6.5, 2.5, 2.5, 'F'); doc.rect(x, y + 3.5, bW, 3, 'F');
+        doc.setTextColor(255, 255, 255); doc.setFont('helvetica', 'bold'); doc.setFontSize(7.6);
+        doc.text(title, x + 3, y + 4.6);
+      };
+      const scored = [...student.subjectStats.subjects].filter(e => e.score > 0);
+      const best = [...scored].sort((a, b) => b.percent - a.percent).slice(0, 3);
+      const weak = [...student.subjectStats.subjects].sort((a, b) => a.percent - b.percent).slice(0, 3);
+      const list = (x, items) => {
+        doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(...RC.ink);
+        if (!fig.hasResults || !items.length) { doc.setTextColor(...RC.muted); doc.text('-', x + 3, y + 12); return; }
+        items.forEach((e, i) => {
+          doc.text(fitText(doc, e.subject, bW - 20), x + 3, y + 12 + i * 5.2);
+          doc.setFont('helvetica', 'bold'); doc.text(`${e.percent.toFixed(0)}%`, x + bW - 3, y + 12 + i * 5.2, { align: 'right' }); doc.setFont('helvetica', 'normal');
+        });
+      };
+      box(M, 'STRENGTHS', GRADE_RGB.A); list(M, best);
+      box(M + bW + 4, 'NEEDS MORE PRACTICE', GRADE_RGB.D); list(M + bW + 4, weak);
+      const fx = M + (bW + 4) * 2;
+      box(fx, 'SCHOOL FEES', RC.royal);
+      doc.setFontSize(8);
+      if (socrates) {
+        doc.setTextColor(...RC.ink); doc.setFont('helvetica', 'bold');
+        doc.text('SOCRATES pupil', fx + 3, y + 12);
+        doc.setFont('helvetica', 'normal'); doc.text('No Preform One fee', fx + 3, y + 17.2);
+      } else {
+        [['Total fee', student.totalFee], ['Paid', student.paid], ['Balance', Math.max(0, student.balance)]].forEach(([l, v], i) => {
+          doc.setFont('helvetica', 'normal'); doc.setTextColor(...RC.ink); doc.text(l, fx + 3, y + 12 + i * 5.2);
+          doc.setFont('helvetica', 'bold');
+          if (l === 'Balance') doc.setTextColor(...(v > 0 ? GRADE_RGB.F : GRADE_RGB.A));
+          doc.text(`TSh ${formatCurrency(v)}`, fx + bW - 3, y + 12 + i * 5.2, { align: 'right' });
+        });
+      }
+
+      // ---------- remarks
+      y += bH + 4;
+      const rW = (CW - 4) / 2, rH = 21;
+      const remark = (x, title, text) => {
+        doc.setFillColor(...RC.soft); doc.setDrawColor(...RC.line); doc.roundedRect(x, y, rW, rH, 2.5, 2.5, 'FD');
+        doc.setTextColor(...RC.navy); doc.setFont('helvetica', 'bold'); doc.setFontSize(7.8);
+        doc.text(title, x + 3, y + 5.2);
+        doc.setTextColor(...RC.ink); doc.setFont('helvetica', 'italic'); doc.setFontSize(8.3);
+        doc.text(doc.splitTextToSize(text || '-', rW - 6).slice(0, 3), x + 3, y + 10.5);
+      };
+      remark(M, "CLASS TEACHER'S REMARKS", student.comment || student.autoComment);
+      remark(M + rW + 4, "HEAD OF SCHOOL'S REMARKS", fig.hasResults ? headRemark(student.avg) : 'Results for this exam are not yet available.');
+
+      // ---------- signatures + footer
+      const sY = Math.min(y + rH + 16, 280);
+      doc.setDrawColor(...RC.muted); doc.setLineWidth(0.3);
+      doc.line(M, sY, M + 55, sY); doc.line(M + 66, sY, M + 121, sY);
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(7.4); doc.setTextColor(...RC.muted);
+      doc.text('Class teacher', M, sY + 4); doc.text('Head of school', M + 66, sY + 4);
+      doc.setLineDashPattern([1, 1], 0); doc.circle(W - M - 14, sY - 2, 8); doc.setLineDashPattern([], 0);
+      doc.setFontSize(5.6); doc.text('SCHOOL STAMP', W - M - 14, sY - 1.2, { align: 'center' });
+      doc.setFillColor(...RC.navy); doc.rect(0, 289, W, 8, 'F');
+      doc.setTextColor(226, 232, 240); doc.setFontSize(6.8);
+      doc.text('Grading: A 80-100  •  B 65-79  •  C 50-64  •  D 35-49  •  F 0-34', M, 294);
+      doc.text(`Issued ${new Date().toLocaleDateString('en-GB')}  •  SoMAp  •  somapv2i.com`, W - M, 294, { align: 'right' });
+      doc.setLineWidth(0.2);
       return doc;
     }
 
