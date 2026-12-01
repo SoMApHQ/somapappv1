@@ -671,9 +671,29 @@
   const planLabelCache = new Map();
   const currencyFormatter = new Intl.NumberFormat('en-US', { minimumFractionDigits: 0 });
 
-  const queueRender = () => {
-    renderSearchList(cachedStudents).catch(err => console.error('Render error', err));
+  // Many listeners fire in quick succession on load (students, legacy, year
+  // index, enrollments, shift reports…). Coalesce them into a single render
+  // instead of rebuilding the whole list 7+ times.
+  let studentsLoaded = false;
+  let renderTimer = null;
+  const queueRender = (delay = 60) => {
+    if (renderTimer) clearTimeout(renderTimer);
+    renderTimer = setTimeout(() => {
+      renderTimer = null;
+      renderSearchList(cachedStudents).catch(err => console.error('Render error', err));
+    }, typeof delay === 'number' ? delay : 60);
   };
+  const LIST_CACHE_KEY = () => `somap.admissionList.v1.${schoolId}.${getWorkingYear()}`;
+  function showCachedListInstantly() {
+    const listEl = document.getElementById('student-list');
+    if (!listEl) return;
+    let html = '';
+    try { html = localStorage.getItem(LIST_CACHE_KEY()) || ''; } catch (_) {}
+    listEl.innerHTML = html
+      ? `<div class="text-xs text-slate-400 mb-2" data-cache-note>Updating list&hellip;</div>${html}`
+      : '<div class="text-sm text-slate-500">Loading students&hellip;</div>';
+  }
+  showCachedListInstantly();
 
   function updateYearHint(year) {
     const hintEl = document.getElementById('somapYearHint');
@@ -1306,6 +1326,7 @@
     studentsRef.on('value', (snapshot) => {
       const raw = snapshot.val() || {};
       allStudents = Object.entries(raw).map(([key, s]) => ({ key, ...(s || {}) }));
+      studentsLoaded = true;
       rebuildCachedStudents();
       queueRender();
     });
@@ -1352,7 +1373,7 @@
   }
 
   // ---- Live cache + rendering for search (and edit buttons) ----
-  if (db) {
+  async function attachAnchorEnrollmentListeners() {
     anchorEnrollRef = await resolveReadRef(`years/${SOMAP_DEFAULT_YEAR}/enrollments`, `enrollments/${SOMAP_DEFAULT_YEAR}`, shouldUseLegacyFallback(SOMAP_DEFAULT_YEAR));
     anchorEnrollAltRef = shouldUseLegacyFallback(SOMAP_DEFAULT_YEAR) ? null : schoolRef(`enrollments/${SOMAP_DEFAULT_YEAR}`);
     const updateAnchorEnrollments = () => {
@@ -1372,8 +1393,14 @@
         updateAnchorEnrollments();
       });
     }
-    await attachStudentsListener();
-    await attachYearScopedListeners(getWorkingYear());
+  }
+
+  if (db) {
+    // Start every listener at once — the student list no longer waits for the
+    // anchor-year enrollment lookup to finish before it begins downloading.
+    attachStudentsListener().catch(err => console.warn('Student listener attach failed', err));
+    attachAnchorEnrollmentListeners().catch(err => console.warn('Anchor enrollment listener failed', err));
+    attachYearScopedListeners(getWorkingYear()).catch(err => console.warn('Year listener attach failed', err));
   }
 
   if (window.somapYearContext?.onYearChanged) {
@@ -1390,11 +1417,13 @@
   updateYearHint(getWorkingYear());
   updateSchoolDisplay();
   syncFormSchoolFields();
-  maybeBackfillSocratesStudents();
   maybeAutoAdvanceYear();
-  maybeRunRollover();
-
-  queueRender();
+  // Housekeeping jobs re-download whole student/enrollment trees; run them
+  // after the list is on screen so they don't compete with it for bandwidth.
+  setTimeout(() => {
+    maybeBackfillSocratesStudents();
+    maybeRunRollover();
+  }, 6000);
 
   // ---- Admissions PDF report: registration dates, periods and filters ----
   const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -2544,8 +2573,9 @@
         (String(s.admissionNumber || '').toLowerCase().includes(term))
       );
     });
-    searchList.innerHTML = '';
+    if (!studentsLoaded) return; // keep the cached list / loading note until live data arrives
     if (!filtered.length) {
+      ++renderGeneration; // cancel any batches still being appended
       searchList.innerHTML = '<div class="text-sm text-slate-500">No students match the current filter or year.</div>';
       return;
     }
@@ -2577,9 +2607,7 @@
 
     if (generation !== renderGeneration) return;
 
-    enriched.forEach(({ stu, finance, feeLabel, classLabel, planLabel }) => {
-      const div = document.createElement('div');
-      div.className = 'student-card';
+    const cardHtml = enriched.map(({ stu, finance, feeLabel, classLabel, planLabel }) => {
       const shiftInfo = (shiftReports && shiftReports[stu.key]) ? shiftReports[stu.key] : null;
       const shiftStatus = shiftInfo && shiftInfo.status ? String(shiftInfo.status).toLowerCase() : null;
       const showShiftButton = shiftInfo && shiftStatus !== 'shifted';
@@ -2612,7 +2640,7 @@
         </div>
         ` : ''}
       ` : '';
-      div.innerHTML = `
+      return `<div class="student-card">
         <div class="flex justify-between items-start">
           <div>
             <strong>${escapeHtml(studentFullName || 'Unnamed Student')}</strong><br>
@@ -2629,7 +2657,7 @@
             ${shiftButtonHtml}
           </div>
         </div>
-        ${stu.passportPhotoUrl ? `<img src="${stu.passportPhotoUrl}" alt="Passport" style="width:80px; height:80px; margin-top:8px; border-radius:6px;" />` : ''}
+        ${stu.passportPhotoUrl ? `<img src="${escapeHtml(stu.passportPhotoUrl)}" alt="Passport" loading="lazy" decoding="async" style="width:80px; height:80px; margin-top:8px; border-radius:6px;" />` : ''}
         <div style="margin-top:6px;">
           ${stu.birthCertUrl ? `<a href="${stu.birthCertUrl}" download target="_blank" class="text-indigo-600 hover:underline">Birth Cert</a> | ` : ''}
           ${stu.reportCardUrl ? `<a href="${stu.reportCardUrl}" download target="_blank" class="text-indigo-600 hover:underline">Report Card</a> | ` : ''}
@@ -2637,57 +2665,67 @@
           ${stu.medicalDocsUrl ? `<a href="${stu.medicalDocsUrl}" download target="_blank" class="text-indigo-600 hover:underline">Medical Docs</a>` : ''}
         </div>
         ${shiftSummaryHtml}
-      `;
-      searchList.appendChild(div);
+      </div>`;
     });
 
-    // Attach listeners to edit/delete buttons with password check
-    document.querySelectorAll('.edit-btn').forEach(btn => btn.addEventListener('click', (e) => {
-      e.preventDefault();
-      const key = e.currentTarget.getAttribute('data-key');
-      if (restrictAction('Edit')) {
-        startEditForKey(key);
-      }
-    }));
-    document.querySelectorAll('.delete-btn').forEach(btn => btn.addEventListener('click', (e) => {
-      e.preventDefault();
-      const key = e.currentTarget.getAttribute('data-key');
-      if (restrictAction('Delete')) {
-        doDeleteKey(key);
-      }
-    }));
-    document.querySelectorAll('.shift-btn').forEach(btn => btn.addEventListener('click', (e) => {
-      e.preventDefault();
-      const key = e.currentTarget.getAttribute('data-key');
-      if (!key) return;
-      if (!shiftReports || !shiftReports[key]) {
-        alert('No shift alert recorded for this student.');
+    // Paint the first screenful straight away, then the rest in batches so the
+    // page stays responsive even with hundreds of pupils.
+    const FIRST_BATCH = 40;
+    const BATCH = 150;
+    searchList.innerHTML = cardHtml.slice(0, FIRST_BATCH).join('');
+    let pos = FIRST_BATCH;
+    const appendNext = () => {
+      if (generation !== renderGeneration) return;
+      if (pos >= cardHtml.length) {
+        if (!term) {
+          try { localStorage.setItem(LIST_CACHE_KEY(), cardHtml.join('')); } catch (_) { /* quota full: skip cache */ }
+        }
         return;
       }
-      if (restrictAction('Shift')) {
-        doShiftKey(key);
+      searchList.insertAdjacentHTML('beforeend', cardHtml.slice(pos, pos + BATCH).join(''));
+      pos += BATCH;
+      requestAnimationFrame(appendNext);
+    };
+    requestAnimationFrame(appendNext);
+  }
+
+  // One delegated click handler for every button in the list, instead of
+  // re-binding hundreds of listeners on every render.
+  const studentListEl = document.getElementById('student-list');
+  if (studentListEl) {
+    studentListEl.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-key]');
+      if (!btn || !studentListEl.contains(btn)) return;
+      e.preventDefault();
+      const key = btn.getAttribute('data-key');
+      if (!key) return;
+      if (!studentsLoaded) {
+        alert('The student list is still loading. Please try again in a moment.');
+        return;
       }
-    }));
-    document.querySelectorAll('.edit-joining-btn').forEach(btn => btn.addEventListener('click', (e) => {
-      e.preventDefault();
-      const key = e.currentTarget.getAttribute('data-key');
-      if (key) openEditJoiningFormModal(key);
-    }));
-    document.querySelectorAll('.confirm-joining-btn').forEach(btn => btn.addEventListener('click', (e) => {
-      e.preventDefault();
-      const key = e.currentTarget.getAttribute('data-key');
-      if (key) doConfirmJoining(key);
-    }));
-    document.querySelectorAll('.approve-joining-btn').forEach(btn => btn.addEventListener('click', (e) => {
-      e.preventDefault();
-      const key = e.currentTarget.getAttribute('data-key');
-      if (key) doApproveJoining(key);
-    }));
+      if (btn.classList.contains('edit-btn')) {
+        if (restrictAction('Edit')) startEditForKey(key);
+      } else if (btn.classList.contains('delete-btn')) {
+        if (restrictAction('Delete')) doDeleteKey(key);
+      } else if (btn.classList.contains('shift-btn')) {
+        if (!shiftReports || !shiftReports[key]) {
+          alert('No shift alert recorded for this student.');
+          return;
+        }
+        if (restrictAction('Shift')) doShiftKey(key);
+      } else if (btn.classList.contains('edit-joining-btn')) {
+        openEditJoiningFormModal(key);
+      } else if (btn.classList.contains('confirm-joining-btn')) {
+        doConfirmJoining(key);
+      } else if (btn.classList.contains('approve-joining-btn')) {
+        doApproveJoining(key);
+      }
+    });
   }
 
   // Search input
   const searchBox = document.getElementById('search-box');
-  if (searchBox) searchBox.addEventListener('input', queueRender);
+  if (searchBox) searchBox.addEventListener('input', () => queueRender(200));
   const downloadPdfBtn = document.getElementById('downloadAdmissionsPdf');
   if (downloadPdfBtn) {
     downloadPdfBtn.addEventListener('click', openAdmissionsReportModal);
