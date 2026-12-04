@@ -319,7 +319,8 @@ export async function dispatchChunk(env, staff, campaign, chunk) {
 
   const results = [];
   if (!res.accepted) {
-    pending.forEach((p) => results.push({ id: p.id, index: p.item_index, msisdn: p.msisdn, status: 'failed', units: 0, uid: null, reason: `${res.code}: ${res.message}`, ref: p.ref }));
+    const own = res.perRecipient instanceof Map ? res.perRecipient : new Map();
+    pending.forEach((p) => results.push({ id: p.id, index: p.item_index, msisdn: p.msisdn, status: 'failed', units: 0, uid: null, reason: own.has(p.msisdn) ? `${res.code}: ${own.get(p.msisdn)}` : `${res.code}: ${res.message}`, ref: p.ref }));
   } else {
     pending.forEach((p) => {
       const ok = res.results.get(p.msisdn);
