@@ -48,6 +48,8 @@
     trophy: (c) => `<path d="M30 12 h40 v22 c0 16 -10 26 -20 26 c-10 0 -20 -10 -20 -26 Z M30 18 h-14 c0 14 6 20 14 20 M70 18 h14 c0 14 -6 20 -14 20 M50 60 v16 M34 88 h32 v-12 h-32 Z" fill="none" stroke="${c}" stroke-width="3.5" stroke-linejoin="round"/>`,
     pencil: (c) => `<path d="M18 82 L24 62 L70 16 L84 30 L38 76 Z M62 24 l14 14 M24 62 l14 14" fill="none" stroke="${c}" stroke-width="3.5" stroke-linejoin="round"/>`,
     beads: (c) => `<path d="M10 30 h80 M10 55 h80 M10 80 h80" stroke="${c}" stroke-width="2"/>${[18, 30, 42, 62, 74].map((x) => `<circle cx="${x}" cy="30" r="6" fill="${c}"/>`).join('')}${[24, 36, 70, 82].map((x) => `<circle cx="${x}" cy="55" r="6" fill="${c}"/>`).join('')}${[18, 30, 42, 54, 66, 78].map((x) => `<circle cx="${x}" cy="80" r="6" fill="${c}"/>`).join('')}`,
+    ascent: (c) => `<path d="M10 86 h18 v-18 h18 v-18 h18 v-18 h18" fill="none" stroke="${c}" stroke-width="3.5" stroke-linejoin="round"/><path d="M58 14 h28 v28 M86 14 L52 48" fill="none" stroke="${c}" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>`,
+    sprout: (c) => `<path d="M50 90 V46" stroke="${c}" stroke-width="3.5" stroke-linecap="round"/><path d="M50 58 C 30 58, 16 44, 14 22 C 36 22, 50 36, 50 58 Z" fill="none" stroke="${c}" stroke-width="3.2"/><path d="M50 46 C 64 46, 80 36, 86 14 C 64 14, 50 26, 50 46 Z" fill="none" stroke="${c}" stroke-width="3.2"/><path d="M30 90 h40" stroke="${c}" stroke-width="3" stroke-linecap="round"/>`,
     crown: (c) => `<path d="M12 74 L18 30 L36 52 L50 20 L64 52 L82 30 L88 74 Z M12 84 h76" fill="none" stroke="${c}" stroke-width="3.5" stroke-linejoin="round"/><circle cx="50" cy="20" r="4" fill="${c}"/>`,
   };
 
@@ -69,6 +71,7 @@
     attendance: { label: 'Attendance', main: '#b45309', ink: '#7a3606', paper: '#fffaf0', accent: '#1e3a8a', icons: ['sun', 'calendar', 'rays'], headline: 'Certificate of Attendance' },
     excellence: { label: 'Academic Excellence', main: '#0f1f45', ink: '#0f1f45', paper: '#fffdf6', accent: '#7a1f2b', icons: ['crown', 'star', 'book'], headline: 'Certificate of Academic Excellence', prestige: true },
     overallClass: { label: 'Academic Achievement', main: '#1e2f5c', ink: '#14234a', paper: '#fdfbf4', accent: '#a8322d', icons: ['star', 'book', 'crown'], headline: 'Award of Academic Achievement' },
+    improved: { label: 'Most Improved', main: '#0f5e63', ink: '#0b4044', paper: '#f1faf9', accent: '#c2741a', icons: ['ascent', 'sprout', 'star'], headline: 'Most Improved Learner' },
     cleanliness: { label: 'Cleanliness', main: '#0e7490', ink: '#0a5266', paper: '#f0fbfd', accent: '#c99a3a', icons: ['sparkle', 'drop', 'star'], headline: 'Award of Honour' },
     leadership: { label: 'Leadership', main: '#9f1239', ink: '#6f0c27', paper: '#fff5f7', accent: '#c99a3a', icons: ['crown', 'shield', 'star'], headline: 'Award of Honour' },
     discipline: { label: 'Discipline', main: '#1e3a5f', ink: '#132741', paper: '#f4f7fb', accent: '#c99a3a', icons: ['shield', 'star', 'book'], headline: 'Award of Honour' },
@@ -132,6 +135,28 @@
       <circle cx="85" cy="142" r="54" fill="none" stroke="${m.c}" stroke-width="1.6" opacity=".9"/>
       <circle cx="85" cy="142" r="50" fill="url(#md)" stroke="${m.a}" stroke-width="1.2"/>
       ${K.rosette({ cx: 85, cy: 142, R: 34, amp: 6, petals: 16, strands: 5, stroke: m.a, width: 0.5, opacity: 0.45 })}
+    </svg>`;
+    ART[key] = svgUri(svg);
+    return ART[key];
+  }
+
+  /** Positions 4 and below on exam certificates: a pleated rosette with ribbon tails in the theme colours. */
+  function rosetteArt(theme) {
+    const key = `rosette-${theme.main}-${theme.accent}`;
+    if (ART[key]) return ART[key];
+    const pleats = Array.from({ length: 28 }, (_, i) => {
+      const a = (i * Math.PI * 2) / 28;
+      const a2 = ((i + 0.5) * Math.PI * 2) / 28;
+      return `L${f(85 + 70 * Math.cos(a))} ${f(92 + 70 * Math.sin(a))} L${f(85 + 61 * Math.cos(a2))} ${f(92 + 61 * Math.sin(a2))}`;
+    }).join(' ');
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="170" height="220" viewBox="0 0 170 220">
+      <path d="M58 120 L40 212 L60 198 L74 216 L86 126 Z" fill="${theme.main}"/>
+      <path d="M112 120 L130 212 L110 198 L96 216 L84 126 Z" fill="${theme.accent}"/>
+      <path d="M${f(85 + 70)} 92 ${pleats} Z" fill="${theme.main}"/>
+      <circle cx="85" cy="92" r="60" fill="none" stroke="${theme.accent}" stroke-width="3"/>
+      <circle cx="85" cy="92" r="52" fill="${theme.paper}" stroke="${theme.main}" stroke-width="1.4"/>
+      ${K.rosette({ cx: 85, cy: 92, R: 40, amp: 5, petals: 14, strands: 4, stroke: theme.main, width: 0.5, opacity: 0.35 })}
+      <circle cx="85" cy="92" r="46" fill="none" stroke="${theme.accent}" stroke-width="0.8" stroke-dasharray="2 3"/>
     </svg>`;
     ART[key] = svgUri(svg);
     return ART[key];
@@ -262,6 +287,14 @@
           <div style="font-size:50px;font-weight:700;line-height:1;">${medal}</div>
           <div style="font-size:9.5px;letter-spacing:.26em;font-weight:700;">${MEDALS[medal].name}</div>
         </div>
+      </div>` : ''}${!medal && d.examCert && Number(d.position) > 3 ? `
+      <div style="position:absolute;right:${school ? 92 : 80}px;top:270px;width:170px;height:220px;">
+        <img src="${rosetteArt(theme)}" alt="" style="position:absolute;left:0;top:0;width:170px;height:220px;"/>
+        <div style="position:absolute;left:0;right:0;top:60px;text-align:center;font-family:${serif};color:${theme.ink};">
+          <div style="font-size:9px;letter-spacing:.26em;font-weight:700;">POSITION</div>
+          <div style="font-size:42px;font-weight:700;line-height:1;">${esc(d.position)}</div>
+          <div style="font-size:9.5px;letter-spacing:.26em;font-weight:700;color:${theme.accent};">HONOUR</div>
+        </div>
       </div>` : ''}
 
       <div style="position:absolute;left:280px;right:280px;top:318px;text-align:center;">
@@ -295,13 +328,28 @@
     const where = award.scope === 'school'
       ? `in the whole school${award.groupLabel ? ` — ${esc(award.groupLabel)}` : ''}`
       : `in ${esc(award.className)}`;
+    // Exam certificates (Vyeti): name the exam exactly as the results SMS does (shared/report_snapshot.js examTitle).
+    const ex = award.examCert ? String(award.examTitleEn || '') : '';
+    const tag = ex ? String(award.examTitleSw || ex).toUpperCase() : year;
+    const results = ex ? `the ${esc(ex)} examinations` : `the ${esc(year)} annual results`;
+    if (award.type === 'improved') {
+      const theme = THEMES.improved;
+      const from = Number(award.from); const to = Number(award.to);
+      const prev = String(award.previousTitleEn || 'the previous examination');
+      return {
+        theme,
+        headline: theme.headline,
+        subtitle: award.scope === 'school' ? `MOST IMPROVED · WHOLE SCHOOL · ${tag}` : `MOST IMPROVED · ${String(award.className).toUpperCase()} · ${tag}`,
+        statement: `is awarded <b>Position ${pos}</b> among the most improved learners ${where}, rising from <b>${from.toFixed(1)}%</b> in ${esc(prev)} to <b>${to.toFixed(1)}%</b> in ${results} — a gain of <b>+${(to - from).toFixed(1)} points</b>.`,
+      };
+    }
     if (award.type === 'overall') {
       const theme = award.scope === 'school' ? THEMES.excellence : THEMES.overallClass;
       return {
         theme,
         headline: theme.headline,
-        subtitle: award.scope === 'school' ? `TOP OF THE SCHOOL · ${year}` : `${String(award.className).toUpperCase()} · ${year}`,
-        statement: `is awarded <b>Position ${pos}</b> overall ${where} for outstanding academic performance in the ${esc(year)} annual results.`,
+        subtitle: award.scope === 'school' ? `TOP OF THE SCHOOL · ${tag}` : `${String(award.className).toUpperCase()} · ${tag}`,
+        statement: `is awarded <b>Position ${pos}</b> overall ${where} for outstanding academic performance in ${results}.`,
       };
     }
     if (award.type === 'subject') {
@@ -309,8 +357,8 @@
       return {
         theme,
         headline: theme.headline,
-        subtitle: `${String(award.subject).toUpperCase()} · ${year}`,
-        statement: `is awarded <b>Position ${pos}</b> in <b>${esc(award.subject)}</b> ${where} for excellence in the ${esc(year)} annual results.`,
+        subtitle: `${String(award.subject).toUpperCase()} · ${tag}`,
+        statement: `is awarded <b>Position ${pos}</b> in <b>${esc(award.subject)}</b> ${where} for excellence in ${results}.`,
       };
     }
     if (award.type === 'attendance') {

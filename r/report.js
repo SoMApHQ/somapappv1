@@ -78,7 +78,9 @@
       box.appendChild(slot);
       slots.push(slot);
     }
-    $('sub').textContent = docTitle === 'Ripoti ya matokeo' ? `Kurasa ${pdf.numPages} • sogeza chini kuona zote` : 'Upande wa mbele na wa nyuma • bonyeza Pakua PDF';
+    $('sub').textContent = docTitle === 'Ripoti ya matokeo' ? `Kurasa ${pdf.numPages} • sogeza chini kuona zote`
+      : /^Cheti/.test(docTitle) ? (pdf.numPages > 1 ? `Vyeti ${pdf.numPages} • sogeza chini kuona vyote` : 'Bonyeza Pakua PDF kuhifadhi cheti')
+        : 'Upande wa mbele na wa nyuma • bonyeza Pakua PDF';
     $('loading').hidden = true;
     for (let i = 1; i <= pdf.numPages; i++) {
       const page = await pdf.getPage(i);
@@ -120,8 +122,12 @@
       return;
     }
     file = { bytes: new Uint8Array(await res.arrayBuffer()), filename: res.headers.get('x-report-filename') || 'report.pdf' };
-    if (/^kitambulisho_/i.test(file.filename)) {
-      docTitle = 'Kitambulisho cha mwanafunzi';
+    // Own titles by file name: ID cards (kitambulisho_*), certificates (Vyeti: cheti_*, graduation cheti_kuhitimu_*).
+    const ownTitle = /^kitambulisho_/i.test(file.filename) ? 'Kitambulisho cha mwanafunzi'
+      : /^cheti_kuhitimu_/i.test(file.filename) ? 'Cheti cha kuhitimu'
+        : /^cheti_/i.test(file.filename) ? 'Cheti cha ubora' : '';
+    if (ownTitle) {
+      docTitle = ownTitle;
       document.title = docTitle;
       const t = document.querySelector('.title b');
       if (t) t.textContent = docTitle;

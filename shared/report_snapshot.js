@@ -37,6 +37,20 @@
     return `${str(l, 40)} ${y}`.trim();
   }
 
+  /** The same exam in English for certificates: "September 2026", "Midterm 1 2026", "Annual 2026". */
+  const MONTHS_EN = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  function examTitleEn({ key, examKey, label, examLabel, month, year }) {
+    const k = examKey || key;
+    const l = examLabel || label;
+    const y = str(year, 4);
+    if (k === 'monthly') {
+      const i = monthIndex(month);
+      return i >= 0 ? `${MONTHS_EN[i]} ${y}` : `${str(l, 40)} ${y}`.trim();
+    }
+    if (k === 'annual') return `Annual ${y}`;
+    return `${str(l, 40)} ${y}`.trim();
+  }
+
   function reportUrl(key) { return REPORT_HOST + key; }
   const firstName = (name) => String(name || '').trim().split(/\s+/)[0] || '';
 
@@ -67,5 +81,5 @@
     return out;
   }
 
-  return { examTitle, resultsSms, reportUrl, allParentPhones, KEY_LENGTH, MONTHS, MONTHS_SW };
+  return { examTitle, examTitleEn, resultsSms, reportUrl, allParentPhones, KEY_LENGTH, MONTHS, MONTHS_SW };
 });

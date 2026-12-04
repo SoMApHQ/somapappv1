@@ -175,6 +175,15 @@ CREATE TABLE IF NOT EXISTS report_guard (
   PRIMARY KEY (ip, window_start)
 );
 
+-- Vyeti (certificates by SMS, 2026-12-04): per-school settings (JSON: award depths, categories,
+-- automatic batches on/off, delay, head-teacher approval). Certificate PDFs live in somap-certs.
+CREATE TABLE IF NOT EXISTS vyeti_settings (
+  school_id TEXT PRIMARY KEY,
+  settings TEXT NOT NULL,
+  updated_by TEXT,
+  updated_at INTEGER
+);
+
 INSERT OR IGNORE INTO config (key, value, updated_at, updated_by) VALUES
   ('mode', 'dryrun', 0, 'schema'),
   ('active_gateway', 'swalasms', 0, 'schema'),

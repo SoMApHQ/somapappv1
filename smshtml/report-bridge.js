@@ -75,9 +75,7 @@
   });
 
   // The printed figures, with the same helpers and steps as drawReportCard().
-  function cardFigures(s) {
-    const cohortSize = state.students.length || state.filtered.length || 0;
-    const posLabel = (s.overallPosition && s.overallPosition !== '-') ? `${s.overallPosition}/${cohortSize}` : `-/${cohortSize}`;
+  function printedPct(s) {
     const normalizedSubjects = toNormalizedRows(s.subjectStats.subjects);
     const overall = studentPercentFrom(s.subjectStats.subjects);
     const rows = normalizedSubjects.filter((e) => e.attempted);
@@ -85,7 +83,12 @@
     const dispMax = rows.reduce((sum, e) => sum + e.dispMax, 0);
     const dispPct = dispMax > 0 ? (dispScore * 100) / dispMax : overall.pct;
     const annualOverride = (state.examKey === 'annual' && isNumber(s.annualPct)) ? s.annualPct : null;
-    const overallPct = annualOverride !== null ? annualOverride : dispPct;
+    return annualOverride !== null ? annualOverride : dispPct;
+  }
+  function cardFigures(s) {
+    const cohortSize = state.students.length || state.filtered.length || 0;
+    const posLabel = (s.overallPosition && s.overallPosition !== '-') ? `${s.overallPosition}/${cohortSize}` : `-/${cohortSize}`;
+    const overallPct = printedPct(s);
     return { avgText: `${overallPct.toFixed(1)}%`, posLabel, cohortSize };
   }
 
@@ -155,6 +158,45 @@
         parentContact: s.parentContact,
         card: cardFigures(s),
       })),
+    };
+  }
+
+  /**
+   * Vyeti (certificates): the report card's OWN positions for every child, read after the
+   * page's assignPositions() ran — overall (s.overallPosition) and per subject
+   * (s.subjectPositions, the same subjectMap percentages it ranked). Nothing is recomputed.
+   */
+  async function awardsRun(opts) {
+    await computeNow(opts);
+    if (typeof attemptedItem !== 'function') throw new Error('Ukurasa wa ripoti umebadilika (haupo: attemptedItem).');
+    const subjects = Array.isArray(state.subjects) ? state.subjects.slice() : [];
+    const students = Array.isArray(state.students) ? state.students : [];
+    return {
+      className: state.className,
+      examKey: state.examKey,
+      examLabel: state.examType,
+      month: state.month,
+      year: String(state.year),
+      cohortSize: students.length || state.filtered.length || 0,
+      subjects,
+      students: students.map((s) => {
+        const map = (s.subjectStats && s.subjectStats.subjectMap) || {};
+        const subs = {};
+        subjects.forEach((sub) => {
+          const e = map[sub] || {};
+          const attempted = Boolean(attemptedItem(e));
+          const pos = s.subjectPositions ? s.subjectPositions[sub] : undefined;
+          subs[sub] = { attempted, pct: attempted && Number(e.max) > 0 ? (Number(e.score) * 100) / Number(e.max) : null, position: attempted && pos ? Number(pos) : null };
+        });
+        const hasResults = Number(s.attemptedCount || (s.subjectStats && s.subjectStats.attemptedCount) || 0) > 0 && s.overallPosition !== '-';
+        let photoUrl = '';
+        try { photoUrl = String(resolveStudentPhoto(s) || ''); } catch (_) { /* no photo */ }
+        return {
+          key: String(s.adm || ''), adm: String(s.adm || ''), admissionNo: String(s.admissionNo || s.adm || ''), name: s.name, class: s.class,
+          hasResults, avg: Number(s.avg), pct: hasResults ? printedPct(s) : null, avgText: cardFigures(s).avgText,
+          overallPosition: hasResults ? Number(s.overallPosition) : null, subjects: subs, photoUrl, parentContact: s.parentContact,
+        };
+      }),
     };
   }
 
@@ -325,6 +367,7 @@
     months: () => (typeof MONTHS !== 'undefined' && Array.isArray(MONTHS) ? MONTHS.slice() : []),
     // One at a time: the page has a single state.
     compute: (opts) => serial(() => run(opts)),
+    awards: (opts) => serial(() => awardsRun(opts)),
     cardPdf: (opts, adm) => serial(() => cardPdf(opts, adm)),
     verify: (opts, adm) => serial(() => verify(opts, adm)),
     availability: (opts) => serial(() => availability(opts)),

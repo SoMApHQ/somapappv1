@@ -537,7 +537,48 @@
     computeExpectedFee,
     generateCertificate,
     generateAllCertificates,
+    // Read-only, for Vyeti (smshtml/vyeti.html): the graduand list and each graduand's own
+    // certificate PDF from THIS page's code — nothing is uploaded or written.
+    certificateRoster,
+    certificatePdf,
+    certificateData,
+    certificateStatus,
   };
+
+  function certificateStatus() {
+    return {
+      year: String(state.currentYear || ''),
+      rosterLoaded: Boolean(state.activeRosterLoaded),
+      synced: lastFullSyncYear === String(state.currentYear || ''),
+      students: Object.keys(state.students || {}).length,
+    };
+  }
+  function certificateRoster() {
+    return getCertificateRoster().map((s) => {
+      const adm = sanitizeKey(s.admissionNo);
+      return {
+        adm,
+        name: toStr(s.name),
+        className: normalizeClassName(s.class) || toStr(s.class),
+        pulledUp: isPulledUp(s) && !s.isGraduand,
+        kind: certificateKind(s),
+        stored: Boolean(state.certificates?.[adm]?.urlPdf),
+        fileName: certificateFileName(s),
+        phone: toStr(s.parentPhone || s.parentContact || s.guardianPhone || s.contact || ''),
+      };
+    });
+  }
+  // The exact data this page draws a graduand's certificate from (GradCertDesigns.render input).
+  async function certificateData(adm) {
+    const student = state.students?.[sanitizeKey(adm)];
+    if (!student) throw new Error('Student not found');
+    if (!isCertificateGraduand(student)) throw new Error('Certificates available only for graduands');
+    return buildCertificateData(student);
+  }
+  async function certificatePdf(adm) {
+    const { pdfBlob } = await generateCertificate(adm, { upload: false });
+    return new Uint8Array(await pdfBlob.arrayBuffer());
+  }
   window.cleanGhosts = cleanGhosts;
   window.clearDeleteMode = clearDeleteMode;
 
@@ -728,6 +769,7 @@
     } catch (_) { return false; }
   }
   let yearLoadSeq = 0;
+  let lastFullSyncYear = null; // read by certificateStatus() (Vyeti)
   let attendanceTimer = null;
   function runYearLoad(year, { announce = false } = {}) {
     const seq = ++yearLoadSeq;
@@ -752,6 +794,7 @@
     ensureYearReady(year)
       .then(() => {
         if (seq !== yearLoadSeq) return; // a newer year was chosen meanwhile
+        lastFullSyncYear = String(year);
         if (!quick) attachYearListeners(year);
         try { renderAll(); } catch (e) { console.error('Render failed', e); }
         refreshTodayAttendance();

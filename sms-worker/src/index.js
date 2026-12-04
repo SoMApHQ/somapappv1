@@ -12,7 +12,11 @@
 //  POST /templates/save                 { schoolId, id?, name, purpose, body }
 //  POST /templates/delete               { schoolId, id }
 //  POST /reports/create?school=&year=&exam=&month=&student=&filename=   body = the report card PDF (Matokeo)
-//  GET  /r?k=KEY                        public: that one report card PDF (no login; wrong keys rate-limited)
+//  GET  /r?k=KEY                        public: that one report card or certificate PDF (no login; wrong keys rate-limited)
+//  POST /certs/create?school=&batch=&owner=&filename=&pages=   body = one owner's certificate PDF (Vyeti)
+//  GET  /certs/list?school=&batch=      stored certificates of a batch (keys, views), or batches when no batch
+//  GET  /vyeti/settings?school=ID       Vyeti settings (award depths, categories, automatic, delay, approval)
+//  POST /vyeti/settings                 { schoolId, settings }
 //  HQ only:
 //  GET  /hq/overview
 //  POST /hq/config                      { mode, fallbackSenderId, sandboxSenderId, buyPricePerSms }
@@ -30,9 +34,11 @@ import { finishCampaign, getCampaign, listCampaigns, resolveSender, schoolPrefix
 import { handleWebhook } from './webhook.js';
 import { deleteTemplate, listTemplates, saveTemplate } from './templates.js';
 import { cleanupReports, createReport, getReport } from './reports.js';
+import { cleanupCerts, createCert, findCertForView, listCerts } from './certs.js';
+import { getVyetiSettings, saveVyetiSettings } from './vyeti.js';
 import { eatDayStart } from './util.js';
 
-export const VERSION = 'hq-2026-11-26';
+export const VERSION = 'vyeti-2026-12-04';
 
 async function me(env, staff) {
   const db = env.DB;
@@ -80,11 +86,12 @@ export async function handle(request, env) {
     return json({ ok: true, service: 'somap-sms', version: VERSION, mode: cfg ? cfg.mode : 'unknown (database not ready)', liveEnabled: String(env.LIVE_ENABLED) === 'true' });
   }
   if (method === 'POST' && path === '/webhook/swalasms') return handleWebhook(request, env);
-  if (method === 'GET' && path === '/r') return getReport(request, env); // public: one report per key, no login
+  if (method === 'GET' && path === '/r') return getReport(request, env, (key, t) => findCertForView(env, key, t)); // public: one PDF per key, no login
 
   const claims = await verifyIdToken(bearerToken(request), env);
   const fb = createFirebaseReader(env);
-  const body = method === 'POST' && path !== '/reports/create' ? await readJson(request) : {}; // /reports/create carries raw PDF bytes
+  const rawUpload = path === '/reports/create' || path === '/certs/create';
+  const body = method === 'POST' && !rawUpload ? await readJson(request) : {}; // uploads carry raw PDF bytes
   const schoolId = String(body.schoolId || url.searchParams.get('school') || '').trim();
 
   if (path.startsWith('/hq/')) {
@@ -115,6 +122,10 @@ export async function handle(request, env) {
   if (method === 'POST' && path === '/templates/save') return json(await saveTemplate(env, staff, body));
   if (method === 'POST' && path === '/templates/delete') return json(await deleteTemplate(env, staff, body));
   if (method === 'POST' && path === '/reports/create') return json(await createReport(env, staff, request));
+  if (method === 'POST' && path === '/certs/create') return json(await createCert(env, staff, request));
+  if (method === 'GET' && path === '/certs/list') return json(await listCerts(env, staff, url.searchParams.get('batch') || ''));
+  if (method === 'GET' && path === '/vyeti/settings') return json(await getVyetiSettings(env, staff));
+  if (method === 'POST' && path === '/vyeti/settings') return json(await saveVyetiSettings(env, staff, body));
   if (!staff.belongs) throw new HttpError(403, 'NOT_ALLOWED', 'Huna ruhusa kwa shule hii.', 'Not a member of this school.');
   if (method === 'GET' && path === '/campaigns') return json(await listCampaigns(env, staff));
   if (method === 'GET' && path === '/campaigns/get') return json(await getCampaign(env, staff, String(url.searchParams.get('id') || '')));
@@ -124,7 +135,7 @@ export async function handle(request, env) {
 export default {
   // Daily Cron Trigger (wrangler.toml [triggers]): delete expired report PDFs so storage never fills up.
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(cleanupReports(env).then((r) => console.log('report cleanup', JSON.stringify(r))));
+    ctx.waitUntil(Promise.all([cleanupReports(env), cleanupCerts(env)]).then((r) => console.log('report cleanup', JSON.stringify(r))));
   },
   async fetch(request, env) {
     const cors = corsHeaders(request, env);

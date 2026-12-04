@@ -127,8 +127,8 @@
         <div data-fit="school" style="font-family:'Cinzel',serif;font-weight:700;font-size:21px;letter-spacing:.2em;color:${T.em};white-space:nowrap;">${esc(String(s.name || '').toUpperCase())}</div>
       </div>
       <div style="position:absolute;left:0;right:0;top:176px;text-align:center;">
-        <div style="font-family:'Playfair Display',Georgia,serif;font-weight:700;font-size:44px;line-height:1.05;color:${T.emDeep};">Best Teacher of the Year</div>
-        <div style="margin-top:8px;font-family:'Cinzel',serif;font-weight:700;font-size:13px;letter-spacing:.32em;color:${T.gold};">EXCELLENCE IN TEACHING · ${esc(String(d.groupShort || '').toUpperCase())} · ${esc(d.year)}</div>
+        <div style="font-family:'Playfair Display',Georgia,serif;font-weight:700;font-size:44px;line-height:1.05;color:${T.emDeep};">${d.examTitleEn ? 'Best Teacher' : 'Best Teacher of the Year'}</div>
+        <div style="margin-top:8px;font-family:'Cinzel',serif;font-weight:700;font-size:13px;letter-spacing:.32em;color:${T.gold};">EXCELLENCE IN TEACHING · ${esc(String(d.groupShort || '').toUpperCase())} · ${esc(d.examTitleEn ? String(d.examTitleEn).toUpperCase() : d.year)}</div>
       </div>
       <div style="position:absolute;left:92px;top:262px;width:160px;height:212px;">
         <img src="${archFrame(140, 192)}" alt="" style="position:absolute;left:0;top:0;width:160px;height:212px;"/>
@@ -146,7 +146,7 @@
         <div style="font-family:'Cormorant Garamond',serif;font-style:italic;font-size:19px;color:${T.em};">This certificate is proudly awarded to</div>
         <div data-fit="name" style="font-family:'Pinyon Script',cursive;font-size:54px;line-height:1.3;color:${T.emDeep};white-space:nowrap;">${esc(G.toTitleCase(d.name))}</div>
         <div style="margin:0 auto;width:380px;height:2px;background:linear-gradient(90deg,rgba(0,0,0,0),${T.gold},rgba(0,0,0,0));"></div>
-        <div style="margin-top:10px;font-family:'Cormorant Garamond',serif;font-weight:500;font-size:17.5px;line-height:1.45;color:#23362f;">for the highest learner results in the ${esc(d.year)} annual examinations — <b>Position ${esc(d.position)}</b> among ${esc(d.groupLabel || 'teachers')}, with an annual teaching average of <b>${esc(Number(d.score).toFixed(2))}%</b>.</div>
+        <div style="margin-top:10px;font-family:'Cormorant Garamond',serif;font-weight:500;font-size:17.5px;line-height:1.45;color:#23362f;">for the highest learner results in the ${d.examTitleEn ? `${esc(d.examTitleEn)} examinations` : `${esc(d.year)} annual examinations`} — <b>Position ${esc(d.position)}</b> among ${esc(d.groupLabel || 'teachers')}, with ${d.examTitleEn ? 'a' : 'an annual'} teaching average of <b>${esc(Number(d.score).toFixed(2))}%</b>.</div>
       </div>
       <div style="position:absolute;left:150px;right:150px;top:490px;">
         <div style="display:flex;flex-wrap:wrap;justify-content:center;gap:6px 8px;">
@@ -199,7 +199,7 @@
   function decoShield(position) {
     const key = `shield-${position}`;
     if (ART[key]) return ART[key];
-    const tone = { 1: ['#7d5a1a', '#e6c065', '#fff4c7'], 2: ['#5b6470', '#c7ced8', '#ffffff'], 3: ['#6e3412', '#cf8a55', '#ffe0c4'] }[position] || ['#555', '#aaa', '#eee'];
+    const tone = { 1: ['#7d5a1a', '#e6c065', '#fff4c7'], 2: ['#5b6470', '#c7ced8', '#ffffff'], 3: ['#6e3412', '#cf8a55', '#ffe0c4'], honour: ['#5a3416', '#b8733a', '#f6e3cf'] }[position] || ['#555', '#aaa', '#eee'];
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="150" height="180" viewBox="0 0 150 180">
       <defs><linearGradient id="sh" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${tone[2]}"/><stop offset=".45" stop-color="${tone[1]}"/><stop offset="1" stop-color="${tone[0]}"/></linearGradient></defs>
       <path d="M75 6 L140 26 V86 C140 130 110 158 75 174 C40 158 10 130 10 86 V26 Z" fill="${D.ink}"/>
@@ -226,7 +226,7 @@
       </div>
       <div style="position:absolute;left:0;right:0;top:164px;text-align:center;">
         <div style="font-family:'Cinzel',serif;font-weight:700;font-size:15px;letter-spacing:.5em;color:${D.copper};">DISTINGUISHED SERVICE AWARD</div>
-        <div style="margin-top:6px;font-family:'Playfair Display',Georgia,serif;font-weight:700;font-size:46px;line-height:1.05;letter-spacing:.01em;color:${D.ink};">Best Worker of the Year</div>
+        <div style="margin-top:6px;font-family:'Playfair Display',Georgia,serif;font-weight:700;font-size:46px;line-height:1.05;letter-spacing:.01em;color:${D.ink};">${d.examTitleEn ? 'Best Worker' : 'Best Worker of the Year'}</div>
       </div>
       <div style="position:absolute;left:92px;top:262px;width:168px;height:196px;">
         <img src="${hexFrame(148, 176)}" alt="" style="position:absolute;left:0;top:0;width:168px;height:196px;"/>
@@ -234,7 +234,7 @@
           : `<div style="position:absolute;left:24px;top:40px;width:120px;height:116px;display:flex;align-items:center;justify-content:center;font-family:'Cinzel',serif;font-size:40px;color:${D.copper};">${esc(K.initials(d.name))}</div>`}
       </div>
       <div style="position:absolute;right:98px;top:262px;width:150px;height:180px;">
-        <img src="${decoShield(d.position)}" alt="" style="position:absolute;left:0;top:0;width:150px;height:180px;"/>
+        <img src="${decoShield(d.examTitleEn && Number(d.position) > 3 ? 'honour' : d.position)}" alt="" style="position:absolute;left:0;top:0;width:150px;height:180px;"/>
         <div style="position:absolute;left:0;right:0;top:74px;text-align:center;font-family:'Playfair Display',Georgia,serif;color:${D.ink};">
           <div style="font-size:50px;font-weight:700;line-height:1;">${esc(d.position)}</div>
           <div style="font-family:'Cinzel',serif;font-size:9px;letter-spacing:.3em;font-weight:700;margin-top:2px;">POSITION</div>
@@ -244,7 +244,7 @@
         <div style="font-family:'Cinzel',serif;font-size:12px;letter-spacing:.3em;color:${D.copper};font-weight:700;">PRESENTED TO</div>
         <div data-fit="name" style="margin-top:4px;font-family:'Playfair Display',Georgia,serif;font-style:italic;font-weight:600;font-size:50px;line-height:1.2;color:${D.ink};white-space:nowrap;">${esc(G.toTitleCase(d.name))}</div>
         ${d.role ? `<div style="font-family:'Cinzel',serif;font-size:12px;letter-spacing:.2em;color:${D.ink2};margin-top:2px;">${esc(String(d.role).toUpperCase())}</div>` : ''}
-        <div style="margin-top:12px;font-family:'Cormorant Garamond',serif;font-weight:500;font-size:17.5px;line-height:1.45;color:#2d3743;">for exemplary presence, punctuality and faithful following of school protocol from 1 January to ${esc(d.untilLabel || date.short)} — <b>Position ${esc(d.position)}</b> among all workers in ${esc(d.year)}.</div>
+        <div style="margin-top:12px;font-family:'Cormorant Garamond',serif;font-weight:500;font-size:17.5px;line-height:1.45;color:#2d3743;">for exemplary presence, punctuality and faithful following of school protocol from 1 January to ${esc(d.untilLabel || date.short)} — <b>Position ${esc(d.position)}</b> among all workers in ${esc(d.year)}${d.examTitleEn ? `, honoured with the ${esc(d.examTitleEn)} results` : ''}.</div>
       </div>
       <div style="position:absolute;left:170px;right:170px;top:484px;display:flex;border:1px solid rgba(184,115,58,.45);border-left:0;background:rgba(255,255,255,.7);">
         ${stat('DAYS PRESENT', `${d.signIns}/${d.workDays}`)}${stat('ON TIME', `${Math.round((d.punctuality || 0) * 100)}%`)}${stat('SIGNED OUT', d.signOuts)}${stat('LETTERS', d.letters)}${stat('AVG ARRIVAL', d.avgArrivalLabel || '—')}

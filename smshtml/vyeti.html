@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="sw">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vyeti vya ubora • SMS</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+  <!-- certificate fonts (same as the graduation / staff awards pages) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;700&family=Cinzel+Decorative:wght@700&family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500&family=Pinyon+Script&family=Fredoka:wght@500;600;700&family=Nunito:wght@600;700;800&family=Pacifico&family=Playfair+Display:ital,wght@0,700;1,600&family=Great+Vibes&family=Marcellus&family=Inter:wght@400;600;700;800&display=block">
+  <script src="https://www.gstatic.com/firebasejs/9.6.10/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.6.10/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.6.10/firebase-database-compat.js"></script>
+  <script>
+    if (!firebase.apps.length) {
+      firebase.initializeApp({
+        apiKey: 'AIzaSyBhONntRE_aRsU0y1YcPZzWud3CBfwH_a8',
+        authDomain: 'somaptestt.firebaseapp.com',
+        databaseURL: 'https://somaptestt-default-rtdb.firebaseio.com',
+        projectId: 'somaptestt',
+        storageBucket: 'somaptestt.appspot.com',
+        messagingSenderId: '105526245138',
+        appId: '1:105526245138:web:b8e7c0cb82a46e861965cb',
+      });
+    }
+  </script>
+  <script src="../firebase.js"></script>
+  <script src="../somapappv1multischool/js/context.js"></script>
+  <script src="../Todashboardhtml/yearContext.js"></script>
+  <script src="../js/finance_dedupe.js"></script>
+  <script src="../shared/finance_math.js"></script>
+  <script src="../shared/year_roster.js"></script>
+  <script type="module">
+    import { SUBJECTS_BY_CLASS, getSubjectsForClass, canonSubject, canonClass, setCustomSubjectsMap } from '../js/modules/subjects.js';
+    window.SomapSubjects = { SUBJECTS_BY_CLASS, getSubjectsForClass, canonSubject, canonClass, setCustomSubjectsMap };
+  </script>
+  <script src="../shared/sms_core.js"></script>
+  <script src="../shared/report_snapshot.js"></script>
+  <script src="../shared/exam_awards_engine.js"></script>
+  <script src="../shared/staff_awards_engine.js"></script>
+  <script src="sms-service.js"></script>
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script src="../js/grad_cert_designs.js"></script>
+  <script src="../js/award_cert_designs.js"></script>
+  <script src="../js/staff_cert_designs.js"></script>
+  <script src="vyeti-core.js"></script>
+  <style>
+    :root { --bg:#f6f4ee; --card:#ffffff; --ink:#1f2937; --muted:#6b7280; --line:#e7e2d6; --accent:#0f5e63; --accent-ink:#ffffff; --soft:#e8f4f3; --gold:#b8862b;
+            --ok:#047857; --ok-bg:#ecfdf5; --warn:#b45309; --warn-bg:#fffbeb; --bad:#b91c1c; --bad-bg:#fef2f2; }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) { --bg:#0b1120; --card:#111827; --ink:#e5e7eb; --muted:#9ca3af; --line:#1f2937; --accent:#5eead4; --accent-ink:#0b1120; --soft:#0f2e2e; --gold:#f5c66b;
+        --ok:#34d399; --ok-bg:#052e22; --warn:#fbbf24; --warn-bg:#2b2006; --bad:#f87171; --bad-bg:#2c0b0b; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif; }
+    main { max-width: 1150px; margin: 0 auto; padding: 16px; }
+    a { color: var(--accent); }
+    h1 { font-size: 22px; margin: 0; } h2 { font-size: 16px; margin: 0 0 10px; } h3 { font-size: 14px; margin: 12px 0 6px; }
+    .muted { color: var(--muted); } .small { font-size: 12px; }
+    header.top { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; align-items: center; }
+    .hero { margin: 12px 0; border-radius: 14px; padding: 14px 16px; color: #fff; background: linear-gradient(120deg, #0b3d40, #0f5e63 60%, #14706f); border: 1px solid rgba(184,134,43,.5); display: flex; gap: 14px; align-items: center; }
+    .hero i.big { font-size: 30px; color: #f5c66b; }
+    .hero b { display: block; font-size: 16px; } .hero span { color: #d7efec; font-size: 13px; }
+    .banner { margin: 10px 0; padding: 8px 12px; border-radius: 8px; font-weight: 700; }
+    .banner.dryrun { background: var(--warn-bg); color: var(--warn); } .banner.sandbox { background: var(--soft); color: var(--accent); } .banner.live { background: var(--bad-bg); color: var(--bad); }
+    .tabs { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--line); margin: 12px 0; }
+    .tabs button { border: 0; background: none; padding: 8px 12px; font: inherit; color: var(--muted); cursor: pointer; border-bottom: 2px solid transparent; }
+    .tabs button.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+    .panel { display: none; } .panel.active { display: block; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; margin: 12px 0; }
+    .step { display: inline-flex; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); align-items: center; justify-content: center; font-size: 12px; margin-right: 6px; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; align-items: end; }
+    label.f { display: block; font-size: 12px; color: var(--muted); }
+    input, select, textarea { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; width: 100%; }
+    input[type=checkbox] { width: auto; }
+    textarea { min-height: 70px; resize: vertical; }
+    .btn { border: 0; border-radius: 8px; padding: 8px 14px; font: inherit; cursor: pointer; background: var(--accent); color: var(--accent-ink); font-weight: 600; }
+    .btn.secondary { background: transparent; color: var(--accent); border: 1px solid var(--accent); }
+    .btn.ghost { background: transparent; color: var(--muted); border: 1px solid var(--line); font-weight: 400; }
+    .btn.gold { background: linear-gradient(120deg, #9a6b16, #d4a43c); color: #fff; }
+    .btn.danger { background: var(--bad); color: #fff; }
+    .btn:disabled { opacity: .5; cursor: default; }
+    .checks { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+    .checks label { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; }
+    .tablewrap { overflow: auto; max-height: 460px; border: 1px solid var(--line); border-radius: 10px; }
+    table { width: 100%; border-collapse: collapse; min-width: 720px; }
+    th, td { text-align: left; padding: 7px 9px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { position: sticky; top: 0; background: var(--card); font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; z-index: 1; }
+    tr.off td { opacity: .45; }
+    .badge { display: inline-block; border-radius: 6px; padding: 0 6px; font-size: 11px; font-weight: 700; margin: 1px 2px 1px 0; }
+    .badge.ok { background: var(--ok-bg); color: var(--ok); } .badge.warn { background: var(--warn-bg); color: var(--warn); } .badge.bad { background: var(--bad-bg); color: var(--bad); }
+    .badge.gold { background: #fbf3df; color: #7a5410; } .badge.teal { background: var(--soft); color: var(--accent); }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; }
+    .stat { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
+    .stat .v { font-size: 20px; font-weight: 700; } .stat .l { font-size: 12px; color: var(--muted); }
+    .stat.bad .v { color: var(--bad); } .stat.ok .v { color: var(--ok); } .stat.warn .v { color: var(--warn); }
+    .preview { border-left: 3px solid var(--gold); background: var(--soft); padding: 8px 10px; border-radius: 6px; margin: 6px 0; white-space: pre-wrap; word-break: break-word; }
+    .preview .meta { font-size: 12px; color: var(--muted); margin-bottom: 2px; }
+    .progress { height: 10px; background: var(--line); border-radius: 999px; overflow: hidden; margin: 8px 0; }
+    .progress > div { height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), var(--gold)); transition: width .3s; }
+    .alert { padding: 10px 12px; border-radius: 8px; margin: 8px 0; }
+    .alert.bad { background: var(--bad-bg); color: var(--bad); } .alert.warn { background: var(--warn-bg); color: var(--warn); } .alert.ok { background: var(--ok-bg); color: var(--ok); }
+    .picklist { display: grid; gap: 4px; margin-top: 6px; max-height: 260px; overflow: auto; }
+    .pick { text-align: left; border: 1px solid var(--line); background: var(--card); color: var(--ink); border-radius: 8px; padding: 8px 10px; font: inherit; cursor: pointer; }
+    .pick:hover { border-color: var(--accent); background: var(--soft); }
+    .pick span { color: var(--muted); font-size: 12px; }
+    .linkbtn { background: none; border: 0; color: var(--accent); cursor: pointer; font: inherit; padding: 0; text-decoration: underline; }
+    .modal { position: fixed; inset: 0; background: rgba(10,20,25,.72); display: none; align-items: center; justify-content: center; z-index: 50; padding: 16px; }
+    .modal.show { display: flex; }
+    .modal .box { background: var(--card); border-radius: 12px; padding: 12px; max-width: 980px; width: 100%; max-height: 92vh; overflow: auto; }
+    .modal img { width: 100%; height: auto; border-radius: 6px; border: 1px solid var(--line); margin: 6px 0; }
+    details summary { cursor: pointer; color: var(--muted); margin: 6px 0; }
+    .mono { font-family: ui-monospace, Consolas, monospace; }
+    .countdown { font-size: 22px; font-weight: 700; color: var(--accent); }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+<main>
+  <header class="top">
+    <div>
+      <h1><i class="fas fa-award" style="color:var(--gold)"></i> Vyeti vya ubora</h1>
+      <div class="muted"><span id="schoolName">—</span> • vyeti kwa SMS: wanafunzi bora, waliomarika, wahitimu na wafanyakazi</div>
+    </div>
+    <div class="row">
+      <span class="badge ok" id="walletPill">Salio: —</span>
+      <a class="btn ghost" href="sms.html"><i class="fas fa-arrow-left"></i> Mawasiliano</a>
+    </div>
+  </header>
+  <div id="banner" class="banner" hidden></div>
+  <div id="loginBox" class="card" hidden>Hujaingia. <button id="login" class="btn" type="button">Ingia na Google</button></div>
+  <div id="fatal" class="alert bad" hidden></div>
+
+  <div id="app" hidden>
+    <div class="hero"><i class="fas fa-medal big"></i><div><b>Kila matokeo yakitumwa, vyeti vinafuata.</b><span>Kiungo kimoja salama kwa kila mtoto (vyeti vyake vyote). Nafasi ni zilezile za ripoti (Report Form).</span></div></div>
+    <div id="engineStatus" class="alert warn">Inaandaa ukurasa wa ripoti (hesabu zilezile za Report Form)…</div>
+    <div id="pendingBox"></div>
+
+    <nav class="tabs" id="tabs">
+      <button data-tab="auto"><i class="fas fa-clock"></i> Otomatiki</button>
+      <button data-tab="manual" class="active"><i class="fas fa-hand-pointer"></i> Kwa mkono</button>
+      <button data-tab="grad"><i class="fas fa-user-graduate"></i> Wahitimu</button>
+      <button data-tab="staff"><i class="fas fa-user-tie"></i> Wafanyakazi</button>
+      <button data-tab="history"><i class="fas fa-clock-rotate-left"></i> Historia</button>
+      <button data-tab="settings"><i class="fas fa-sliders"></i> Mipangilio na Violezo</button>
+    </nav>
+
+    <!-- ============================== OTOMATIKI ============================== -->
+    <section class="panel" id="panel-auto">
+      <div class="card">
+        <h2><i class="fas fa-clock"></i> Vyeti vinavyofuata matokeo</h2>
+        <p class="small muted" id="autoIntro">Kila matokeo yanapotumwa kwa SMS (Matokeo), vyeti vya mtihani huo vinaandaliwa na kupangwa kutumwa baada ya muda uliowekwa kwenye Mipangilio.</p>
+        <div id="autoList"><div class="muted">Inapakia…</div></div>
+      </div>
+    </section>
+
+    <!-- ============================== KWA MKONO ============================== -->
+    <section class="panel active" id="panel-manual">
+      <section class="card">
+        <h2><span class="step">1</span>Mtihani</h2>
+        <div class="grid">
+          <div><label class="f">Mwaka</label><select id="mYear"></select></div>
+          <div><label class="f">Aina ya mtihani</label><select id="mExam" disabled></select></div>
+          <div id="mMonthBox"><label class="f">Mwezi</label><select id="mMonth"></select></div>
+          <div><label class="f">Waliomarika: linganisha na</label><select id="mCompare"></select></div>
+        </div>
+        <div class="small muted" id="mCompareHint" style="margin-top:6px"></div>
+      </section>
+      <section class="card">
+        <h2><span class="step">2</span>Wapokeaji na aina za vyeti</h2>
+        <div class="grid">
+          <div><label class="f">Kwa nani</label><select id="mScope"></select></div>
+          <div id="mClassBox" hidden><label class="f">Darasa</label><select id="mClass"></select></div>
+        </div>
+        <div id="mScopeHint" class="small muted" style="margin-top:6px"></div>
+        <div id="mOneBox" hidden style="margin-top:8px">
+          <label class="f">Tafuta mtoto (jina, namba ya usajili au simu ya mzazi)</label>
+          <input id="mOneSearch" type="search" autocomplete="off" placeholder="mf. Amina, AUTO-17… au 0712…">
+          <div id="mOneResults" class="picklist"></div>
+        </div>
+        <h3>Aina za vyeti</h3>
+        <div class="checks" id="mCats"></div>
+        <div class="row" style="margin-top:10px"><button class="btn" id="mPrepare" type="button" disabled><i class="fas fa-calculator"></i> Andaa vyeti</button></div>
+        <div id="mProgressBox" hidden><div class="progress"><div id="mProgressBar"></div></div><div class="small muted" id="mProgressText"></div></div>
+      </section>
+      <div id="mPlan"></div>
+    </section>
+
+    <!-- ============================== WAHITIMU ============================== -->
+    <section class="panel" id="panel-grad">
+      <section class="card">
+        <h2><i class="fas fa-user-graduate"></i> Vyeti vya kuhitimu (Darasa la Saba na Pre-Unit)</h2>
+        <p class="small muted">Orodha ni ileile ya ukurasa wa vyeti vya Mahafali (pamoja na waliopandishwa kuhitimu). Kila cheti kinachorwa na msimbo uleule wa Mahafali.</p>
+        <div class="grid">
+          <div><label class="f">Mwaka wa mahafali</label><select id="gYear"></select></div>
+          <div><button class="btn" id="gLoad" type="button"><i class="fas fa-list"></i> Pakia wahitimu</button></div>
+        </div>
+        <div id="gProgressBox" hidden><div class="progress"><div id="gProgressBar"></div></div><div class="small muted" id="gProgressText"></div></div>
+      </section>
+      <div id="gPlan"></div>
+    </section>
+
+    <!-- ============================== WAFANYAKAZI ============================== -->
+    <section class="panel" id="panel-staff">
+      <section class="card">
+        <h2><i class="fas fa-user-tie"></i> Walimu bora na wafanyakazi bora</h2>
+        <p class="small muted">Walimu: wastani wa masomo wanayofundisha katika mtihani uliochaguliwa (kanuni ya Best Teacher). Wafanyakazi: kanuni ya Best Worker (40% kuwepo, 30% kuwahi, 15% kusaini kutoka, 15% taratibu) kuanzia 1 Januari hadi leo. SMS inaenda kwa simu ya mfanyakazi mwenyewe.</p>
+        <div class="grid">
+          <div><label class="f">Mwaka</label><select id="sYear"></select></div>
+          <div><label class="f">Mtihani (kwa walimu)</label><select id="sExam" disabled></select></div>
+          <div id="sMonthBox"><label class="f">Mwezi</label><select id="sMonth"></select></div>
+          <div><button class="btn" id="sPrepare" type="button" disabled><i class="fas fa-calculator"></i> Andaa vyeti vya wafanyakazi</button></div>
+        </div>
+        <div class="checks" style="margin-top:8px"><label><input type="checkbox" id="sTeachers" checked> Walimu bora</label><label><input type="checkbox" id="sWorkers" checked> Wafanyakazi bora</label></div>
+        <div id="sProgressBox" hidden><div class="progress"><div id="sProgressBar"></div></div><div class="small muted" id="sProgressText"></div></div>
+      </section>
+      <div id="sPlan"></div>
+    </section>
+
+    <!-- ============================== HISTORIA ============================== -->
+    <section class="panel" id="panel-history">
+      <section class="card">
+        <h2><i class="fas fa-clock-rotate-left"></i> Vyeti vilivyotumwa</h2>
+        <div class="row"><button class="btn ghost" id="hRefresh" type="button"><i class="fas fa-rotate"></i> Onyesha upya</button></div>
+        <div class="tablewrap" style="margin-top:8px"><table><thead><tr><th>Tarehe</th><th>Jina</th><th>Hali</th><th>Zimetumwa</th><th>SMS</th><th></th></tr></thead><tbody id="hCampaigns"></tbody></table></div>
+      </section>
+      <section class="card" id="hDetail" hidden></section>
+      <section class="card">
+        <h3>Viungo vya vyeti na mara vilivyofunguliwa</h3>
+        <div class="tablewrap"><table><thead><tr><th>Kundi</th><th>Vyeti (viungo)</th><th>Vimefunguliwa</th><th>Ukubwa</th><th>Imesasishwa</th></tr></thead><tbody id="hBatches"></tbody></table></div>
+      </section>
+    </section>
+
+    <!-- ============================== MIPANGILIO ============================== -->
+    <section class="panel" id="panel-settings">
+      <section class="card">
+        <h2><i class="fas fa-sliders"></i> Idadi ya washindi</h2>
+        <div class="grid">
+          <div><label class="f">Bora shule nzima (kila kundi)</label><input type="number" min="1" max="50" id="setSchoolTop"></div>
+          <div><label class="f">Bora kila darasa</label><input type="number" min="1" max="50" id="setClassTop"></div>
+          <div><label class="f">Bora kila somo (kila darasa)</label><input type="number" min="1" max="50" id="setSubjectTop"></div>
+          <div><label class="f">Walioimarika shule nzima</label><input type="number" min="1" max="50" id="setImprovedSchool"></div>
+          <div><label class="f">Walioimarika kila darasa</label><input type="number" min="1" max="50" id="setImprovedClass"></div>
+          <div><label class="f">Walimu / wafanyakazi bora</label><input type="number" min="1" max="50" id="setStaffTop"></div>
+        </div>
+        <div class="checks" style="margin-top:10px"><label><input type="checkbox" id="setSplit"> Awali (Baby–Pre-Unit) na Msingi (Darasa 1–7) zipangwe tofauti</label></div>
+        <p class="small muted">Nafasi sawa (mf. 1, 1, 3) zinapewa wote, kwa hiyo orodha inaweza kuzidi idadi hii. Mahafali yanabaki na 3 bora wake.</p>
+        <h3>Aina za vyeti zinazotumwa</h3>
+        <div class="checks" id="setCats"></div>
+        <h3>Vyeti otomatiki baada ya matokeo</h3>
+        <div class="checks">
+          <label><input type="checkbox" id="setAuto"> Washa vyeti otomatiki kila matokeo yakitumwa</label>
+          <label><input type="checkbox" id="setApproval"> Inahitaji idhini ya Mwalimu Mkuu</label>
+        </div>
+        <div class="grid" style="margin-top:6px"><div><label class="f">Muda baada ya SMS ya matokeo (saa)</label><input type="number" min="0" max="720" id="setDelay"></div></div>
+        <div class="row" style="margin-top:10px"><button class="btn" id="setSave" type="button"><i class="fas fa-floppy-disk"></i> Hifadhi mipangilio</button><span class="small muted" id="setStatus"></span></div>
+      </section>
+      <section class="card">
+        <h2><i class="fas fa-file-lines"></i> Violezo vya SMS za vyeti</h2>
+        <p class="small muted">Nafasi: {jina} {sifa} {mtihani} {kiungo} {idadi} {orodha} {darasa} {shule} {mwaka} {nafasi} {kundi}. Jina la shule linaongezwa mwanzoni. Ujumbe unafupishwa wenyewe ili usizidi SMS 2.</p>
+        <div id="tplBox"></div>
+        <div class="row" style="margin-top:8px"><button class="btn" id="tplSave" type="button"><i class="fas fa-floppy-disk"></i> Hifadhi violezo</button><button class="btn ghost" id="tplReset" type="button">Rudisha maandishi ya awali</button><span class="small muted" id="tplStatus"></span></div>
+      </section>
+    </section>
+  </div>
+</main>
+
+<div class="modal" id="previewModal"><div class="box">
+  <div class="row" style="justify-content:space-between"><b id="previewTitle">Hakiki</b><button class="btn ghost" id="previewClose" type="button"><i class="fas fa-xmark"></i> Funga</button></div>
+  <div id="previewBody"></div>
+</div></div>
+
+<script src="vyeti.js"></script>
+</body>
+</html>

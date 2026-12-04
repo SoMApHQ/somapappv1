@@ -18,7 +18,7 @@ import { eatDayStart, sha256Hex, uuidFromString } from './util.js';
 
 export const MAX_CHUNK = 200;
 export const MAX_PARTS_PER_MESSAGE = 6;
-const PURPOSES = ['general', 'fee_reminder', 'invitation', 'results', 'other'];
+const PURPOSES = ['general', 'fee_reminder', 'invitation', 'results', 'certificates', 'other'];
 const DAY = 24 * 3600 * 1000;
 
 // SwalaSMS sender list, cached for 10 minutes per key kind (keeps sends fast).
@@ -81,7 +81,7 @@ export function startsWithSchoolName(text, prefixes) {
 }
 
 /** When the school's own sender is not used (e.g. UPDATE), every message must start with the school name. */
-async function prefixRuleFor(db, schoolId, senderId, mode) {
+export async function prefixRuleFor(db, schoolId, senderId, mode) {
   if (mode === 'dryrun') return false; // nothing reaches parents in dry-run
   const own = await getSender(db, schoolId);
   const ownInUse = own && own.sender_id && own.sender_id === senderId && Number(own.is_usable) === 1;
@@ -99,7 +99,7 @@ export function assertCanSend(staff, settings) {
   }
 }
 
-async function unitsUsedToday(db, schoolId, bucket) {
+export async function unitsUsedToday(db, schoolId, bucket) {
   const row = await db.prepare(
     `SELECT COALESCE(SUM(COALESCE(units, units_est)), 0) AS used FROM messages
      WHERE school_id = ?1 AND bucket = ?2 AND created_at >= ?3 AND status NOT IN ('failed', 'rejected')`
@@ -146,7 +146,7 @@ export async function startCampaign(env, staff, body) {
   return { ok: true, campaignId: id, mode, bucket, senderId: sender.senderId, senderSource: sender.source, prefixRequired, schoolPrefixes: prefixRequired ? schoolPrefixes(staff.schoolName) : [], walletBalance: balance, dailyLimit: settings.dailyLimit, usedToday: used, maxChunk: MAX_CHUNK };
 }
 
-function validateItems(items, prefixes) {
+export function validateItems(items, prefixes) {
   if (!Array.isArray(items) || items.length < 1 || items.length > MAX_CHUNK) {
     throw new HttpError(400, 'BAD_CHUNK', `Kila kifurushi kiwe na ujumbe 1 hadi ${MAX_CHUNK}.`, `items must have 1..${MAX_CHUNK} entries.`);
   }
@@ -172,7 +172,7 @@ function validateItems(items, prefixes) {
   return { accepted, rejected };
 }
 
-async function loadChunk(db, campaignId, chunkIndex) {
+export async function loadChunk(db, campaignId, chunkIndex) {
   return db.prepare('SELECT * FROM chunks WHERE campaign_id = ?1 AND chunk_index = ?2').bind(campaignId, chunkIndex).first();
 }
 
@@ -285,7 +285,7 @@ export async function sendChunk(env, staff, body) {
 }
 
 /** Calls the gateway for a reserved/unknown chunk and settles the wallet. */
-async function dispatchChunk(env, staff, campaign, chunk) {
+export async function dispatchChunk(env, staff, campaign, chunk) {
   const db = env.DB;
   const { results: pending } = await db.prepare(
     `SELECT id, item_index, msisdn, text, units_est, ref FROM messages WHERE campaign_id = ?1 AND chunk_index = ?2 AND status IN ('pending', 'unknown') ORDER BY item_index`

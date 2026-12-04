@@ -215,6 +215,13 @@
       createReport: (schoolId, exam, studentRef, filename, pdfBytes) => apiRaw('/reports/create?' + q(schoolId)
         + '&year=' + encodeURIComponent(exam.year) + '&exam=' + encodeURIComponent(exam.key) + '&month=' + encodeURIComponent(exam.month || '')
         + '&student=' + encodeURIComponent(studentRef) + '&filename=' + encodeURIComponent(filename || ''), pdfBytes, 'application/pdf'),
+      // Vyeti: one owner's certificate PDF (all their certificates) -> its secure link key.
+      createCert: (schoolId, { batch, owner, filename, pages, kind, title }, pdfBytes) => apiRaw('/certs/create?' + q(schoolId)
+        + '&batch=' + encodeURIComponent(batch) + '&owner=' + encodeURIComponent(owner) + '&filename=' + encodeURIComponent(filename || '')
+        + '&pages=' + encodeURIComponent(pages || 1) + '&kind=' + encodeURIComponent(kind || '') + '&title=' + encodeURIComponent(title || ''), pdfBytes, 'application/pdf'),
+      listCerts: (schoolId, batch) => api('GET', '/certs/list?' + q(schoolId) + (batch ? '&batch=' + encodeURIComponent(batch) : '')),
+      vyetiSettings: (schoolId) => api('GET', '/vyeti/settings?' + q(schoolId)),
+      saveVyetiSettings: (schoolId, settings) => api('POST', '/vyeti/settings', { schoolId, settings }),
       // HQ only (the Worker checks HQ_EMAILS on every call)
       hq: {
         overview: () => api('GET', '/hq/overview'),

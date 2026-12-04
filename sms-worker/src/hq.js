@@ -4,6 +4,7 @@ import { HttpError } from './http.js';
 import { credit, debit, getConfig, getSchoolSettings, saveSchoolSettings, setConfig, assertInt } from './db.js';
 import { gatewayForKey, MODES } from './gateway/index.js';
 import { reportStorage } from './reports.js';
+import { certStorage } from './certs.js';
 import { eatMonthStart, isSafeKey, normalizeRole, splitList } from './util.js';
 
 const DAY = 24 * 3600 * 1000;
@@ -56,7 +57,8 @@ export async function overview(env, fb) {
   }
   const totalLiveWallets = schools.reduce((s, x) => s + x.wallet.live, 0);
   const reports = await reportStorage(env);
-  return { ok: true, config: cfg, liveEnabled: String(env.LIVE_ENABLED) === 'true', monthStart, totalLiveWallets, reports, schools };
+  const certs = await certStorage(env);
+  return { ok: true, config: cfg, liveEnabled: String(env.LIVE_ENABLED) === 'true', monthStart, totalLiveWallets, reports, certs, schools };
 }
 
 export async function updateConfig(env, staff, body) {

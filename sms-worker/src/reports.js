@@ -88,7 +88,8 @@ async function ipHash(request) {
 
 const PUBLIC_HEADERS = { 'x-robots-tag': 'noindex, nofollow', 'referrer-policy': 'no-referrer' };
 
-export async function getReport(request, env) {
+/** fallback(key, now) -> another stored PDF row (e.g. a Vyeti certificate) when the key is not a report card. */
+export async function getReport(request, env, fallback) {
   const db = env.DB;
   const key = String(new URL(request.url).searchParams.get('k') || '').trim();
   const t = Date.now();
@@ -98,15 +99,20 @@ export async function getReport(request, env) {
   if (Number(guard?.fails || 0) >= MAX_FAILS_PER_WINDOW) {
     return json({ ok: false, code: 'TOO_MANY_TRIES', message: 'Majaribio mengi mno. Jaribu tena baada ya dakika 10.' }, 429, { ...PUBLIC_HEADERS, 'retry-after': '600' });
   }
-  const row = KEY_RE.test(key)
+  let row = KEY_RE.test(key)
     ? await db.prepare('SELECT pdf, filename, expires_at FROM reports WHERE key = ?1 AND expires_at > ?2').bind(key, t).first()
     : null;
+  let fromFallback = false;
+  if (!row && KEY_RE.test(key) && typeof fallback === 'function') {
+    row = await fallback(key, t);
+    fromFallback = Boolean(row);
+  }
   if (!row) {
     await db.prepare('INSERT INTO report_guard (ip, window_start, fails) VALUES (?1, ?2, 1) ON CONFLICT(ip, window_start) DO UPDATE SET fails = fails + 1')
       .bind(who, windowStart).run();
     return json({ ok: false, code: 'NOT_FOUND', message: 'Ripoti haipatikani au muda wake umekwisha (siku 60).' }, 404, PUBLIC_HEADERS);
   }
-  await db.prepare('UPDATE reports SET views = views + 1, last_view_at = ?2 WHERE key = ?1').bind(key, t).run();
+  if (!fromFallback) await db.prepare('UPDATE reports SET views = views + 1, last_view_at = ?2 WHERE key = ?1').bind(key, t).run();
   const bytes = row.pdf instanceof Uint8Array ? row.pdf : new Uint8Array(row.pdf);
   const filename = String(row.filename || 'report.pdf').replace(/"/g, '');
   return new Response(bytes, {

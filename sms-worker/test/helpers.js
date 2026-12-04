@@ -8,6 +8,7 @@ import { _resetJwksCacheForTests } from '../src/auth.js';
 import { bytesToBase64Url, textToBase64Url } from '../src/util.js';
 
 const SCHEMA = readFileSync(fileURLToPath(new URL('../schema.sql', import.meta.url)), 'utf8');
+export const CERTS_SCHEMA = readFileSync(fileURLToPath(new URL('../schema_certs.sql', import.meta.url)), 'utf8');
 
 // D1 binds "?1 ?2 ?1" by number; node:sqlite treats them as named. Rewrite to plain "?".
 function positional(sql, args) {
@@ -37,9 +38,9 @@ class FakeStmt {
   }
 }
 
-export function makeD1() {
+export function makeD1(schema = SCHEMA) {
   const sqlite = new DatabaseSync(':memory:');
-  sqlite.exec(SCHEMA);
+  sqlite.exec(schema);
   return {
     sqlite,
     prepare: (sql) => new FakeStmt(sqlite, sql),
@@ -125,6 +126,7 @@ export async function makeWorld() {
 
   world.env = {
     DB: makeD1(),
+    CERTS: makeD1(CERTS_SCHEMA),
     FIREBASE_PROJECT_ID: 'somaptestt',
     FIREBASE_DB_URL: 'https://fake-rtdb',
     FIREBASE_SERVICE_ACCOUNT: JSON.stringify({ client_email: 'sa@somaptestt.iam.gserviceaccount.com', private_key: pem, private_key_id: 'k1' }),
