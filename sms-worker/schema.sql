@@ -184,6 +184,53 @@ CREATE TABLE IF NOT EXISTS vyeti_settings (
   updated_at INTEGER
 );
 
+-- Vyeti scheduled batches (Phase 2, 2026-12-04): certificates sent automatically after results.
+-- One row per batch; the final SMS texts are in vyeti_messages; sending reuses campaigns/chunks/messages.
+CREATE TABLE IF NOT EXISTS vyeti_batches (
+  id TEXT PRIMARY KEY,
+  school_id TEXT NOT NULL,
+  school_name TEXT,
+  batch_ref TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  title TEXT,
+  source TEXT,
+  source_campaign_id TEXT,
+  plan TEXT,
+  status TEXT NOT NULL,          -- preparing | scheduled | sending | sent | held | cancelled
+  send_at INTEGER NOT NULL,
+  needs_approval INTEGER NOT NULL DEFAULT 0,
+  approved_by TEXT,
+  approved_at INTEGER,
+  owners_total INTEGER,
+  messages_total INTEGER NOT NULL DEFAULT 0,
+  est_units INTEGER NOT NULL DEFAULT 0,
+  reserved_units INTEGER,
+  send_mode TEXT,
+  hold_reason TEXT,
+  campaign_id TEXT,
+  sent_count INTEGER NOT NULL DEFAULT 0,
+  failed_count INTEGER NOT NULL DEFAULT 0,
+  units_used INTEGER NOT NULL DEFAULT 0,
+  sent_at INTEGER,
+  cancelled_by TEXT,
+  created_by TEXT NOT NULL,
+  created_role TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS vyeti_batches_due ON vyeti_batches (status, send_at);
+CREATE INDEX IF NOT EXISTS vyeti_batches_school ON vyeti_batches (school_id, created_at);
+CREATE TABLE IF NOT EXISTS vyeti_messages (
+  batch_id TEXT NOT NULL,
+  idx INTEGER NOT NULL,
+  msisdn TEXT NOT NULL,
+  text TEXT NOT NULL,
+  ref TEXT,
+  parts INTEGER NOT NULL,
+  removed INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (batch_id, idx)
+);
+
 INSERT OR IGNORE INTO config (key, value, updated_at, updated_by) VALUES
   ('mode', 'dryrun', 0, 'schema'),
   ('active_gateway', 'swalasms', 0, 'schema'),

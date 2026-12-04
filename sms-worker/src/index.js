@@ -17,6 +17,7 @@
 //  GET  /certs/list?school=&batch=      stored certificates of a batch (keys, views), or batches when no batch
 //  GET  /vyeti/settings?school=ID       Vyeti settings (award depths, categories, automatic, delay, approval)
 //  POST /vyeti/settings                 { schoolId, settings }
+//  POST /vyeti/batches/create|messages|update, GET /vyeti/batches, /vyeti/batches/get   scheduled certificate batches (cron every 10 min)
 //  HQ only:
 //  GET  /hq/overview
 //  POST /hq/config                      { mode, fallbackSenderId, sandboxSenderId, buyPricePerSms }
@@ -36,6 +37,7 @@ import { deleteTemplate, listTemplates, saveTemplate } from './templates.js';
 import { cleanupReports, createReport, getReport } from './reports.js';
 import { cleanupCerts, createCert, findCertForView, listCerts } from './certs.js';
 import { getVyetiSettings, saveVyetiSettings } from './vyeti.js';
+import { createBatch, getBatch, listBatches, runDueBatches, saveBatchMessages, updateBatch } from './vyeti_batches.js';
 import { eatDayStart } from './util.js';
 
 export const VERSION = 'vyeti-2026-12-04';
@@ -73,7 +75,17 @@ async function me(env, staff) {
     wallet: { bucket, balance: await getBalance(db, staff.schoolId, bucket) },
     sender,
     limits: { dailyLimit: settings.dailyLimit, usedToday: Number(used?.used || 0), approvalAbove: settings.approvalAbove },
+    vyeti: await vyetiFlags(db, staff.schoolId),
   };
+}
+
+/** Dashboard flag: certificate batches that are held (not ready, waiting approval, wallet short...). */
+async function vyetiFlags(db, schoolId) {
+  try {
+    const r = await db.prepare(`SELECT SUM(CASE WHEN status = 'held' OR (status = 'preparing' AND hold_reason IS NOT NULL) THEN 1 ELSE 0 END) AS held,
+      SUM(CASE WHEN status IN ('preparing', 'scheduled') THEN 1 ELSE 0 END) AS pending FROM vyeti_batches WHERE school_id = ?1`).bind(schoolId).first();
+    return { held: Number(r?.held || 0), pending: Number(r?.pending || 0) };
+  } catch (_) { return { held: 0, pending: 0 }; }
 }
 
 export async function handle(request, env) {
@@ -126,6 +138,11 @@ export async function handle(request, env) {
   if (method === 'GET' && path === '/certs/list') return json(await listCerts(env, staff, url.searchParams.get('batch') || ''));
   if (method === 'GET' && path === '/vyeti/settings') return json(await getVyetiSettings(env, staff));
   if (method === 'POST' && path === '/vyeti/settings') return json(await saveVyetiSettings(env, staff, body));
+  if (method === 'POST' && path === '/vyeti/batches/create') return json(await createBatch(env, staff, body));
+  if (method === 'POST' && path === '/vyeti/batches/messages') return json(await saveBatchMessages(env, staff, body));
+  if (method === 'POST' && path === '/vyeti/batches/update') return json(await updateBatch(env, staff, body));
+  if (method === 'GET' && path === '/vyeti/batches') return json(await listBatches(env, staff));
+  if (method === 'GET' && path === '/vyeti/batches/get') return json(await getBatch(env, staff, String(url.searchParams.get('id') || '')));
   if (!staff.belongs) throw new HttpError(403, 'NOT_ALLOWED', 'Huna ruhusa kwa shule hii.', 'Not a member of this school.');
   if (method === 'GET' && path === '/campaigns') return json(await listCampaigns(env, staff));
   if (method === 'GET' && path === '/campaigns/get') return json(await getCampaign(env, staff, String(url.searchParams.get('id') || '')));
@@ -135,7 +152,9 @@ export async function handle(request, env) {
 export default {
   // Daily Cron Trigger (wrangler.toml [triggers]): delete expired report PDFs so storage never fills up.
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(Promise.all([cleanupReports(env), cleanupCerts(env)]).then((r) => console.log('report cleanup', JSON.stringify(r))));
+    // Daily (01:00): clean expired PDFs. Every 10 minutes: send Vyeti batches that are due.
+    if (event && event.cron === '0 1 * * *') ctx.waitUntil(Promise.all([cleanupReports(env), cleanupCerts(env)]).then((r) => console.log('report cleanup', JSON.stringify(r))));
+    ctx.waitUntil(runDueBatches(env).then((r) => { if (r.length) console.log('vyeti', JSON.stringify(r)); }).catch((err) => console.log('vyeti error', String(err && err.message || err))));
   },
   async fetch(request, env) {
     const cors = corsHeaders(request, env);

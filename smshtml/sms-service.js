@@ -222,6 +222,12 @@
       listCerts: (schoolId, batch) => api('GET', '/certs/list?' + q(schoolId) + (batch ? '&batch=' + encodeURIComponent(batch) : '')),
       vyetiSettings: (schoolId) => api('GET', '/vyeti/settings?' + q(schoolId)),
       saveVyetiSettings: (schoolId, settings) => api('POST', '/vyeti/settings', { schoolId, settings }),
+      // Vyeti scheduled batches (sent by the Worker's cron when due)
+      vyetiBatches: (schoolId) => api('GET', '/vyeti/batches?' + q(schoolId)),
+      vyetiBatch: (schoolId, id) => api('GET', '/vyeti/batches/get?' + q(schoolId) + '&id=' + encodeURIComponent(id)),
+      vyetiCreateBatch: (schoolId, b) => api('POST', '/vyeti/batches/create', { schoolId, ...b }),
+      vyetiBatchMessages: (schoolId, id, messages) => api('POST', '/vyeti/batches/messages', { schoolId, id, messages }),
+      vyetiUpdateBatch: (schoolId, u) => api('POST', '/vyeti/batches/update', { schoolId, ...u }),
       // HQ only (the Worker checks HQ_EMAILS on every call)
       hq: {
         overview: () => api('GET', '/hq/overview'),

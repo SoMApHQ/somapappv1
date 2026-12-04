@@ -431,6 +431,8 @@
       $('sendResult').innerHTML += `<div class="alert ${report.stoppedBy ? 'bad' : 'ok'}">${report.stoppedBy ? 'Ilisimama: ' + esc(report.stoppedBy.message || report.stoppedBy.code) + '<br>' : ''}Zimetumwa ${report.sent}, zimeshindwa ${report.failed}, zimekataliwa ${report.rejected}, hazikutumwa ${report.notSent}. SMS ${report.unitsUsed}.</div>`;
       $('retryBtn').hidden = !svc.retryable(report).length;
       $('csvBtn').hidden = false;
+      // Vyeti: the certificates of this exam follow automatically (smshtml/vyeti-auto.js; settings in Mawasiliano › Vyeti).
+      if (!retryMessages && report.sent > 0 && window.SomapVyetiAuto) scheduleVyeti(chosen, report.campaignId);
     } catch (err) {
       $('sendResult').innerHTML = `<div class="alert bad">${esc(err.message || err)}</div>`;
     } finally {
@@ -438,6 +440,17 @@
       try { state.me = await svc.me(state.schoolId); showMode(); } catch (_) { /* keep */ }
       render();
     }
+  }
+
+  function scheduleVyeti(chosen, resultsCampaignId) {
+    const box = $('vyetiStatus');
+    const say = (t, tone) => { if (!box) return; box.hidden = false; box.className = 'alert ' + (tone || 'ok'); box.textContent = t; };
+    const classes = Array.from(new Set(chosen.flatMap((f) => f.children.map((c) => c.req.className))));
+    state.vyetiBusy = true;
+    window.SomapVyetiAuto.afterResults({ engine: state.engine, exam: state.exam, classes, scope: $('scope').value, schoolId: state.schoolId, svc, me: state.me, resultsCampaignId, onStatus: (t) => say(t, 'warn') })
+      .then((r) => { if (r && r.skipped === 'auto-off') say('Vyeti otomatiki vimezimwa (Mawasiliano › Vyeti › Mipangilio).', 'warn'); else if (r && r.batch) say(box.textContent, 'ok'); })
+      .catch((err) => say(`Vyeti havijakamilika: ${err.message || err}. Fungua Mawasiliano › Vyeti kuvikamilisha.`, 'bad'))
+      .finally(() => { state.vyetiBusy = false; });
   }
 
   // ------------------------------------------------------------------ wiring
@@ -473,7 +486,7 @@
     };
     $('retryBtn').onclick = () => { if (state.lastReport) send(svc.retryable(state.lastReport)); };
     $('csvBtn').onclick = () => { if (state.lastReport) SomapSms.downloadText(`matokeo-${state.schoolId}-${Date.now()}.csv`, SomapSms.reportCsv(state.lastReport)); };
-    window.addEventListener('beforeunload', (e) => { if (state.sending) { e.preventDefault(); e.returnValue = ''; } });
+    window.addEventListener('beforeunload', (e) => { if (state.sending || state.vyetiBusy) { e.preventDefault(); e.returnValue = ''; } });
   }
 
   $('login').onclick = () => firebase.auth().signInWithPopup(new firebase.auth.GoogleAuthProvider()).catch((e) => fatal('Login imeshindwa: ' + e.message));
