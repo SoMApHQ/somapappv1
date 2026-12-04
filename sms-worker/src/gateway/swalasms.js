@@ -25,8 +25,10 @@ export function createSwalaGateway({ apiKey, fetchImpl = fetch, timeoutMs = 2000
         body: body ? JSON.stringify(body) : undefined,
         signal: ctrl.signal,
       });
-      const data = await res.json().catch(() => null);
-      return { status: res.status, ok: res.ok, data };
+      const raw = await res.text().catch(() => '');
+      let data = null;
+      try { data = raw ? JSON.parse(raw) : null; } catch (_) { data = null; }
+      return { status: res.status, ok: res.ok, data, raw: raw.slice(0, 400) };
     } catch (err) {
       return { status: 0, ok: false, data: null, networkError: String(err && err.name === 'AbortError' ? 'timeout' : err) };
     } finally {
@@ -40,7 +42,10 @@ export function createSwalaGateway({ apiKey, fetchImpl = fetch, timeoutMs = 2000
     let certainty = 'not_accepted';
     if (r.status === 0 || r.status >= 500 || d.acceptance_state === 'UNKNOWN') certainty = 'unknown';
     if (d.acceptance_state === 'DEFINITELY_NOT_ACCEPTED') certainty = 'not_accepted';
-    return { accepted: false, certainty, httpStatus: r.status, code, message: String(d.message || r.networkError || `HTTP ${r.status}`).slice(0, 300), details: d.data || null };
+    // Keep whatever the gateway said (validation errors or a non-JSON body), so a refusal is never a bare "HTTP 422".
+    const errs = d.errors && typeof d.errors === 'object' ? Object.entries(d.errors).slice(0, 3).map(([k, v]) => `${k}: ${[].concat(v).join(' ')}`).join('; ') : '';
+    const said = [d.message, errs].filter(Boolean).join(' | ') || r.networkError || (r.raw ? `HTTP ${r.status}: ${String(r.raw).replace(/\s+/g, ' ').trim()}` : `HTTP ${r.status}`);
+    return { accepted: false, certainty, httpStatus: r.status, code, message: String(said).slice(0, 300), details: d.data || d.errors || null };
   }
 
   return {

@@ -150,7 +150,12 @@
           } catch (err) {
             const retryable = err.code === 'NETWORK' || err.code === 'CHUNK_IN_PROGRESS' || err.status >= 500;
             if (retryable && attempt < delays.length) { await wait(delays[attempt]); continue; }
-            report.stoppedBy = { code: err.code, message: err.message, messageEn: err.messageEn, data: err.data, chunkIndex: c };
+            // A chunk the gateway refused comes back as 200 + ok:false with per-message results: keep them and name the reason.
+            const ge = err.data && err.data.gatewayError;
+            if (err.status === 200 && err.data && Array.isArray(err.data.results)) applyChunk(chunks[c], err.data, report);
+            report.stoppedBy = ge
+              ? { code: ge.code || err.code, message: `SwalaSMS imekataa (${ge.code || 'HTTP'}): ${ge.message || ''}. Hakuna SMS iliyotozwa.`, data: err.data, chunkIndex: c }
+              : { code: err.code, message: err.message, messageEn: err.messageEn, data: err.data, chunkIndex: c };
             break;
           }
         }

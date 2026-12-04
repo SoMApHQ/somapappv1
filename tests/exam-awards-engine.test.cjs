@@ -156,6 +156,14 @@ const baby = {
   const custom = E.familySms({ school: 'S', examTitle: 'Mwaka 2026', countParts: parts, templates: { single: 'Pongezi {jina}! {kiungo}' },
     people: [{ kind: 'student', name: 'AMINA JUMA', link, awards: [{ type: 'overall', scope: 'class', position: 1 }] }] });
   assert.equal(custom.text, `S: Pongezi Amina Juma! ${link}`);
+  // maxChars: the real 4 Dec case (276 chars, SwalaSMS 422) drops to a shorter wording of 255 or less.
+  const yusra = { kind: 'student', name: 'YUSRA DAUDI RAMADHANI', link, awards: [{ type: 'overall', scope: 'school', position: 1 }, { type: 'overall', scope: 'class', position: 1 },
+    ...['Developing Sports & Arts', 'Kusoma', 'Listening', 'Reading Skills'].map((subject) => ({ type: 'subject', subject, position: 1 })), { type: 'subject', subject: 'Kuhesabu', position: 2 }, { type: 'subject', subject: 'Writing Skills', position: 3 }] };
+  const long = E.familySms({ school: 'Socrates School', examTitle: 'Mwaka 2026', countParts: parts, clean: core.cleanText, maxParts: 2, people: [yusra] });
+  assert.ok(long.text.length > 255);
+  const capped = E.familySms({ school: 'Socrates School', examTitle: 'Mwaka 2026', countParts: parts, clean: core.cleanText, maxParts: 2, maxChars: 255, people: [yusra] });
+  assert.ok(capped.fits && capped.text.length <= 255 && capped.text.includes(link), capped.text);
+  assert.ok(capped.text.startsWith('Socrates School: Hongera! Yusra'), capped.text);
 }
 
 // --- 7. Settings are clamped; defaults are the agreed 5 / 10 ---

@@ -375,13 +375,15 @@
    * One message per phone (groupByPhone), at most 2 SMS parts.
    * entries: [{ phone, person: { kind, name, link, awards?, values? }, ref }]
    */
+  // SwalaSMS bulk sends refuse the WHOLE batch (HTTP 422) if one personalised text is over 255 characters.
+  const MAX_SMS_CHARS = 255;
   function buildMessages({ entries, school, examTitle, templates }) {
     const { groups, unreachable } = core.groupByPhone(entries);
     const messages = groups.map((g) => {
       const people = [];
       const seen = new Set();
       g.rows.forEach((r) => { if (!seen.has(r.ref)) { seen.add(r.ref); people.push(r.person); } });
-      const sms = E.familySms({ school, examTitle, people, templates, maxParts: 2, countParts: (t) => core.countSmsParts(t).parts, clean: core.cleanText });
+      const sms = E.familySms({ school, examTitle, people, templates, maxParts: 2, maxChars: MAX_SMS_CHARS, countParts: (t) => core.countSmsParts(t).parts, clean: core.cleanText });
       return { phone: '+' + g.msisdn, msisdn: g.msisdn, local: g.local, text: sms.text, parts: sms.parts, fits: sms.fits, ref: Array.from(seen).join(',').slice(0, 120), people };
     });
     return { messages, unreachable };

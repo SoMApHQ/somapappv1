@@ -257,9 +257,10 @@
    * One SMS per phone. people: [{ name, link, awards?, kind:'student'|'graduand'|'staff', values? }]
    * Tries fuller wordings first and keeps the first that fits maxParts (default 2).
    * countParts(text) -> number of SMS parts (sms_core.countSmsParts(text).parts).
+   * maxChars (optional): every text must also be at most this many characters.
    * Returns { text, parts, fits }.
    */
-  function familySms({ school, examTitle, people, templates, maxParts, countParts, clean }) {
+  function familySms({ school, examTitle, people, templates, maxParts, maxChars, countParts, clean }) {
     const T = { ...DEFAULT_TEMPLATES, ...(templates || {}) };
     const limit = maxParts || 2;
     const cleanText = clean || ((s) => String(s).replace(/\s+/g, ' ').trim());
@@ -294,9 +295,10 @@
       candidates.push(`${prefix}Hongera! Pakua vyeti: ${people.map((p) => `${titleName(firstName(p.name))} ${p.link}`).join('; ')}`);
     }
     const scored = candidates.map((c) => { const text = cleanText(c); return { text, parts: countParts ? countParts(text) : Math.ceil(text.length / 153) }; });
-    const fit = scored.find((c) => c.parts <= limit);
+    // maxChars: SwalaSMS refuses a whole personalised bulk send (HTTP 422) when one person's text is over 255.
+    const fit = scored.find((c) => c.parts <= limit && (!maxChars || c.text.length <= maxChars));
     if (fit) return { ...fit, fits: true };
-    const best = scored.reduce((a, b) => (b.parts < a.parts ? b : a));
+    const best = scored.reduce((a, b) => (b.parts < a.parts || (b.parts === a.parts && b.text.length < a.text.length) ? b : a));
     return { ...best, fits: false };
   }
 
