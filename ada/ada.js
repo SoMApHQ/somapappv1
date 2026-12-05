@@ -7,7 +7,7 @@
 (function () {
   'use strict';
   // The crest: the first file that loads wins. Add images/socrates-logo.png to use a sharper crest.
-  const LOGOS = ['../images/somap-logo.png']; // the crest file that exists on the live site (no 404 detour)
+  const LOGOS = ['crest.jpg', '../images/somap-logo.png']; // crest.jpg = same crest, 9 KB instead of 34 KB (fast on slow phones)
   const WORKER = 'https://somap-sms.somap.workers.dev';
   const JSPDF = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
 
