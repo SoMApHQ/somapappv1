@@ -649,9 +649,10 @@
   async function loadHistory() {
     await loadCampaigns();
     const rows = state.campaigns.filter((c) => c.purpose === 'certificates');
-    $('hCampaigns').innerHTML = rows.length ? rows.map((c) => `<tr><td>${esc(new Date(c.created_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }))}</td><td>${esc(c.name)}</td><td>${esc(c.mode)}</td><td>${fmt(c.sent_count)}${c.failed_count ? ` <span class="badge bad">${fmt(c.failed_count)} zimeshindwa</span>` : ''}</td><td>${fmt(c.units_used)}</td><td><button class="linkbtn" type="button" data-c="${esc(c.id)}">Ona</button></td></tr>`).join('')
+    $('hCampaigns').innerHTML = rows.length ? rows.map((c) => `<tr><td>${esc(new Date(c.created_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }))}</td><td>${esc(c.name)}</td><td>${esc(c.mode)}</td><td>${fmt(c.sent_count)}${c.failed_count ? ` <span class="badge bad">${fmt(c.failed_count)} zimeshindwa</span>` : ''}</td><td>${fmt(c.units_used)}</td><td><button class="linkbtn" type="button" data-c="${esc(c.id)}">Ona</button>${canResend(c) ? ` <button class="btn secondary" type="button" data-resend="${esc(c.id)}">Tuma tena</button>` : ''}</td></tr>`).join('')
       : '<tr><td colspan="6" class="muted">Bado hakuna vyeti vilivyotumwa.</td></tr>';
     $('hCampaigns').querySelectorAll('[data-c]').forEach((b) => { b.onclick = () => showCampaign(b.dataset.c); });
+    $('hCampaigns').querySelectorAll('[data-resend]').forEach((b) => { b.onclick = () => openResend(b.dataset.resend); });
     try {
       const batches = (await svc.listCerts(state.schoolId)).certs || [];
       $('hBatches').innerHTML = batches.length ? batches.map((b) => `<tr><td class="mono">${esc(b.batch_ref)}</td><td>${fmt(b.n)}</td><td>${fmt(b.views || 0)}</td><td>${(Number(b.bytes || 0) / 1048576).toFixed(1)} MB</td><td>${esc(new Date(b.updated_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }))}</td></tr>`).join('')
@@ -683,6 +684,134 @@
       box.innerHTML = `<h3>${esc(full.campaign.name)} • ${esc(new Date(full.campaign.created_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }))}</h3>
         <div class="tablewrap"><table><thead><tr><th>Namba</th><th>Hali</th><th>Kiungo kimefunguliwa</th><th>Ujumbe</th></tr></thead><tbody>${rows || '<tr><td colspan="4" class="muted">Hakuna ujumbe.</td></tr>'}</tbody></table></div>`;
     } catch (err) { box.innerHTML = `<div class="alert bad">${esc(err.message || err)}</div>`; }
+  }
+
+  // ------------------------------------------------------------------ TUMA TENA (refused / failed certificate campaign)
+  // Reuses the certificates already stored (same links, nothing redrawn); only numbers that did not receive it.
+  const RS = window.SomapVyetiResend;
+  const canResend = (c) => c.purpose === 'certificates' && c.status !== 'open' && c.mode === 'live' && Number(c.failed_count) > 0;
+  async function openResend(id) {
+    const box = $('hDetail');
+    box.hidden = false;
+    box.innerHTML = '<div class="muted">Inapakia ujumbe wa awali…</div>';
+    box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    try {
+      await loadCampaigns();
+      const c = state.campaigns.find((x) => x.id === id);
+      if (!c) throw new Error('Kampeni haipo.');
+      // Every certificate campaign of the school: a number that already received a certificate SMS is skipped.
+      const all = [];
+      let mine = [];
+      for (const x of state.campaigns.filter((k) => k.purpose === 'certificates')) {
+        const full = await svc.getCampaign(state.schoolId, x.id);
+        (full.messages || []).forEach((m) => all.push(m));
+        if (x.id === id) mine = full.messages || [];
+      }
+      const t = RS.resendTargets({ campaignMessages: mine, allCertMessages: all });
+      const rs = { id, campaign: c, title: RS.examTitleFromCampaign(c.name), t, built: null, dry: null };
+      state.resend = rs;
+      const children = t.targets.reduce((s, x) => s + x.keys.length, 0);
+      box.innerHTML = `<h3>Tuma tena: ${esc(c.name)}</h3>
+        <p class="muted small">Vyeti vilivyokwisha hifadhiwa vinatumika tena (viungo vilevile, hakuna kuchora upya). Ujumbe unaenda tu kwa namba ambazo hazikupokea.</p>
+        <div class="alert ok">Namba za kutumiwa: <b>${fmt(t.targets.length)}</b> • watoto (viungo): <b>${fmt(children)}</b>
+          ${t.received.length ? `<br>Wameshapokea (hawatatumiwa): ${fmt(t.received.length)}` : ''}
+          ${t.uncertain.length ? `<br>Hali haijulikani (hawatatumiwa, ili mtu asipate mara mbili): ${fmt(t.uncertain.length)}` : ''}</div>
+        <div class="checks" style="margin:8px 0">
+          <label><input type="radio" name="rsWording" value="original" checked> Ujumbe wa awali (kama ulivyoandaliwa)</label>
+          <label><input type="radio" name="rsWording" value="custom"> Ujumbe wangu</label>
+        </div>
+        <div id="rsCustom" hidden>
+          <label class="f">Mtoto mmoja — {shule} {jina} {mtihani} {kiungo}</label><textarea id="rsSingle">${esc(RS.DEFAULT_RESEND.single)}</textarea>
+          <label class="f" style="margin-top:6px">Watoto zaidi ya mmoja kwa namba moja — {shule} {mtihani} {orodha} (= "Jina kiungo; Jina kiungo")</label><textarea id="rsFamily">${esc(RS.DEFAULT_RESEND.family)}</textarea>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <button class="btn secondary" type="button" id="rsPreview">Hakiki</button>
+          <button class="btn secondary" type="button" id="rsDry" disabled>Jaribio (bila SMS)</button>
+          <button class="btn danger" type="button" id="rsSend" disabled>Tuma</button>
+        </div>
+        <div id="rsOut"></div><div id="rsResult"></div>`;
+      const reset = () => { rs.built = null; rs.dry = null; $('rsDry').disabled = true; $('rsSend').disabled = true; $('rsOut').innerHTML = ''; };
+      box.querySelectorAll('input[name="rsWording"]').forEach((r) => { r.onchange = () => { $('rsCustom').hidden = wording() !== 'custom'; reset(); }; });
+      $('rsSingle').oninput = reset; $('rsFamily').oninput = reset;
+      $('rsPreview').onclick = () => resendPreview(rs);
+      $('rsDry').onclick = () => resendDry(rs);
+      $('rsSend').onclick = () => resendSend(rs);
+      if (!t.targets.length) $('rsPreview').disabled = true;
+    } catch (err) { box.innerHTML = `<div class="alert bad">${esc(err.message || err)}</div>`; }
+  }
+  const wording = () => { const r = document.querySelector('input[name="rsWording"]:checked'); return r ? r.value : 'original'; };
+  function resendPreview(rs) {
+    const b = RS.buildResend({ targets: rs.t.targets, wording: wording(), templates: { single: $('rsSingle').value, family: $('rsFamily').value },
+      school: schoolForSms(), examTitle: rs.title, countParts: (x) => core.countSmsParts(x).parts, clean: core.cleanText });
+    // Same rule as the Worker: while the shared sender is used, every SMS must start with the school's name.
+    const snd = state.me && state.me.sender;
+    if (snd && snd.prefixRequired && Array.isArray(snd.schoolPrefixes) && snd.schoolPrefixes.length) {
+      b.messages.forEach((m) => {
+        const t = m.text.trim().toLowerCase();
+        const okPrefix = snd.schoolPrefixes.some((p) => t.startsWith(p.toLowerCase()) && !/[a-z0-9]/.test(t.charAt(p.length)));
+        if (!okPrefix) b.problems.push({ msisdn: m.msisdn, reason: `Ujumbe uanze na jina la shule (${snd.schoolPrefixes[0]})` });
+      });
+    }
+    rs.built = b; rs.dry = null;
+    const units = b.messages.reduce((s, m) => s + m.parts, 0);
+    $('rsOut').innerHTML = `<div class="alert ${b.problems.length ? 'bad' : 'ok'}">Ujumbe ${fmt(b.messages.length)} • SMS ${fmt(units)}${b.problems.length ? `<br><b>Matatizo ${b.problems.length}:</b> ${b.problems.slice(0, 5).map((p) => `${esc(SomapSms.displayPhone(p.msisdn))}: ${esc(p.reason)}`).join(' • ')}` : ''}</div>
+      <div class="tablewrap"><table><thead><tr><th>Namba</th><th>SMS</th><th>Ujumbe</th></tr></thead><tbody>${b.messages.slice(0, 8).map((m) => `<tr><td class="mono small">${esc(SomapSms.displayPhone(m.msisdn))}</td><td>${m.parts}</td><td class="small">${esc(m.text)}</td></tr>`).join('')}</tbody></table></div>
+      ${b.messages.length > 8 ? `<div class="muted small">…na ${fmt(b.messages.length - 8)} zaidi.</div>` : ''}`;
+    $('rsDry').disabled = Boolean(b.problems.length) || !b.messages.length;
+    $('rsSend').disabled = true;
+  }
+  /** Dry run: no SMS. Checks every link is a stored certificate, the parts, the balance and the sender. */
+  async function resendDry(rs) {
+    if (!rs.built || rs.built.problems.length) return;
+    $('rsDry').disabled = true;
+    $('rsOut').insertAdjacentHTML('beforeend', '<div class="muted" id="rsDryWait">Jaribio linaendelea…</div>');
+    try {
+      await refreshMe();
+      const need = new Set(rs.built.messages.flatMap((m) => m.keys));
+      const stored = new Set();
+      const batches = (await svc.listCerts(state.schoolId)).certs || [];
+      for (const b of batches) {
+        if (stored.size >= need.size) break;
+        ((await svc.listCerts(state.schoolId, b.batch_ref)).certs || []).forEach((c) => { if (need.has(c.key)) stored.add(c.key); });
+      }
+      const missing = [...need].filter((k) => !stored.has(k)).length;
+      const units = rs.built.messages.reduce((s, m) => s + m.parts, 0);
+      const bal = balance();
+      const ok = !missing && units <= bal && state.me && state.me.canSend && rs.built.messages.length > 0;
+      rs.dry = { ok, units, wording: wording() };
+      $('rsDryWait').remove();
+      $('rsOut').insertAdjacentHTML('beforeend', `<div class="alert ${ok ? 'ok' : 'bad'}"><b>Jaribio (hakuna SMS iliyotumwa):</b><br>
+        Ujumbe ${fmt(rs.built.messages.length)} • vyeti (viungo) ${fmt(need.size)}, vimehifadhiwa ${fmt(stored.size)}${missing ? ` — <b>${fmt(missing)} havipo</b>` : ''}<br>
+        Gharama: SMS ${fmt(units)} • salio ${fmt(bal)}${units > bal ? ' — <b>salio halitoshi</b>' : ''} • hali: ${esc(state.me && state.me.mode)}${state.me && state.me.canSend ? '' : '<br>Shule haina jina la mtumaji linalotumika.'}</div>`);
+      $('rsSend').disabled = !ok;
+      $('rsSend').textContent = `Tuma (SMS ${fmt(units)})`;
+    } catch (err) {
+      const w = $('rsDryWait'); if (w) w.remove();
+      $('rsOut').insertAdjacentHTML('beforeend', `<div class="alert bad">Jaribio limeshindwa: ${esc(err.message || err)}</div>`);
+      $('rsDry').disabled = false;
+    }
+  }
+  async function resendSend(rs) {
+    if (state.busy || !rs.dry || !rs.dry.ok || rs.dry.wording !== wording()) return;
+    if (!confirm(`Tuma tena vyeti (${rs.title})?\n\nUjumbe: ${rs.built.messages.length}\nSMS: ${rs.dry.units}\nHali: ${state.me.mode}\n\nViungo ni vilevile vya vyeti vilivyohifadhiwa.`)) return;
+    state.busy = true;
+    $('rsSend').disabled = true; $('rsDry').disabled = true; $('rsPreview').disabled = true;
+    const out = $('rsResult');
+    out.innerHTML = '<div class="muted">Inatuma…</div>';
+    try {
+      const report = await svc.sendAll({
+        schoolId: state.schoolId, purpose: 'certificates', name: `Vyeti • ${rs.title} (tena)`.slice(0, 120),
+        messages: rs.built.messages.map((m) => ({ phone: m.phone, text: m.text, ref: m.ref })),
+        onProgress: (p) => { out.innerHTML = `<div class="muted">SMS ${p.done}/${p.total} • zimetumwa ${p.sent} • zimeshindwa ${p.failed}</div>`; },
+      });
+      out.innerHTML = `<div class="alert ${report.stoppedBy ? 'bad' : 'ok'}">${report.stoppedBy ? 'Ilisimama: ' + esc(report.stoppedBy.message || report.stoppedBy.code) + '<br>' : ''}SMS: zimetumwa ${report.sent}, zimeshindwa ${report.failed}, zimekataliwa ${report.rejected}, hazikutumwa ${report.notSent}. SMS ${report.unitsUsed}.</div>
+        <div class="row"><button class="btn ghost" type="button" id="rsCsv">Pakua CSV</button></div>`;
+      $('rsCsv').onclick = () => SomapSms.downloadText(`vyeti-tena-${state.schoolId}-${Date.now()}.csv`, SomapSms.reportCsv(report));
+      await loadHistory();
+    } catch (err) {
+      out.innerHTML = `<div class="alert bad">${esc(err.message || err)}<br><b>Hakuna SMS iliyotumwa.</b></div>`;
+      $('rsPreview').disabled = false;
+    } finally { state.busy = false; }
   }
 
   // Shared with the automatic part (vyeti-auto.js).
