@@ -41,6 +41,17 @@
   };
 
   // ------------------------------------------------------------------ boot
+  function sendFlags(me) {
+    $('cantSend').hidden = true;
+    if (me.canSend && me.wallet && Number(me.wallet.balance) <= 0) {
+      $('cantSend').textContent = 'Salio la SMS la shule ni 0. Wasiliana na SoMAp kununua SMS.';
+      $('cantSend').hidden = false;
+    }
+    if (!me.canSend) {
+      $('cantSend').textContent = 'Shule bado haina jina la mtumaji (Sender ID) lililoidhinishwa, hivyo haiwezi kutuma kwa wazazi bado. Unaweza kuandaa ujumbe.';
+      $('cantSend').hidden = false;
+    }
+  }
   function fatal(msg) { $('fatal').textContent = msg; $('fatal').hidden = false; }
 
   // Take (and always delete) the Finance hand-over at once, before any permission check,
@@ -64,12 +75,27 @@
     state.schoolId = window.SOMAP && SOMAP.getSchoolId ? SOMAP.getSchoolId() : '';
     const rawHandoff = takeHandoff();
     if (!state.schoolId) { fatal('Chagua shule kwanza: fungua SoMAp na uchague shule yako.'); return; }
-    let me;
-    try {
-      me = await svc.me(state.schoolId);
-    } catch (err) {
-      fatal('Imeshindwa kuunganisha na mfumo wa SMS: ' + (err.message || err));
-      return;
+    // Speed: open at once with this user's last answer from the SMS system (kept up to 12 h in this browser),
+    // while the fresh answer loads. The Worker still checks everything again on every send.
+    const uid = (firebase.auth().currentUser || {}).uid || '';
+    const meKey = 'somap.sms.me.' + state.schoolId + '.' + uid;
+    const freshMe = svc.me(state.schoolId).then((m) => { try { localStorage.setItem(meKey, JSON.stringify({ at: Date.now(), me: m })); } catch (_) { /* full */ } return m; });
+    let me = null;
+    try { const c = JSON.parse(localStorage.getItem(meKey) || 'null'); if (uid && c && Date.now() - Number(c.at) < 12 * 3600 * 1000 && c.me && c.me.schoolId === state.schoolId) me = c.me; } catch (_) { me = null; }
+    if (me) {
+      freshMe.then((m) => {
+        state.me = m;
+        const stillOk = Boolean(m.belongs && Array.isArray(m.allowedRoles) && m.allowedRoles.includes(m.role));
+        if (!stillOk) { try { localStorage.removeItem(meKey); } catch (_) { /* */ } location.reload(); return; }
+        showMode(); applySenderRules(); sendFlags(m);
+      }).catch(() => { /* keep the saved answer; sending asks the Worker again anyway */ });
+    } else {
+      try {
+        me = await freshMe;
+      } catch (err) {
+        fatal('Imeshindwa kuunganisha na mfumo wa SMS: ' + (err.message || err));
+        return;
+      }
     }
     state.me = me;
     $('schoolName').textContent = me.schoolName || state.schoolId;
@@ -94,14 +120,7 @@
     }
     $('fSchool').value = me.schoolName || '';
     applySenderRules();
-    if (me.canSend && me.wallet && Number(me.wallet.balance) <= 0) {
-      $('cantSend').textContent = 'Salio la SMS la shule ni 0. Wasiliana na SoMAp kununua SMS.';
-      $('cantSend').hidden = false;
-    }
-    if (!me.canSend) {
-      $('cantSend').textContent = 'Shule bado haina jina la mtumaji (Sender ID) lililoidhinishwa, hivyo haiwezi kutuma kwa wazazi bado. Unaweza kuandaa ujumbe.';
-      $('cantSend').hidden = false;
-    }
+    sendFlags(me);
 
     const handoff = validHandoff(rawHandoff);
     if (handoff) {

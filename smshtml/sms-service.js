@@ -78,17 +78,25 @@
       return user.getIdToken();
     }
 
+    // Reads (GET) are safe to repeat: a network blip is retried quietly (shorter waits) before any error shows.
+    // Writes (POST) are never repeated here; sendAll has its own careful retry per chunk.
+    const GET_TRIES = [{ timeout: 15000, pause: 0 }, { timeout: 20000, pause: 600 }, { timeout: 30000, pause: 1500 }];
     async function api(method, path, body) {
       const headers = { 'content-type': 'application/json', authorization: 'Bearer ' + (await idToken()) };
-      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timer = ctrl ? setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS) : null;
+      const tries = method === 'GET' ? GET_TRIES : [{ timeout: REQUEST_TIMEOUT_MS, pause: 0 }];
       let res;
-      try {
-        res = await fetchImpl(workerUrl + path, { method, headers, body: body ? JSON.stringify(body) : undefined, signal: ctrl ? ctrl.signal : undefined });
-      } catch (err) {
-        throw new SmsError(0, 'NETWORK', 'Mtandao umekatika au ni wa polepole. Jaribu tena.', String(err && err.message || err));
-      } finally {
-        if (timer) clearTimeout(timer);
+      for (let i = 0; i < tries.length; i++) {
+        if (tries[i].pause) await wait(tries[i].pause);
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = ctrl ? setTimeout(() => ctrl.abort(), tries[i].timeout) : null;
+        try {
+          res = await fetchImpl(workerUrl + path, { method, headers, body: body ? JSON.stringify(body) : undefined, signal: ctrl ? ctrl.signal : undefined });
+          break;
+        } catch (err) {
+          if (i === tries.length - 1) throw new SmsError(0, 'NETWORK', 'Mtandao umekatika au ni wa polepole. Jaribu tena.', String(err && err.message || err));
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
       }
       const data = await res.json().catch(() => ({}));
       if (res.status === 202 && data && data.retry) return { ...data, _status: 202 };

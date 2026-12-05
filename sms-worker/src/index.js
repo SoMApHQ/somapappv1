@@ -45,9 +45,19 @@ import { cleanupAda, createAdaLinks, getAda } from './ada.js';
 
 export const VERSION = 'ada-2026-12-05';
 
+// /me only DISPLAYS the mode, so it may reuse the settings read in the last 15 s (one database trip less,
+// ~0.4 s from Dar es Salaam). Sending always reads them fresh (send.js).
+let meCfgCache = { at: 0, cfg: null, db: null };
+async function configForDisplay(db) {
+  if (meCfgCache.cfg && meCfgCache.db === db && Date.now() - meCfgCache.at < 15000) return meCfgCache.cfg;
+  const cfg = await getConfig(db);
+  meCfgCache = { at: Date.now(), cfg, db };
+  return cfg;
+}
+
 async function me(env, staff) {
   const db = env.DB;
-  const cfg = await getConfig(db);
+  const cfg = await configForDisplay(db);
   const out = {
     ok: true,
     version: VERSION,
@@ -63,22 +73,27 @@ async function me(env, staff) {
     liveEnabled: String(env.LIVE_ENABLED) === 'true',
   };
   if (!staff.schoolId) return out;
-  const settings = await getSchoolSettings(db, staff.schoolId);
+  // Speed: every lookup below is independent, so they all go to the database at once.
   const bucket = bucketForMode(cfg.mode);
-  const sender = await resolveSender(env, db, cfg, staff.schoolId, cfg.mode);
+  const [settings, sender, used, balance, vyeti] = await Promise.all([
+    getSchoolSettings(db, staff.schoolId),
+    resolveSender(env, db, cfg, staff.schoolId, cfg.mode),
+    db.prepare(
+      `SELECT COALESCE(SUM(COALESCE(units, units_est)), 0) AS used FROM messages WHERE school_id = ?1 AND bucket = ?2 AND created_at >= ?3 AND status NOT IN ('failed', 'rejected')`
+    ).bind(staff.schoolId, bucket, eatDayStart()).first(),
+    getBalance(db, staff.schoolId, bucket),
+    vyetiFlags(db, staff.schoolId),
+  ]);
   sender.prefixRequired = sender.source !== 'school';
   sender.schoolPrefixes = schoolPrefixes(staff.schoolName);
-  const used = await db.prepare(
-    `SELECT COALESCE(SUM(COALESCE(units, units_est)), 0) AS used FROM messages WHERE school_id = ?1 AND bucket = ?2 AND created_at >= ?3 AND status NOT IN ('failed', 'rejected')`
-  ).bind(staff.schoolId, bucket, eatDayStart()).first();
   return {
     ...out,
     canSend: staff.belongs && settings.allowedRoles.includes(staff.role) && Boolean(sender.senderId),
     allowedRoles: settings.allowedRoles,
-    wallet: { bucket, balance: await getBalance(db, staff.schoolId, bucket) },
+    wallet: { bucket, balance },
     sender,
     limits: { dailyLimit: settings.dailyLimit, usedToday: Number(used?.used || 0), approvalAbove: settings.approvalAbove },
-    vyeti: await vyetiFlags(db, staff.schoolId),
+    vyeti,
   };
 }
 
@@ -91,7 +106,7 @@ async function vyetiFlags(db, schoolId) {
   } catch (_) { return { held: 0, pending: 0 }; }
 }
 
-export async function handle(request, env) {
+export async function handle(request, env, ctx) {
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/+$/, '') || '/';
   const method = request.method.toUpperCase();
@@ -101,7 +116,7 @@ export async function handle(request, env) {
     return json({ ok: true, service: 'somap-sms', version: VERSION, mode: cfg ? cfg.mode : 'unknown (database not ready)', liveEnabled: String(env.LIVE_ENABLED) === 'true' });
   }
   if (method === 'POST' && path === '/webhook/swalasms') return handleWebhook(request, env);
-  if (method === 'GET' && path === '/ada') return getAda(request, env); // public: one family's fee page, no login
+  if (method === 'GET' && path === '/ada') return getAda(request, env, ctx); // public: one family's fee page, no login
   if (method === 'GET' && path === '/r') return getReport(request, env, (key, t) => findCertForView(env, key, t)); // public: one PDF per key, no login
 
   const claims = await verifyIdToken(bearerToken(request), env);
@@ -161,17 +176,19 @@ export default {
     if (event && event.cron === '0 1 * * *') ctx.waitUntil(Promise.all([cleanupReports(env), cleanupCerts(env), cleanupAda(env)]).then((r) => console.log('report cleanup', JSON.stringify(r))));
     ctx.waitUntil(runDueBatches(env).then((r) => { if (r.length) console.log('vyeti', JSON.stringify(r)); }).catch((err) => console.log('vyeti error', String(err && err.message || err))));
   },
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const cors = corsHeaders(request, env);
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
     let res;
+    const started = Date.now();
     try {
-      res = await handle(request, env);
+      res = await handle(request, env, ctx);
     } catch (err) {
       res = errorResponse(err);
     }
     const out = new Response(res.body, res);
     Object.entries(cors).forEach(([k, v]) => out.headers.set(k, v));
+    out.headers.set('server-timing', `app;dur=${Date.now() - started}`); // how long the Worker itself took (speed checks)
     return out;
   },
 };

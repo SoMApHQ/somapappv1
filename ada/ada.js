@@ -7,7 +7,7 @@
 (function () {
   'use strict';
   // The crest: the first file that loads wins. Add images/socrates-logo.png to use a sharper crest.
-  const LOGOS = ['../images/socrates-logo.png', '../images/somap-logo.png'];
+  const LOGOS = ['../images/somap-logo.png']; // the crest file that exists on the live site (no 404 detour)
   const WORKER = 'https://somap-sms.somap.workers.dev';
   const JSPDF = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
 
@@ -41,7 +41,7 @@
         logoDataUrl = { url: c.toDataURL('image/png'), w: img.naturalWidth, h: img.naturalHeight };
       } catch (_) { logoDataUrl = null; }
     };
-    next();
+    if (img.complete && img.naturalWidth) img.onload(); else if (!img.getAttribute('src')) next();
   }
   function letterhead(fees) {
     const s = fees.school;
@@ -492,9 +492,15 @@
     letterhead(fallback);
     if (!/^[A-Za-z0-9]{14}$/.test(key)) { render(fallback, null, ''); return; }
     try {
-      const res = await fetch(`${workerUrl}/ada?k=${encodeURIComponent(key)}`, { cache: 'no-store' });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.ok) {
+      // early.js (in <head>) already started this request; ask again only if it could not.
+      let got = null;
+      if (window.__adaReq) { try { got = await window.__adaReq; } catch (_) { got = null; } }
+      if (!got) {
+        const res = await fetch(`${workerUrl}/ada?k=${encodeURIComponent(key)}`, { cache: 'no-store' });
+        got = { ok: res.ok, data: await res.json().catch(() => ({})) };
+      }
+      const data = got.data || {};
+      if (!got.ok || !data.ok) {
         render(fallback, null, data.code === 'TOO_MANY_TRIES' ? data.message : 'Kiungo chako kimeisha muda au si sahihi; hizi ni ada za jumla.');
         return;
       }

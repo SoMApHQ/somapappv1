@@ -80,25 +80,30 @@ export async function createAdaLinks(env, staff, body) {
 }
 
 /** Public: the fee page asks for its family's data. */
-export async function getAda(request, env) {
+export async function getAda(request, env, ctx) {
   const db = env.DB;
   const key = String(new URL(request.url).searchParams.get('k') || '').trim();
   const t = Date.now();
   const windowStart = Math.floor(t / FAIL_WINDOW_MS) * FAIL_WINDOW_MS;
   const who = await ipHash(request);
-  const guard = await db.prepare('SELECT fails FROM report_guard WHERE ip = ?1 AND window_start = ?2').bind(who, windowStart).first();
+  // Speed: both reads go out together; writes (fail count, view count) happen after the answer is sent.
+  const later = (p) => { if (ctx && ctx.waitUntil) ctx.waitUntil(p.catch(() => {})); else return p; return undefined; };
+  const [guard, found] = await Promise.all([
+    db.prepare('SELECT fails FROM report_guard WHERE ip = ?1 AND window_start = ?2').bind(who, windowStart).first(),
+    KEY_RE.test(key)
+      ? db.prepare('SELECT school_id, year, payload, pdf_allowed, preview, expires_at FROM ada_links WHERE key = ?1 AND expires_at > ?2').bind(key, t).first()
+      : Promise.resolve(null),
+  ]);
   if (Number(guard?.fails || 0) >= MAX_FAILS_PER_WINDOW) {
     return json({ ok: false, code: 'TOO_MANY_TRIES', message: 'Majaribio mengi mno. Jaribu tena baada ya dakika 10.' }, 429, { ...PUBLIC_HEADERS, 'retry-after': '600' });
   }
-  const row = KEY_RE.test(key)
-    ? await db.prepare('SELECT school_id, year, payload, pdf_allowed, preview, expires_at FROM ada_links WHERE key = ?1 AND expires_at > ?2').bind(key, t).first()
-    : null;
+  const row = found;
   if (!row) {
-    await db.prepare('INSERT INTO report_guard (ip, window_start, fails) VALUES (?1, ?2, 1) ON CONFLICT(ip, window_start) DO UPDATE SET fails = fails + 1')
-      .bind(who, windowStart).run();
+    await later(db.prepare('INSERT INTO report_guard (ip, window_start, fails) VALUES (?1, ?2, 1) ON CONFLICT(ip, window_start) DO UPDATE SET fails = fails + 1')
+      .bind(who, windowStart).run());
     return json({ ok: false, code: 'NOT_FOUND', message: 'Kiungo hiki hakipatikani au muda wake umekwisha.' }, 404, PUBLIC_HEADERS);
   }
-  if (!row.preview) await db.prepare('UPDATE ada_links SET views = views + 1, last_view_at = ?2 WHERE key = ?1').bind(key, t).run();
+  if (!row.preview) await later(db.prepare('UPDATE ada_links SET views = views + 1, last_view_at = ?2 WHERE key = ?1').bind(key, t).run());
   let children = [];
   try { children = cleanChildren(JSON.parse(row.payload).children); } catch (_) { children = []; }
   return json({ ok: true, year: Number(row.year), schoolId: row.school_id, children, pdfAllowed: Number(row.pdf_allowed) === 1, preview: Number(row.preview) === 1, expiresAt: Number(row.expires_at) }, 200, PUBLIC_HEADERS);

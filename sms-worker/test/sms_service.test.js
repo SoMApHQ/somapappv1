@@ -109,3 +109,18 @@ test('phone report: counts and problems match the real SoMAp shapes', () => {
   assert.deepEqual(r.problems.map((p) => [p.admissionNumber, p.kind]), [['3', 'MISSING'], ['4', 'INVALID'], ['5', 'FIXED_2550'], ['6', 'MULTIPLE_NUMBERS'], ['6', 'NO_PARENT_NAME']]);
   assert.equal(r.problems.find((p) => p.kind === 'FIXED_2550').sendTo, '0766000222');
 });
+
+test('reads (GET) retry quietly after a network blip; writes (POST) are never repeated', async () => {
+  let gets = 0; let posts = 0; const pauses = [];
+  const fetchImpl = async (url, init = {}) => {
+    if (init.method === 'GET') { gets++; if (gets === 1) throw new TypeError('Failed to fetch'); return { ok: true, status: 200, json: async () => ({ ok: true, role: 'admin' }) }; }
+    posts++; throw new TypeError('Failed to fetch');
+  };
+  const svc = SomapSms.create({ workerUrl: 'https://w.test', fetch: fetchImpl, getIdToken: async () => 't', sleep: async (ms) => { pauses.push(ms); } });
+  const me = await svc.me('socrates-school');
+  assert.equal(me.role, 'admin');
+  assert.equal(gets, 2);
+  assert.deepEqual(pauses, [600]);
+  await assert.rejects(svc.saveTemplate('socrates-school', { name: 'x', purpose: 'ada', body: 'y' }), (e) => e.code === 'NETWORK');
+  assert.equal(posts, 1);
+});
