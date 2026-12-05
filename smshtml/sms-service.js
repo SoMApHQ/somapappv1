@@ -229,9 +229,11 @@
         + '&year=' + encodeURIComponent(exam.year) + '&exam=' + encodeURIComponent(exam.key) + '&month=' + encodeURIComponent(exam.month || '')
         + '&student=' + encodeURIComponent(studentRef) + '&filename=' + encodeURIComponent(filename || ''), pdfBytes, 'application/pdf'),
       // Vyeti: one owner's certificate PDF (all their certificates) -> its secure link key.
-      createCert: (schoolId, { batch, owner, filename, pages, kind, title }, pdfBytes) => apiRaw('/certs/create?' + q(schoolId)
+      // until (optional, ms): a longer link life — Vitambulisho keep theirs until 31 January of the card year.
+      createCert: (schoolId, { batch, owner, filename, pages, kind, title, until }, pdfBytes) => apiRaw('/certs/create?' + q(schoolId)
         + '&batch=' + encodeURIComponent(batch) + '&owner=' + encodeURIComponent(owner) + '&filename=' + encodeURIComponent(filename || '')
-        + '&pages=' + encodeURIComponent(pages || 1) + '&kind=' + encodeURIComponent(kind || '') + '&title=' + encodeURIComponent(title || ''), pdfBytes, 'application/pdf'),
+        + '&pages=' + encodeURIComponent(pages || 1) + '&kind=' + encodeURIComponent(kind || '') + '&title=' + encodeURIComponent(title || '')
+        + (until ? '&until=' + encodeURIComponent(Math.floor(until)) : ''), pdfBytes, 'application/pdf'),
       // Ada (fee marketing, Socrates admin): one fee-page link per family -> { keys:[{ref, key}], expiresAt }.
       createAdaLinks: (schoolId, { year, preview, families }) => api('POST', '/ada/links', { schoolId, year, preview: preview === true, families }),
       listCerts: (schoolId, batch) => api('GET', '/certs/list?' + q(schoolId) + (batch ? '&batch=' + encodeURIComponent(batch) : '')),

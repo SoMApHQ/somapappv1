@@ -1,6 +1,7 @@
 // Vyeti: certificate PDFs (separate D1 database, binding CERTS — never Firebase).
 //
-//  POST /certs/create?school=&batch=&owner=&filename=&pages=&kind=&title=   (staff who may send)
+//  POST /certs/create?school=&batch=&owner=&filename=&pages=&kind=&title=&until=   (staff who may send)
+//       until = optional longer expiry in ms (Vitambulisho: 31 January of the card year), 60 days minimum
 //       body = the certificate PDF bytes (all of one owner's certificates, one page each)
 //       -> { key }   one key per school + owner + batch, kept when re-rendered
 //  GET  /certs/list?school=&batch=     what is stored for a batch (no bytes): keys, views
@@ -14,6 +15,7 @@ import { assertCanSend } from './send.js';
 import { KEY_RE, MAX_PDF_BYTES, TTL_MS, newKey } from './reports.js';
 
 export const CERT_STORAGE_LIMIT_BYTES = 450 * 1024 * 1024; // own 500 MB database; stop well before it
+export const MAX_TTL_MS = 400 * 24 * 3600 * 1000; // the longest a link may be asked to live (?until=)
 const s = (v, max) => String(v === null || v === undefined ? '' : v).replace(/\s+/g, ' ').trim().slice(0, max);
 
 function certsDb(env) {
@@ -36,6 +38,10 @@ export async function createCert(env, staff, request) {
   const filename = (s(q.get('filename'), 160).replace(/[^A-Za-z0-9._ -]+/g, '_') || 'cheti.pdf');
   const pages = Math.max(1, Math.min(200, Math.floor(Number(q.get('pages')) || 1)));
   const t = Date.now();
+  // Optional longer life (Vitambulisho: until 31 January of the card year): never shorter than the usual
+  // 60 days, never longer than MAX_TTL_MS.
+  const until = Math.floor(Number(q.get('until')) || 0);
+  const expiresAt = Math.max(t + TTL_MS, Math.min(until, t + MAX_TTL_MS));
   await db.prepare('DELETE FROM certs WHERE expires_at < ?1').bind(t).run();
   const used = await db.prepare('SELECT COALESCE(SUM(pdf_size), 0) AS bytes FROM certs WHERE NOT (school_id = ?1 AND owner_ref = ?2 AND batch_ref = ?3)').bind(staff.schoolId, owner, batch).first();
   if (Number(used?.bytes || 0) + pdf.length > CERT_STORAGE_LIMIT_BYTES) throw new HttpError(507, 'STORAGE_FULL', 'Hifadhi ya vyeti imejaa kwa sasa. Wasiliana na SoMAp.', 'Certificate storage is full.');
@@ -45,8 +51,8 @@ export async function createCert(env, staff, request) {
      ON CONFLICT(school_id, owner_ref, batch_ref) DO UPDATE SET pdf = excluded.pdf, pdf_size = excluded.pdf_size, pages = excluded.pages, filename = excluded.filename,
        kind = excluded.kind, title = excluded.title, updated_at = excluded.updated_at, expires_at = excluded.expires_at, created_by = excluded.created_by
      RETURNING key`
-  ).bind(newKey(), staff.schoolId, owner, batch, s(q.get('kind'), 20) || null, s(q.get('title'), 80) || null, pdf, pdf.length, pages, filename, staff.email, t, t + TTL_MS).first();
-  return { ok: true, key: row.key, bytes: pdf.length, expiresAt: t + TTL_MS };
+  ).bind(newKey(), staff.schoolId, owner, batch, s(q.get('kind'), 20) || null, s(q.get('title'), 80) || null, pdf, pdf.length, pages, filename, staff.email, t, expiresAt).first();
+  return { ok: true, key: row.key, bytes: pdf.length, expiresAt };
 }
 
 export async function listCerts(env, staff, batch) {

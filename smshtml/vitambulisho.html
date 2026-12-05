@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="sw">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vitambulisho — Mawasiliano</title>
+  <link rel="preconnect" href="https://somap-sms.somap.workers.dev" crossorigin>
+  <link rel="preconnect" href="https://res.cloudinary.com" crossorigin>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+  <script src="https://www.gstatic.com/firebasejs/9.6.10/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.6.10/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.6.10/firebase-database-compat.js"></script>
+  <script>
+    // Same project as firebase.js; this auth domain works on somapv2i.com and localhost.
+    if (!firebase.apps.length) {
+      firebase.initializeApp({
+        apiKey: 'AIzaSyBhONntRE_aRsU0y1YcPZzWud3CBfwH_a8',
+        authDomain: 'somaptestt.firebaseapp.com',
+        databaseURL: 'https://somaptestt-default-rtdb.firebaseio.com',
+        projectId: 'somaptestt',
+        storageBucket: 'somaptestt.appspot.com',
+        messagingSenderId: '105526245138',
+        appId: '1:105526245138:web:b8e7c0cb82a46e861965cb',
+      });
+    }
+  </script>
+  <script src="../firebase.js"></script>
+  <script src="../somapappv1multischool/js/context.js"></script>
+  <script src="../Todashboardhtml/yearContext.js"></script>
+  <script src="../js/finance_dedupe.js"></script>
+  <script src="../shared/finance_math.js"></script>
+  <script src="../shared/year_roster.js"></script>
+  <script src="../shared/sms_core.js"></script>
+  <script src="../shared/vitambulisho_core.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" defer></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js" defer></script>
+  <script src="../shared/student_idcard.js"></script>
+  <script src="sms-service.js"></script>
+  <style>
+    :root { --bg:#f3f1ec; --card:#fff; --ink:#151c2e; --muted:#5d6680; --line:#e4dccb; --navy:#0d2251; --navy2:#1b3c80; --gold:#c9a44c; --gold2:#ecd18c; --goldsoft:#f6eedb;
+      --ok:#047857; --ok-bg:#d1fae5; --warn:#92400e; --warn-bg:#fef3c7; --bad:#b91c1c; --bad-bg:#fee2e2; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif; }
+    main { max-width: 1200px; margin: 0 auto; padding: 16px; }
+    [hidden] { display: none !important; }
+    .top { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; align-items: center; padding: 18px 20px; border-radius: 18px; color: #fff;
+      background: repeating-linear-gradient(135deg, rgba(236,209,140,.07) 0 2px, transparent 2px 16px), linear-gradient(140deg, var(--navy), var(--navy2)); box-shadow: 0 10px 30px rgba(13,34,81,.2); }
+    .top h1 { margin: 0; font: 700 24px Georgia, serif; } .top h1 i { color: var(--gold2); }
+    .top .sub { color: #cfd9ef; }
+    .pill { display: inline-flex; gap: 6px; align-items: center; border-radius: 999px; padding: 5px 12px; font-weight: 700; font-size: 13px; background: rgba(255,255,255,.12); color: #fff; border: 1px solid rgba(236,209,140,.45); }
+    .btn { border: 0; border-radius: 10px; padding: 9px 15px; font: 700 14px system-ui, sans-serif; cursor: pointer; background: var(--navy); color: #fff; display: inline-flex; gap: 7px; align-items: center; }
+    .btn.gold { background: linear-gradient(120deg, var(--gold), #a8832c); }
+    .btn.ghost { background: transparent; color: var(--navy); border: 1px solid var(--line); }
+    .btn.light { background: rgba(255,255,255,.12); color: #fff; border: 1px solid rgba(255,255,255,.3); text-decoration: none; }
+    .btn:disabled { opacity: .45; cursor: default; }
+    .banner { margin: 12px 0 0; padding: 9px 13px; border-radius: 10px; font-weight: 700; }
+    .banner.live { background: var(--bad-bg); color: var(--bad); } .banner.sandbox, .banner.dryrun { background: var(--warn-bg); color: var(--warn); }
+    .grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; align-items: start; margin-top: 14px; }
+    @media (max-width: 960px) { .grid { grid-template-columns: 1fr; } }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 16px; margin-bottom: 14px; box-shadow: 0 4px 14px rgba(13,34,81,.05); }
+    .card h2 { margin: 0 0 10px; font: 700 17px Georgia, serif; color: var(--navy); display: flex; align-items: center; gap: 8px; }
+    .step { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--gold); color: #fff; font: 800 12px system-ui; }
+    .muted { color: var(--muted); } .small { font-size: 12.5px; }
+    .scopes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    @media (max-width: 560px) { .scopes { grid-template-columns: 1fr; } }
+    .scope { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; cursor: pointer; background: #fff; text-align: left; font: inherit; color: inherit; }
+    .scope b { display: block; color: var(--navy); } .scope span { font-size: 12.5px; color: var(--muted); }
+    .scope.on { border-color: var(--gold); background: #fffbf0; box-shadow: inset 0 0 0 1px var(--gold); }
+    .classes { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+    .chip { display: inline-flex; gap: 6px; align-items: center; border: 1px solid var(--line); border-radius: 999px; padding: 5px 11px; cursor: pointer; user-select: none; background: #fff; }
+    .chip.on { background: var(--navy); color: #fff; border-color: var(--navy); } .chip small { opacity: .7; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin-top: 12px; }
+    .stat { border-radius: 12px; padding: 10px 12px; background: #f8f6f0; border: 1px solid var(--line); }
+    .stat .v { font: 800 22px system-ui; color: var(--navy); } .stat .l { font-size: 12px; color: var(--muted); }
+    .stat.gold { background: var(--goldsoft); border-color: #ecd9a4; } .stat.bad .v { color: var(--bad); } .stat.ok .v { color: var(--ok); }
+    .sms { border-left: 4px solid var(--gold); background: #fffaf0; padding: 10px 12px; border-radius: 8px; font: 15px/1.45 system-ui; white-space: pre-wrap; word-break: break-word; margin-top: 6px; }
+    select, input[type=search], textarea { font: inherit; color: var(--ink); background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; width: 100%; }
+    label.f { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 3px; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .alert { padding: 10px 12px; border-radius: 10px; margin: 8px 0; }
+    .alert.ok { background: var(--ok-bg); color: var(--ok); } .alert.warn { background: var(--warn-bg); color: var(--warn); } .alert.bad { background: var(--bad-bg); color: var(--bad); }
+    .list { max-height: 280px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; margin-top: 8px; }
+    .item { display: flex; justify-content: space-between; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line); cursor: pointer; }
+    .item:hover, .item.on { background: #fffbf0; }
+    .item .p { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+    .badge { display: inline-block; border-radius: 6px; padding: 0 6px; font-size: 11px; font-weight: 800; margin-left: 4px; }
+    .badge.nophoto { background: var(--warn-bg); color: var(--warn); } .badge.fam { background: #eef2fb; color: #1d4291; }
+    .cards { display: grid; gap: 12px; margin-top: 10px; }
+    .cards img { width: 100%; height: auto; border-radius: 14px; box-shadow: 0 8px 24px rgba(13,34,81,.22); display: block; }
+    .cards .cap { font-size: 12px; color: var(--muted); text-align: center; margin-top: 4px; }
+    .progress { height: 10px; background: var(--line); border-radius: 999px; overflow: hidden; margin: 8px 0; }
+    .progress > div { height: 100%; width: 0; background: linear-gradient(90deg, var(--gold), var(--navy)); transition: width .3s; }
+    .fatal { margin-top: 14px; }
+    table { width: 100%; border-collapse: collapse; } td, th { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); font-size: 13px; vertical-align: top; } th { color: var(--muted); font-size: 12px; }
+    .names { columns: 2; column-gap: 18px; font-size: 13px; margin: 6px 0 0; padding-left: 18px; } @media (max-width: 560px) { .names { columns: 1; } }
+  </style>
+</head>
+<body>
+<main>
+  <header class="top">
+    <div><h1><i class="fas fa-id-card"></i> Vitambulisho <span id="yearTitle"></span></h1>
+      <div class="sub"><span id="schoolName">—</span> · kitambulisho cha kila mtoto kwa kiungo salama cha SMS</div></div>
+    <div class="row">
+      <span class="pill" id="walletPill"><i class="fas fa-wallet"></i> Salio: —</span>
+      <a class="btn light" href="sms.html"><i class="fas fa-arrow-left"></i> Mawasiliano</a>
+    </div>
+  </header>
+  <div id="banner" class="banner" hidden></div>
+  <div id="fatal" class="alert bad fatal" hidden></div>
+  <div id="loading" class="card" style="margin-top:14px"><i class="fas fa-spinner fa-spin"></i> Inapakia wanafunzi…</div>
+
+  <div class="grid" id="app" hidden>
+    <div>
+      <section class="card">
+        <h2><span class="step">1</span> Mwaka wa kitambulisho</h2>
+        <select id="yearSel"></select>
+        <div class="small muted" style="margin-top:6px">Darasa ni la mwaka huo (kanuni ileile ya Finance na Academic). Wanaomaliza darasa la 7 kabla ya mwaka huo hawapati kitambulisho. Viungo vinafanya kazi hadi <b id="expiryText"></b>.</div>
+      </section>
+
+      <section class="card">
+        <h2><span class="step">2</span> Wapokeaji</h2>
+        <div class="scopes" id="scopes">
+          <button type="button" class="scope" data-scope="all"><b>Wazazi wote</b><span>Kila mtoto wa shule</span></button>
+          <button type="button" class="scope" data-scope="classes"><b>Madarasa</b><span>Chagua darasa (la <span data-y></span>)</span></button>
+          <button type="button" class="scope" data-scope="one"><b>Mzazi mmoja</b><span>Tafuta mtoto au mzazi</span></button>
+        </div>
+        <div id="classBox" hidden><div class="classes" id="classChips"></div></div>
+        <div id="oneBox" hidden>
+          <input type="search" id="oneSearch" placeholder="Jina la mtoto, la mzazi, namba ya usajili au simu" style="margin-top:10px">
+          <div class="list" id="oneList"></div>
+        </div>
+        <div class="stats" id="totals"></div>
+        <div class="small muted" style="margin-top:8px">SMS moja kwa kila namba ya simu. Mzazi mwenye watoto kadhaa anapata kiungo kimoja chenye vitambulisho vya watoto wake wote.</div>
+      </section>
+
+      <section class="card">
+        <h2><span class="step">3</span> Ujumbe</h2>
+        <div class="row" style="align-items:flex-start">
+          <div style="flex:1;min-width:200px"><label class="f">Mtoto mmoja (hariri kwenye Mawasiliano → Violezo, lengo "Vitambulisho")</label><select id="tplOne"></select></div>
+          <div style="flex:1;min-width:200px"><label class="f">Watoto kadhaa (kiolezo chenye {majina})</label><select id="tplMany"></select></div>
+        </div>
+        <label class="f">Mfano wa SMS</label>
+        <div id="smsPreview"></div>
+        <div id="smsCheck" class="small" style="margin-top:6px"></div>
+      </section>
+
+      <section class="card">
+        <h2><span class="step">4</span> Jaribio na kutuma</h2>
+        <div class="row">
+          <button class="btn ghost" id="dryBtn" type="button"><i class="fas fa-vial"></i> Jaribio (bila SMS)</button>
+          <button class="btn ghost" id="testBtn" type="button"><i class="fas fa-mobile-screen"></i> Jaribu kwa namba yangu</button>
+          <button class="btn gold" id="sendBtn" type="button"><i class="fas fa-paper-plane"></i> Tuma</button>
+        </div>
+        <div class="small muted" style="margin-top:6px">"Jaribu kwa namba yangu" inachora na kuhifadhi kitambulisho halisi cha familia MOJA (uliyochagua kwenye hakikisho, au ya kwanza) na kutuma SMS MOJA kwenda <b id="testNumber"></b> pekee.</div>
+        <div id="dryOut"></div>
+        <div id="sendCheck"></div>
+        <div id="progressBox" hidden><div class="progress"><div id="progressBar"></div></div><div id="progressText" class="small muted"></div></div>
+        <div id="result"></div>
+      </section>
+    </div>
+
+    <div>
+      <section class="card">
+        <h2><span class="step">5</span> Hakikisho la kitambulisho</h2>
+        <input type="search" id="pvSearch" placeholder="Tafuta mtoto (jina, namba ya usajili, darasa)">
+        <div class="list" id="pvList" style="max-height:200px"></div>
+        <div id="pvMsg" class="small muted" style="margin-top:6px">Chagua mtoto kuona kitambulisho chake, mbele na nyuma.</div>
+        <div class="cards" id="pvCards"></div>
+        <div class="row" style="margin-top:10px" id="pvActions" hidden>
+          <button class="btn ghost" id="pvPdf" type="button"><i class="fas fa-file-pdf"></i> PDF ya familia hii (kompyuta hii tu)</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2><i class="fas fa-clock-rotate-left" style="color:var(--gold)"></i> Historia</h2>
+        <div id="history" class="small muted">Inapakia…</div>
+      </section>
+    </div>
+  </div>
+</main>
+<script src="vitambulisho.js"></script>
+</body>
+</html>

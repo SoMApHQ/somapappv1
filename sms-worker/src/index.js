@@ -13,7 +13,7 @@
 //  POST /templates/delete               { schoolId, id }
 //  POST /reports/create?school=&year=&exam=&month=&student=&filename=   body = the report card PDF (Matokeo)
 //  GET  /r?k=KEY                        public: that one report card or certificate PDF (no login; wrong keys rate-limited)
-//  POST /certs/create?school=&batch=&owner=&filename=&pages=   body = one owner's certificate PDF (Vyeti)
+//  POST /certs/create?school=&batch=&owner=&filename=&pages=&until=   body = one owner's certificate / ID card PDF (Vyeti, Vitambulisho)
 //  GET  /certs/list?school=&batch=      stored certificates of a batch (keys, views), or batches when no batch
 //  POST /ada/links                     { schoolId, year, preview?, families:[{ref, children, pdf}] }  Socrates admin: fee-page links (Ada)
 //  GET  /ada?k=KEY                      public: that family's fee-page data (no login; wrong keys rate-limited)
@@ -43,7 +43,7 @@ import { createBatch, getBatch, listBatches, runDueBatches, saveBatchMessages, u
 import { eatDayStart } from './util.js';
 import { cleanupAda, createAdaLinks, getAda } from './ada.js';
 
-export const VERSION = 'ada-2026-12-05';
+export const VERSION = 'vitambulisho-2026-12-05';
 
 // /me only DISPLAYS the mode, so it may reuse the settings read in the last 15 s (one database trip less,
 // ~0.4 s from Dar es Salaam). Sending always reads them fresh (send.js).

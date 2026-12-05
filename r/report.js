@@ -70,17 +70,21 @@
     lib.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.js';
     const pdf = await lib.getDocument({ data: bytes.slice(), standardFontDataUrl: PDFJS + 'standard_fonts/', isEvalSupported: false }).promise;
     const box = $('pages');
+    const isCard = /^Kitambulisho/.test(docTitle); // ID cards: page 1 = front, page 2 = back (per child)
+    const sideLabel = (i) => `${pdf.numPages > 2 ? `Mtoto ${Math.ceil(i / 2)} · ` : ''}${i % 2 ? 'Mbele' : 'Nyuma'}`;
     const slots = [];
     for (let i = 1; i <= pdf.numPages; i++) {
       const slot = document.createElement('div');
       slot.className = 'page pending';
-      slot.textContent = `Ukurasa ${i}…`;
+      if (isCard) slot.style.aspectRatio = '85.6 / 54';
+      slot.textContent = isCard ? `${sideLabel(i)}…` : `Ukurasa ${i}…`;
       box.appendChild(slot);
       slots.push(slot);
     }
     $('sub').textContent = docTitle === 'Ripoti ya matokeo' ? `Kurasa ${pdf.numPages} • sogeza chini kuona zote`
       : /^Cheti/.test(docTitle) ? (pdf.numPages > 1 ? `Vyeti ${pdf.numPages} • sogeza chini kuona vyote` : 'Bonyeza Pakua PDF kuhifadhi cheti')
-        : 'Upande wa mbele na wa nyuma • bonyeza Pakua PDF';
+        : isCard && pdf.numPages > 2 ? `Vitambulisho ${Math.ceil(pdf.numPages / 2)} • mbele na nyuma • sogeza chini`
+          : 'Upande wa mbele na wa nyuma • bonyeza Pakua PDF';
     $('loading').hidden = true;
     for (let i = 1; i <= pdf.numPages; i++) {
       const page = await pdf.getPage(i);
@@ -94,14 +98,14 @@
       const blob = await new Promise((res) => canvas.toBlob(res, 'image/jpeg', 0.92));
       canvas.width = 0; canvas.height = 0; // free memory
       const img = new Image();
-      img.alt = `Ukurasa ${i} wa ripoti`;
+      img.alt = isCard ? sideLabel(i) : `Ukurasa ${i} wa ripoti`;
       img.src = URL.createObjectURL(blob);
       const slot = slots[i - 1];
       slot.className = 'page';
       slot.textContent = '';
       const label = document.createElement('div');
       label.className = 'label';
-      label.textContent = `Ukurasa ${i} / ${pdf.numPages}`;
+      label.textContent = isCard ? sideLabel(i) : `Ukurasa ${i} / ${pdf.numPages}`;
       slot.append(img, label);
       page.cleanup();
     }
