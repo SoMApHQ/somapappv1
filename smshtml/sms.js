@@ -133,7 +133,17 @@
 
     fillYears();
     wire();
-    await loadTemplates();
+    // Speed: start with this school's templates saved in this browser (if any) and refresh them quietly;
+    // only a first visit waits for the SMS system. A refresh never replaces text already in the message box.
+    const tplKey = 'somap.sms.templates.' + state.schoolId;
+    let savedTpl = null;
+    try { const c = JSON.parse(localStorage.getItem(tplKey) || 'null'); if (c && Array.isArray(c.templates)) savedTpl = c.templates; } catch (_) { savedTpl = null; }
+    if (savedTpl) {
+      state.templates = savedTpl; renderTemplateSelect(); renderTemplateTable();
+      loadTemplates().catch(() => { /* keep saved */ });
+    } else {
+      await loadTemplates();
+    }
     setPurpose(state.debtors ? 'fee_reminder' : 'general');
   }
 
@@ -555,8 +565,13 @@
 
   // ------------------------------------------------------------------ templates
   async function loadTemplates() {
-    try { state.templates = (await svc.listTemplates(state.schoolId)).templates || []; } catch (_) { state.templates = []; }
+    try {
+      state.templates = (await svc.listTemplates(state.schoolId)).templates || [];
+      try { localStorage.setItem('somap.sms.templates.' + state.schoolId, JSON.stringify({ at: Date.now(), templates: state.templates })); } catch (_) { /* full */ }
+    } catch (_) { if (!state.templates) state.templates = []; }
+    const keep = $('templateSel').value; // a quiet refresh keeps the template the user chose
     renderTemplateSelect();
+    if (keep && [...$('templateSel').options].some((o) => o.value === keep)) $('templateSel').value = keep;
     renderTemplateTable();
   }
 
