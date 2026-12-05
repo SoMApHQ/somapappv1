@@ -4,7 +4,7 @@ import { HttpError } from './http.js';
 import { getSchoolSettings } from './db.js';
 import { assertCanSend } from './send.js';
 
-const PURPOSES = ['general', 'fee_reminder', 'invitation', 'certificates', 'other'];
+const PURPOSES = ['general', 'fee_reminder', 'invitation', 'certificates', 'ada', 'other'];
 const MAX_PER_SCHOOL = 50;
 
 function assertBelongs(staff) {

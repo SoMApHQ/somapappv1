@@ -15,6 +15,8 @@
 //  GET  /r?k=KEY                        public: that one report card or certificate PDF (no login; wrong keys rate-limited)
 //  POST /certs/create?school=&batch=&owner=&filename=&pages=   body = one owner's certificate PDF (Vyeti)
 //  GET  /certs/list?school=&batch=      stored certificates of a batch (keys, views), or batches when no batch
+//  POST /ada/links                     { schoolId, year, preview?, families:[{ref, children, pdf}] }  Socrates admin: fee-page links (Ada)
+//  GET  /ada?k=KEY                      public: that family's fee-page data (no login; wrong keys rate-limited)
 //  GET  /vyeti/settings?school=ID       Vyeti settings (award depths, categories, automatic, delay, approval)
 //  POST /vyeti/settings                 { schoolId, settings }
 //  POST /vyeti/batches/create|messages|update, GET /vyeti/batches, /vyeti/batches/get   scheduled certificate batches (cron every 10 min)
@@ -39,8 +41,9 @@ import { cleanupCerts, createCert, findCertForView, listCerts } from './certs.js
 import { getVyetiSettings, saveVyetiSettings } from './vyeti.js';
 import { createBatch, getBatch, listBatches, runDueBatches, saveBatchMessages, updateBatch } from './vyeti_batches.js';
 import { eatDayStart } from './util.js';
+import { cleanupAda, createAdaLinks, getAda } from './ada.js';
 
-export const VERSION = 'vyeti-2026-12-04';
+export const VERSION = 'ada-2026-12-05';
 
 async function me(env, staff) {
   const db = env.DB;
@@ -98,6 +101,7 @@ export async function handle(request, env) {
     return json({ ok: true, service: 'somap-sms', version: VERSION, mode: cfg ? cfg.mode : 'unknown (database not ready)', liveEnabled: String(env.LIVE_ENABLED) === 'true' });
   }
   if (method === 'POST' && path === '/webhook/swalasms') return handleWebhook(request, env);
+  if (method === 'GET' && path === '/ada') return getAda(request, env); // public: one family's fee page, no login
   if (method === 'GET' && path === '/r') return getReport(request, env, (key, t) => findCertForView(env, key, t)); // public: one PDF per key, no login
 
   const claims = await verifyIdToken(bearerToken(request), env);
@@ -134,6 +138,7 @@ export async function handle(request, env) {
   if (method === 'POST' && path === '/templates/save') return json(await saveTemplate(env, staff, body));
   if (method === 'POST' && path === '/templates/delete') return json(await deleteTemplate(env, staff, body));
   if (method === 'POST' && path === '/reports/create') return json(await createReport(env, staff, request));
+  if (method === 'POST' && path === '/ada/links') return json(await createAdaLinks(env, staff, body));
   if (method === 'POST' && path === '/certs/create') return json(await createCert(env, staff, request));
   if (method === 'GET' && path === '/certs/list') return json(await listCerts(env, staff, url.searchParams.get('batch') || ''));
   if (method === 'GET' && path === '/vyeti/settings') return json(await getVyetiSettings(env, staff));
@@ -153,7 +158,7 @@ export default {
   // Daily Cron Trigger (wrangler.toml [triggers]): delete expired report PDFs so storage never fills up.
   async scheduled(event, env, ctx) {
     // Daily (01:00): clean expired PDFs. Every 10 minutes: send Vyeti batches that are due.
-    if (event && event.cron === '0 1 * * *') ctx.waitUntil(Promise.all([cleanupReports(env), cleanupCerts(env)]).then((r) => console.log('report cleanup', JSON.stringify(r))));
+    if (event && event.cron === '0 1 * * *') ctx.waitUntil(Promise.all([cleanupReports(env), cleanupCerts(env), cleanupAda(env)]).then((r) => console.log('report cleanup', JSON.stringify(r))));
     ctx.waitUntil(runDueBatches(env).then((r) => { if (r.length) console.log('vyeti', JSON.stringify(r)); }).catch((err) => console.log('vyeti error', String(err && err.message || err))));
   },
   async fetch(request, env) {

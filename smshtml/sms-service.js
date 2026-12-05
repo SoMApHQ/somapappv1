@@ -224,6 +224,8 @@
       createCert: (schoolId, { batch, owner, filename, pages, kind, title }, pdfBytes) => apiRaw('/certs/create?' + q(schoolId)
         + '&batch=' + encodeURIComponent(batch) + '&owner=' + encodeURIComponent(owner) + '&filename=' + encodeURIComponent(filename || '')
         + '&pages=' + encodeURIComponent(pages || 1) + '&kind=' + encodeURIComponent(kind || '') + '&title=' + encodeURIComponent(title || ''), pdfBytes, 'application/pdf'),
+      // Ada (fee marketing, Socrates admin): one fee-page link per family -> { keys:[{ref, key}], expiresAt }.
+      createAdaLinks: (schoolId, { year, preview, families }) => api('POST', '/ada/links', { schoolId, year, preview: preview === true, families }),
       listCerts: (schoolId, batch) => api('GET', '/certs/list?' + q(schoolId) + (batch ? '&batch=' + encodeURIComponent(batch) : '')),
       vyetiSettings: (schoolId) => api('GET', '/vyeti/settings?' + q(schoolId)),
       saveVyetiSettings: (schoolId, settings) => api('POST', '/vyeti/settings', { schoolId, settings }),

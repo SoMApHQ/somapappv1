@@ -81,7 +81,7 @@ export async function createReport(env, staff, request) {
   return { ok: true, key: row.key, bytes: pdf.length, expiresAt: t + TTL_MS };
 }
 
-async function ipHash(request) {
+export async function ipHash(request) {
   const ip = request.headers.get('CF-Connecting-IP') || request.headers.get('x-real-ip') || 'unknown';
   return (await sha256Hex('somap-report-ip:' + ip)).slice(0, 32);
 }

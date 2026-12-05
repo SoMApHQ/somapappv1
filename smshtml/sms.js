@@ -16,7 +16,7 @@
   const HANDOFF_KEY = 'somap.sms.handoff.v1';
   const HANDOFF_MAX_AGE_MS = 30 * 60 * 1000;
 
-  const PURPOSE_SW = { general: 'Ujumbe wa kawaida', fee_reminder: 'Kikumbusho cha ada', invitation: 'Mwaliko', other: 'Mengineyo' };
+  const PURPOSE_SW = { general: 'Ujumbe wa kawaida', fee_reminder: 'Kikumbusho cha ada', invitation: 'Mwaliko', ada: 'Ada (tangazo)', other: 'Mengineyo' };
   const SOURCE_SW = { all: 'Wazazi wote', class: 'Darasa', debtors: 'Wadaiwa', picked: 'Waliochaguliwa', staff: 'Wafanyakazi' };
   const BUILT_IN = [
     { id: 'builtin-general', builtIn: true, purpose: 'general', name: 'Taarifa ya kawaida', body: '{school}: Ndugu mzazi wa {studentName}, tunapenda kukujulisha kwamba ' },
@@ -24,6 +24,8 @@
     { id: 'builtin-staff', builtIn: true, purpose: 'general', name: 'Taarifa kwa wafanyakazi', body: '{school}: Ndugu {name}, ' },
     { id: 'builtin-invite', builtIn: true, purpose: 'invitation', name: 'Mwaliko wa kikao', body: '{school}: Mzazi wa {studentName}, unakaribishwa kwenye kikao cha wazazi tarehe {date} saa {time}, {venue}. Karibu.' },
   ];
+  // Ada (fee marketing) is sent from ada.html; its template uses {shule} {mwaka} {kiungo}.
+  if (window.SomapAdaCore) BUILT_IN.push({ id: 'builtin-ada', builtIn: true, purpose: 'ada', name: 'Ada ya mwaka', body: window.SomapAdaCore.DEFAULT_TEMPLATE });
   const PLACEHOLDER_HELP = {
     name: 'jina (la mzazi, au la mfanyakazi)', feeDetails: 'deni: mtoto 1 = "deni la ada ni TSh X"; watoto wengi = kila mmoja + jumla', parentName: 'jina la mzazi', studentName: 'jina la mwanafunzi (au "A na B")', class: 'darasa', children: 'watoto + deni la kila mmoja',
     debt: 'deni la sasa (jumla)', total: 'jumla ya deni', balance: 'salio la mwaka', date: 'tarehe', time: 'saa', venue: 'mahali', school: 'jina la shule',
@@ -85,6 +87,11 @@
     $('panel-send').hidden = false;
     // Preform One is part of Socrates School: its own SMS hub (prefone.html), Socrates wallet + sender.
     if (state.schoolId === 'socrates-school' && $('prefoneTile')) $('prefoneTile').hidden = false;
+    // Ada {mwaka}: Socrates School admin only.
+    if (state.schoolId === 'socrates-school' && (me.role === 'admin' || me.isHq) && $('adaTile')) {
+      $('adaTile').hidden = false;
+      if (window.SomapAdaFees) $('adaTileTitle').textContent = 'Ada ' + window.SomapAdaFees.latestYear();
+    }
     $('fSchool').value = me.schoolName || '';
     applySenderRules();
     if (me.canSend && me.wallet && Number(me.wallet.balance) <= 0) {
@@ -539,7 +546,7 @@
     $('templateRows').innerHTML = all.map((t) => `<tr><td>${esc(t.name)}${t.builtIn ? ' <span class="badge ok">SoMAp</span>' : ''}</td><td>${esc(PURPOSE_SW[t.purpose] || t.purpose)}</td><td class="small">${esc(t.body)}</td>
       <td style="white-space:nowrap"><button class="btn ghost" data-use="${esc(t.id)}" type="button">Tumia</button>
       ${t.builtIn ? '' : `<button class="btn ghost" data-edit="${esc(t.id)}" type="button">Hariri</button> <button class="btn ghost" data-del="${esc(t.id)}" type="button">Futa</button>`}</td></tr>`).join('');
-    $('templateRows').querySelectorAll('[data-use]').forEach((b) => { b.onclick = () => { const t = all.find((x) => x.id === b.dataset.use); switchTab('send'); setPurpose(t.purpose === 'other' ? 'general' : t.purpose); applyTemplate(t.id); }; });
+    $('templateRows').querySelectorAll('[data-use]').forEach((b) => { b.onclick = () => { const t = all.find((x) => x.id === b.dataset.use); if (t.purpose === 'ada') { location.href = 'ada.html'; return; } switchTab('send'); setPurpose(t.purpose === 'other' ? 'general' : t.purpose); applyTemplate(t.id); }; });
     $('templateRows').querySelectorAll('[data-edit]').forEach((b) => { b.onclick = () => editTemplate(b.dataset.edit); });
     $('templateRows').querySelectorAll('[data-del]').forEach((b) => {
       b.onclick = async () => {

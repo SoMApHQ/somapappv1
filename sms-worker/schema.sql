@@ -237,3 +237,24 @@ INSERT OR IGNORE INTO config (key, value, updated_at, updated_by) VALUES
   ('fallback_sender_id', '', 0, 'schema'),
   ('sandbox_sender_id', '', 0, 'schema'),
   ('buy_price_per_sms', '13', 0, 'schema');
+
+-- Ada (fee marketing by SMS, 2026-12-05): one fee-page link per parent phone and fee year.
+-- ref_hash = SHA-256 of school|year|phone (the phone itself is never stored). payload = JSON
+-- { children:[{ name (first name only), cls (class in the fee year) }] }. Public GET /ada?k=.
+CREATE TABLE IF NOT EXISTS ada_links (
+  key TEXT PRIMARY KEY,
+  school_id TEXT NOT NULL,
+  year INTEGER NOT NULL,
+  ref_hash TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  pdf_allowed INTEGER NOT NULL DEFAULT 0,
+  preview INTEGER NOT NULL DEFAULT 0,
+  created_by TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  views INTEGER NOT NULL DEFAULT 0,
+  last_view_at INTEGER,
+  UNIQUE (school_id, year, ref_hash)
+);
+CREATE INDEX IF NOT EXISTS ada_links_expiry ON ada_links (expires_at);
