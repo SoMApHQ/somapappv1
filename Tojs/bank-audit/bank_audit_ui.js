@@ -737,8 +737,14 @@
   }
 
   function formSettings() {
-    const existing = global.SomapBankAuditEngine.mergeSettings(state.settings || {});
-    existing.remedialMonthlyAmount = Number($("setRemedial")?.value || existing.remedialMonthlyAmount);
+    const existing = global.SomapBankAuditEngine.mergeSettings(state.settings || {}, year());
+    if (Array.isArray(existing.remedialInstalments)) {
+      // 2027+: the field holds the 4 instalment amounts ("50000, 30000, 30000, 10000").
+      const typed = String($("setRemedial")?.value || "").split(/[,;\s]+/).map((v) => Number(v.replace(/[^\d.]/g, ""))).filter((n) => n > 0);
+      if (typed.length === existing.remedialInstalments.length) existing.remedialInstalments = typed;
+    } else {
+      existing.remedialMonthlyAmount = Number($("setRemedial")?.value || existing.remedialMonthlyAmount);
+    }
     existing.graduationGraduandAmount = Number($("setGradMain")?.value || existing.graduationGraduandAmount);
     existing.graduationOtherAmount = Number($("setGradOther")?.value || existing.graduationOtherAmount);
     existing.largeWithdrawalThreshold = Number($("setLargeWithdrawal")?.value || existing.largeWithdrawalThreshold);
@@ -758,8 +764,18 @@
   }
 
   function fillSettings() {
-    const s = global.SomapBankAuditEngine.mergeSettings(state.settings || {});
-    if ($("setRemedial")) $("setRemedial").value = s.remedialMonthlyAmount;
+    const s = global.SomapBankAuditEngine.mergeSettings(state.settings || {}, year());
+    const remInput = $("setRemedial");
+    const remLabel = global.document.querySelector('label[for="setRemedial"]');
+    if (remInput && Array.isArray(s.remedialInstalments)) {
+      remInput.type = "text";
+      remInput.value = s.remedialInstalments.join(", ");
+      if (remLabel) remLabel.textContent = `Remedial mikupuo ${year()} (Class 4, 6 & 7)`;
+    } else if (remInput) {
+      remInput.type = "number";
+      remInput.value = s.remedialMonthlyAmount;
+      if (remLabel) remLabel.textContent = "Remedial monthly amount";
+    }
     if ($("setGradMain")) $("setGradMain").value = s.graduationGraduandAmount;
     if ($("setGradOther")) $("setGradOther").value = s.graduationOtherAmount;
     if ($("setLargeWithdrawal")) $("setLargeWithdrawal").value = s.largeWithdrawalThreshold;

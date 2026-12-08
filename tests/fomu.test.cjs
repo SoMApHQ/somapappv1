@@ -29,7 +29,7 @@ test('class is the class IN the joining year: fixed list, Swahili labels, plans 
   assert.equal(C.canonClass('Form 1'), '');
   assert.equal(C.classSw('Class 1'), 'Darasa la 1');
   assert.equal(C.classSw('Pre Unit Class'), 'Pre-Unit');
-  assert.deepEqual(C.allowedPlans('Class 6'), ['m4', 'twice', 'early']);
+  assert.deepEqual(C.allowedPlans('Class 6'), ['m4', 'early']);
   assert.deepEqual(C.allowedPlans('Baby Class'), ['monthly', 'twice', 'early']);
   assert.deepEqual(C.allowedPlans('Class 3'), ['monthly', 'm6', 'twice', 'early']);
   assert.equal(C.planAmounts(2027, 'Class 6', 'm4').total, 929000);

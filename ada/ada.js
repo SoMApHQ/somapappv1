@@ -436,7 +436,7 @@
       color(NAVY); doc.text(tsh(p.yearFee), cols[1], y + 4.8);
       color(INK); font('normal', 9);
       doc.text(p.monthly ? tsh(p.monthly.amount) : '-', cols[2], y + 4.8);
-      doc.text(`${tsh(p.twice.amounts[0])} x 2`, cols[3], y + 4.8);
+      doc.text(p.twice ? `${tsh(p.twice.amounts[0])} x 2` : '-', cols[3], y + 4.8);
       doc.text(early ? tsh(early.amount) : (p.reduced ? 'Imepunguzwa' : '-'), cols[4], y + 4.8);
       y += 7;
     });

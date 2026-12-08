@@ -46,7 +46,8 @@ test('fee file: every total adds up', () => {
       assert.deepEqual(m.freeMonths, [11, 12]);
       assert.equal(sum(paid), m.total, `${id} monthly total`);
     }
-    assert.equal(sum(p.twice.amounts), p.twice.total, `${id} twice a year`);
+    if (p.exam) assert.equal(p.twice, null, `${id}: exam class has no "mara 2"`);
+    else assert.equal(sum(p.twice.amounts), p.twice.total, `${id} twice a year`);
     if (p.reduced) {
       assert.equal(p.early, null, `${id}: no fake early discount`);
       assert.equal(p.monthly.total, p.yearFee);

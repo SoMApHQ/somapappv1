@@ -97,21 +97,24 @@
         title: 'Darasa la 4', yearFee: 884000, exam: true, remedial: true, graduation: 10000,
         instalments: { count: 4, amounts: [356000, 195000, 190000, 143000], windows: FOUR, total: 884000 },
         monthly: null,
-        twice: { amounts: [425000, 425000], when: ['kabla ya Januari', 'kabla ya Mei'], total: 850000 },
+        // Exam class (director, 2026-12-08): no "mara 2". Only mikupuo 4 or lipa yote mapema.
+        twice: null,
         early: 794000,
       },
       c6: {
         title: 'Darasa la 6', yearFee: 929000, exam: true, remedial: true, graduation: 45000,
         instalments: { count: 4, amounts: [356000, 195000, 190000, 188000], windows: FOUR, total: 929000 },
         monthly: null,
-        twice: { amounts: [425000, 425000], when: ['kabla ya Januari', 'kabla ya Mei'], total: 850000 },
+        // Exam class (director, 2026-12-08): no "mara 2". Only mikupuo 4 or lipa yote mapema.
+        twice: null,
         early: 794000,
       },
       c7: {
         title: 'Darasa la 7', yearFee: 929000, exam: true, remedial: true, graduation: 45000,
         instalments: { count: 4, amounts: [356000, 195000, 190000, 188000], windows: FOUR, total: 929000 },
         monthly: null,
-        twice: { amounts: [425000, 425000], when: ['kabla ya Januari', 'kabla ya Mei'], total: 850000 },
+        // Exam class (director, 2026-12-08): no "mara 2". Only mikupuo 4 or lipa yote mapema.
+        twice: null,
         early: 794000,
       },
     },

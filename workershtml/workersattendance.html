@@ -5054,7 +5054,10 @@
       },
     };
 
-    function financeCallGetConfig(student) {
+    function financeCallGetConfig(student, academicYear) {
+      // 2027+ fee decisions (exam classes 4/6/7, "4-instalments"): one shared rule in shared/finance_math.js.
+      const ruled = window.SomapFeeRules && window.SomapFeeRules.configFor(student, academicYear);
+      if (ruled) return ruled;
       const plan = String(student?.paymentPlan || '').toLowerCase();
       const cls = String(student?.classLevel || student?.className || '').toLowerCase();
       const isFourInst = plan.includes('(4)') || /\b4\s*inst/.test(plan) || /mku\.?\s*4/.test(plan);
@@ -5062,6 +5065,8 @@
       if (plan.includes('monthly') || plan.includes('mwezi')) return financeCallInstallmentConfigs.monthly;
       if (plan.includes('2')) return financeCallInstallmentConfigs['2inst'];
       if (plan.includes('full')) return financeCallInstallmentConfigs.full;
+      // From 2027 Class 6 follows the 4 exam-class instalments (same rule as shared/finance_math.js).
+      if (cls === 'class 6' && Number(academicYear) >= 2027) return financeCallInstallmentConfigs.class4_7;
       if (isFourInst || (plan.includes('inst') && (cls === 'class 4' || cls === 'class 7'))) return financeCallInstallmentConfigs.class4_7;
       if (isSixInst || plan.includes('inst')) {
         if (cls === 'class 1' || cls === 'class 2' || cls === 'class 3') return financeCallInstallmentConfigs.lower;
@@ -5136,7 +5141,7 @@
           const monthlyPlan = planName.includes('monthly') || planName.includes('mwezi') ||
             sorted.some((row) => String(row?.label || '').includes('Monthly:'));
           const schedule = sorted.map((row, idx) => {
-            const fallback = financeCallGetConfig(student).windows?.[idx] || { from: [1, 1], to: [1, 10] };
+            const fallback = financeCallGetConfig(student, academicYear).windows?.[idx] || { from: [1, 1], to: [1, 10] };
             const fromPair = Array.isArray(row?.window?.from) ? row.window.from : null;
             const toPair = Array.isArray(row?.window?.to) ? row.window.to : null;
             const fromTS = financeCallParseScheduleTS(fromPair || fallback.from, false, academicYear);
@@ -5266,7 +5271,7 @@
         return { items: schedule, periodLabelNow: lastDueIndex >= 0 ? schedule[lastDueIndex].label : '-', expectedToDate };
       }
 
-      const config = financeCallGetConfig(student);
+      const config = financeCallGetConfig(student, academicYear);
       const baseFee = Math.max(0, Math.round(Number(student.baseFee ?? (student.feePerYear - (student.carryAmount || 0))) || 0));
       const carryAmount = Math.max(0, Number(student.carryAmount || 0));
       const amounts = financeCallApportion(baseFee, config.weights);

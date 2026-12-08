@@ -107,7 +107,7 @@
     const c = canonClass(cls);
     if (!c) return [];
     if (CHEKECHEA.includes(c) || c === 'Class 1') return ['monthly', 'twice', 'early'];
-    if (['Class 4', 'Class 6', 'Class 7'].includes(c)) return ['m4', 'twice', 'early'];
+    if (['Class 4', 'Class 6', 'Class 7'].includes(c)) return ['m4', 'early']; // exam classes: no "mara 2"
     return ['monthly', 'm6', 'twice', 'early'];
   }
   function feesFor(year) { return adaFees ? adaFees.forYear(year) : null; }

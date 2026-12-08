@@ -22,11 +22,40 @@
 
   const MONEY = new Intl.NumberFormat("en-TZ", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-  function mergeSettings(settings) {
+  // Per-year defaults. 2027 (director, 2026-12-08): remedial is Class 4, 6 & 7, paid in 4
+  // instalments (mikupuo) of 50,000 / 30,000 / 30,000 / 10,000 = 120,000; there is no monthly
+  // amount. Years not listed (2026 and earlier) keep DEFAULT_SETTINGS exactly.
+  const YEAR_DEFAULTS = {
+    2027: {
+      remedialMonthlyAmount: null,
+      remedialInstalments: [50000, 30000, 30000, 10000],
+      keywords: {
+        remedial: ["remedial", "remed", "rem ", "tuition", "class 4", "class 6", "class 7", "std 4", "std 6", "std 7"]
+      }
+    }
+  };
+
+  function yearDefaults(year) {
+    return YEAR_DEFAULTS[Number(year)] || null;
+  }
+
+  function mergeSettings(settings, year) {
     const merged = JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
     const src = settings || {};
+    const yd = yearDefaults(year);
+    if (yd) {
+      const { keywords, ...rest } = JSON.parse(JSON.stringify(yd));
+      Object.assign(merged, rest);
+      merged.keywords = Object.assign({}, merged.keywords, keywords || {});
+    }
     Object.assign(merged, src);
-    merged.keywords = Object.assign({}, DEFAULT_SETTINGS.keywords, src.keywords || {});
+    if (yd && yd.remedialInstalments) {
+      // A saved monthly amount from another year's form never turns 2027 back into monthly.
+      merged.remedialMonthlyAmount = null;
+      const saved = Array.isArray(src.remedialInstalments) ? src.remedialInstalments.map(Number).filter((n) => n > 0) : [];
+      merged.remedialInstalments = saved.length === yd.remedialInstalments.length ? saved : yd.remedialInstalments.slice();
+    }
+    merged.keywords = Object.assign({}, DEFAULT_SETTINGS.keywords, (yd && yd.keywords) || {}, src.keywords || {});
     merged.studentAliases = Object.assign({}, src.studentAliases || {});
     return merged;
   }
@@ -473,6 +502,7 @@
 
   global.SomapBankAuditEngine = {
     DEFAULT_SETTINGS,
+    YEAR_DEFAULTS,
     mergeSettings,
     parseMoney,
     parseDate,

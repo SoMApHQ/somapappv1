@@ -1699,7 +1699,7 @@
 
               <div class="remedial-summary-grid mt-3 mb-3">
                 <div class="remedial-kpi">
-                  <div class="l">Monthly Price</div>
+                  <div class="l" id="remedialKpiPriceLabel">Monthly Price</div>
                   <div class="v" id="remedialKpiPrice">TSh 0</div>
                 </div>
                 <div class="remedial-kpi">
@@ -1711,7 +1711,7 @@
                   <div class="v" id="remedialKpiDebtNow">TSh 0</div>
                 </div>
                 <div class="remedial-kpi">
-                  <div class="l">Debt To August</div>
+                  <div class="l" id="remedialKpiDebtAugLabel">Debt To August</div>
                   <div class="v" id="remedialKpiDebtAug">TSh 0</div>
                 </div>
                 <div class="remedial-kpi">
@@ -1726,13 +1726,16 @@
 
               <div class="remedial-toolbar mb-3" id="remedialSettingsToolbar">
                 <span id="remedialEditSettingsWrap">
+                  <span id="remedialMonthlySettings">
                   <label class="text-xs text-slate-300">Price/Month</label>
                   <input id="remedialPriceInput" class="remedial-input w-32" type="number" min="0" step="100" />
                   <label class="text-xs text-slate-300">Due Day</label>
                   <input id="remedialDueDayInput" class="remedial-input w-24" type="number" min="1" max="28" step="1" />
                   <button id="remedialSaveSettingsBtn" class="remedial-btn bg-indigo-500/30 text-indigo-100 border-indigo-300/45">Save Settings</button>
+                  </span>
+                  <span id="remedialInstalmentNote" class="text-xs text-slate-300" hidden></span>
                 </span>
-                <label class="ml-auto text-xs text-slate-300">Month</label>
+                <label class="ml-auto text-xs text-slate-300" id="remedialMonthSelectLabel">Month</label>
                 <select id="remedialMonthSelect" class="remedial-select"></select>
                 <label class="text-xs text-slate-300">Class</label>
                 <select id="remedialClassFilter" class="remedial-select">
@@ -1812,9 +1815,9 @@
                       <th>Name</th>
                       <th>Class</th>
                       <th>Parent Contact</th>
-                      <th>Paid Months</th>
+                      <th id="remedialThPaid">Paid Months</th>
                       <th>Debt To Date</th>
-                      <th>Debt To August</th>
+                      <th id="remedialThDebtEnd">Debt To August</th>
                       <th>Status</th>
                       <th>Action</th>
                     </tr>
@@ -3375,11 +3378,43 @@
       // Remedial is a per-year setting. Years not listed keep the original rule (Class 4 & 7,
       // TSh 18,000/month), so 2026 and earlier are exactly as before. A price saved in
       // remedial/settings/{year} still wins over these defaults.
+      // 2027 (director, 2026-12-08): remedial is paid in 4 instalments (mikupuo) in the windows on
+      // the joining form, not monthly. Each instalment is stored under the month key it falls due
+      // in (01, 03, 04, 05), so the existing payments path and month parsing keep working.
       const REMEDIAL_YEAR_RULES = {
-        2027: { monthlyPrice: 10000, classes: [4, 6, 7] },
+        2027: {
+          monthlyPrice: 10000,
+          classes: [4, 6, 7],
+          instalments: [
+            { key: "01", label: "Mkupuo 1", window: "1 Dec - 10 Jan", amount: 50000, dueMonth: 1, dueDay: 10 },
+            { key: "03", label: "Mkupuo 2", window: "1 - 15 Mar", amount: 30000, dueMonth: 3, dueDay: 15 },
+            { key: "04", label: "Mkupuo 3", window: "1 - 15 Apr", amount: 30000, dueMonth: 4, dueDay: 15 },
+            { key: "05", label: "Mkupuo 4", window: "1 - 15 May", amount: 10000, dueMonth: 5, dueDay: 15 },
+          ],
+        },
       };
       function remedialRuleFor(year) {
         return REMEDIAL_YEAR_RULES[Number(year)] || { monthlyPrice: REMEDIAL_DEFAULT_SETTINGS.monthlyPrice, classes: [4, 7] };
+      }
+      // The instalment plan for a year, or null when the year is billed monthly (2026 and earlier).
+      function remedialInstalmentPlan(year) {
+        const plan = remedialRuleFor(year ?? remedialState.year).instalments;
+        return Array.isArray(plan) && plan.length ? plan : null;
+      }
+      // The periods payments are recorded against: the 8 months, or the year's instalments.
+      function remedialPeriods(year) {
+        const plan = remedialInstalmentPlan(year);
+        return plan ? plan.map((p) => ({ key: p.key, label: `${p.label} (${p.window})` })) : REMEDIAL_MONTHS;
+      }
+      function remedialLabels(year) {
+        return remedialInstalmentPlan(year)
+          ? { price: "Year Total (4 Mikupuo)", period: "Mkupuo", paidCount: "Paid Mikupuo Count", paidList: "Paid Mikupuo",
+              expected: "Expected (4 Mikupuo)", paidTotal: "Total Paid (4 Mikupuo)", debtEnd: "Debt To May", paidCol: "Paid Mikupuo" }
+          : { price: "Monthly Price", period: "Month", paidCount: "Paid Months Count", paidList: "Paid Months",
+              expected: "Expected Jan-Aug", paidTotal: "Total Paid (Jan-Aug)", debtEnd: "Debt To August", paidCol: "Paid Months" };
+      }
+      function remedialInstalmentDueTs(year, p) {
+        return new Date(Number(year), p.dueMonth - 1, p.dueDay, 23, 59, 59, 999).getTime();
       }
       function remedialClassesLabel(year) {
         const c = remedialRuleFor(year).classes;
@@ -3489,7 +3524,55 @@
       }
 
       function monthLabelByKey(monthKey) {
-        return REMEDIAL_MONTHS.find((m) => m.key === monthKey)?.label || "";
+        return remedialPeriods().find((m) => m.key === monthKey)?.label || "";
+      }
+
+      // Amount due for one instalment for this child (a special favor replaces the standard amount
+      // for the instalments in its range).
+      function remedialInstalmentAmount(studentId, p) {
+        const concession = normalizeRemedialConcession(remedialState.concessionsByStudent?.[studentId]);
+        return remedialConcessionApplies(concession, p.key) ? concession.monthlyPrice : p.amount;
+      }
+
+      // 2027+: rows built from the 4 instalments. Money paid counts toward the earliest instalment
+      // first, so paying ahead is never shown as debt.
+      function remedialRowsFromInstalments(plan) {
+        const year = remedialState.year;
+        const now = Date.now();
+        return remedialState.students.map((st, idx) => {
+          const monthPaid = monthPaidMapForStudent(remedialState.paymentsByStudent?.[st.id] || {});
+          const totalPaidAug = Object.values(monthPaid).reduce((sum, v) => sum + parseMoney(v), 0);
+          const paidMonths = plan.filter((p) => parseMoney(monthPaid[p.key]) > 0).map((p) => p.label);
+          const concession = normalizeRemedialConcession(remedialState.concessionsByStudent?.[st.id]);
+          const expectedToAug = plan.reduce((sum, p) => sum + remedialInstalmentAmount(st.id, p), 0);
+          const expectedToDate = plan
+            .filter((p) => remedialInstalmentDueTs(year, p) < now)
+            .reduce((sum, p) => sum + remedialInstalmentAmount(st.id, p), 0);
+          const debtToDate = Math.max(0, expectedToDate - totalPaidAug);
+          const debtToAugust = Math.max(0, expectedToAug - totalPaidAug);
+          const isDebtor = debtToDate > 0;
+          return {
+            index: idx + 1,
+            id: st.id,
+            admission: st.admissionNumber || st.pupilId || "N/A",
+            name: st.fullName || `${st.firstName || ""} ${st.lastName || ""}`.trim() || "N/A",
+            className: st.classLevel || st.className || "N/A",
+            parentContact: getParentContact(st) || "N/A",
+            monthPaid,
+            paidMonths,
+            paidMonthsCount: paidMonths.length,
+            paidToDate: Math.min(totalPaidAug, expectedToDate),
+            totalPaidAug,
+            expectedToDate,
+            expectedToAug,
+            debtToDate,
+            debtToAugust,
+            concession,
+            concessionSummary: remedialConcessionSummary(concession),
+            status: isDebtor ? "SEND HOME (UNPAID)" : "OK",
+            isDebtor,
+          };
+        });
       }
 
       function normalizeRemedialConcession(raw) {
@@ -3540,6 +3623,12 @@
         if (!concession) return "";
         const start = monthLabelByKey(concession.startMonth) || concession.startMonth;
         const end = monthLabelByKey(concession.endMonth) || concession.endMonth;
+        const plan = remedialInstalmentPlan();
+        if (plan) {
+          const lastKey = plan[plan.length - 1].key;
+          const r = concession.endMonth >= lastKey ? `from ${start}` : `${start} to ${end}`;
+          return `Special: ${formatTsh(concession.monthlyPrice)} per mkupuo ${r}`;
+        }
         const range = concession.endMonth === "08" ? `from ${start}` : `${start} to ${end}`;
         return `Special: ${formatTsh(concession.monthlyPrice)} ${range}`;
       }
@@ -3549,7 +3638,7 @@
         Object.entries(rawStudentPayments || {}).forEach(([rawMonth, value]) => {
           const mk = normalizeMonthKey(rawMonth);
           if (!mk) return;
-          const monthLabel = REMEDIAL_MONTHS.find((m) => m.key === mk)?.label || `Month ${mk}`;
+          const monthLabel = remedialPeriods().find((m) => m.key === mk)?.label || `Month ${mk}`;
           const collect = (entry) => {
             if (!entry || typeof entry !== "object") return;
             if (entry.amount !== undefined && parseMoney(entry.amount) > 0) {
@@ -3580,6 +3669,8 @@
       }
 
       function remedialRowsFromState() {
+        const instalmentPlan = remedialInstalmentPlan(remedialState.year);
+        if (instalmentPlan) return remedialRowsFromInstalments(instalmentPlan);
         const dueMonthCount = dueMonthCountForYear(
           remedialState.year,
           remedialState.settings.dueDay
@@ -3701,8 +3792,30 @@
         if (yearTag) yearTag.textContent = String(remedialState.year);
         if (schoolTag) schoolTag.textContent = schoolText;
         const totals = remedialTotals(remedialState.rows);
+        const instalmentPlan = remedialInstalmentPlan(remedialState.year);
+        const labels = remedialLabels(remedialState.year);
+        const setLabel = (id, text) => {
+          const el = document.getElementById(id);
+          if (el) el.textContent = text;
+        };
+        setLabel("remedialKpiPriceLabel", labels.price);
+        setLabel("remedialKpiDebtAugLabel", labels.debtEnd);
+        setLabel("remedialMonthSelectLabel", labels.period);
+        setLabel("remedialThPaid", labels.paidCol);
+        setLabel("remedialThDebtEnd", labels.debtEnd);
+        const monthlySettings = document.getElementById("remedialMonthlySettings");
+        const instalmentNote = document.getElementById("remedialInstalmentNote");
+        if (monthlySettings) monthlySettings.hidden = !!instalmentPlan;
+        if (instalmentNote) {
+          instalmentNote.hidden = !instalmentPlan;
+          instalmentNote.textContent = instalmentPlan
+            ? instalmentPlan.map((p) => `${p.label}: ${formatTsh(p.amount)} (${p.window})`).join(" · ")
+            : "";
+        }
         const kpiMap = {
-          remedialKpiPrice: formatTsh(remedialState.settings.monthlyPrice),
+          remedialKpiPrice: instalmentPlan
+            ? formatTsh(instalmentPlan.reduce((s, p) => s + p.amount, 0))
+            : formatTsh(remedialState.settings.monthlyPrice),
           remedialKpiCollected: formatTsh(totals.collected),
           remedialKpiDebtNow: formatTsh(totals.debtNow),
           remedialKpiDebtAug: formatTsh(totals.debtAug),
@@ -3719,16 +3832,26 @@
         if (dueDayInput) dueDayInput.value = String(remedialState.settings.dueDay || 5);
 
         const monthSelect = document.getElementById("remedialMonthSelect");
+        const periodMode = instalmentPlan ? "instalments" : "monthly";
+        if (monthSelect && monthSelect.dataset.mode && monthSelect.dataset.mode !== periodMode) {
+          monthSelect.innerHTML = ""; // the year switched between monthly and instalments
+        }
         if (monthSelect && !monthSelect.options.length) {
-          REMEDIAL_MONTHS.forEach((m) => {
+          monthSelect.dataset.mode = periodMode;
+          remedialPeriods(remedialState.year).forEach((m) => {
             const opt = document.createElement("option");
             opt.value = m.key;
             opt.textContent = m.label;
             monthSelect.appendChild(opt);
           });
           const now = new Date();
-          const target = Math.max(1, Math.min(8, now.getMonth() + 1));
-          monthSelect.value = String(target).padStart(2, "0");
+          if (instalmentPlan) {
+            const next = instalmentPlan.find((p) => remedialInstalmentDueTs(remedialState.year, p) >= now.getTime());
+            monthSelect.value = (next || instalmentPlan[instalmentPlan.length - 1]).key;
+          } else {
+            const target = Math.max(1, Math.min(8, now.getMonth() + 1));
+            monthSelect.value = String(target).padStart(2, "0");
+          }
         }
 
         const filterSelect = document.getElementById("remedialStatusFilter");
@@ -3852,11 +3975,11 @@
           title: `Payment Details – ${remedialEsc(r.name)}`,
           html:
             `<div class="text-left space-y-3 text-slate-200">` +
-            `<p><strong>Total paid (Jan–Aug):</strong> ${formatTsh(totalPaid)}</p>` +
+            `<p><strong>${remedialInstalmentPlan() ? "Total paid (4 mikupuo)" : "Total paid (Jan–Aug)"}:</strong> ${formatTsh(totalPaid)}</p>` +
             `<p><strong>Amount left to clear:</strong> ${formatTsh(debtLeft)}</p>` +
-            `<p><strong>Expected full year (8 months):</strong> ${formatTsh(expectedFull)}</p>` +
+            `<p><strong>${remedialInstalmentPlan() ? "Expected full year (4 mikupuo)" : "Expected full year (8 months)"}:</strong> ${formatTsh(expectedFull)}</p>` +
             concessionHtml +
-            `<table class="w-full text-sm border border-slate-600/50 rounded overflow-hidden"><thead><tr class="bg-slate-700/50"><th class="px-2 py-1 text-left">Date</th><th class="px-2 py-1 text-left">Month</th><th class="px-2 py-1 text-right">Amount</th></tr></thead><tbody>${rowsHtml}</tbody></table>` +
+            `<table class="w-full text-sm border border-slate-600/50 rounded overflow-hidden"><thead><tr class="bg-slate-700/50"><th class="px-2 py-1 text-left">Date</th><th class="px-2 py-1 text-left">${remedialLabels().period}</th><th class="px-2 py-1 text-right">Amount</th></tr></thead><tbody>${rowsHtml}</tbody></table>` +
             `</div>`,
           width: "480px",
           background: "rgba(15, 23, 42, 0.95)",
@@ -3871,8 +3994,11 @@
         const current = normalizeRemedialConcession(
           remedialState.concessionsByStudent?.[studentId]
         );
+        const favorPlan = remedialInstalmentPlan();
+        const favorPeriods = remedialPeriods();
+        const favorLast = favorPeriods[favorPeriods.length - 1].key;
         const monthOptions = (selected) =>
-          REMEDIAL_MONTHS.map(
+          favorPeriods.map(
             (m) =>
               `<option value="${m.key}"${m.key === selected ? " selected" : ""}>${m.label}</option>`
           ).join("");
@@ -3880,15 +4006,15 @@
           title: `Special Favor - ${remedialEsc(r.name)}`,
           html:
             `<div class="remedial-favor-form text-left">` +
-            `<label class="block text-xs mb-1">Reduced price per month</label>` +
+            `<label class="block text-xs mb-1">${favorPlan ? "Reduced amount per mkupuo" : "Reduced price per month"}</label>` +
             `<input id="remConcessionAmount" class="swal2-input" type="number" min="0" step="100" placeholder="Example: 15000" value="${current?.monthlyPrice || ""}" />` +
             `<label class="block text-xs mt-3 mb-1">Starts from</label>` +
             `<select id="remConcessionStart" class="swal2-select">${monthOptions(current?.startMonth || "01")}</select>` +
             `<label class="block text-xs mt-3 mb-1">Ends at</label>` +
-            `<select id="remConcessionEnd" class="swal2-select">${monthOptions(current?.endMonth || "08")}</select>` +
+            `<select id="remConcessionEnd" class="swal2-select">${monthOptions(favorPlan ? (current?.endMonth && current.endMonth <= favorLast ? current.endMonth : favorLast) : (current?.endMonth || "08"))}</select>` +
             `<label class="block text-xs mt-3 mb-1">Reason</label>` +
             `<textarea id="remConcessionReason" class="swal2-textarea" placeholder="Reason for the special favor">${remedialEsc(current?.reason || "")}</textarea>` +
-            `<p class="remedial-favor-note text-xs mt-3">This changes only this child. Standard price remains ${formatTsh(remedialState.settings.monthlyPrice)}.</p>` +
+            `<p class="remedial-favor-note text-xs mt-3">${favorPlan ? `This changes only this child. Standard mikupuo remain ${favorPlan.map((p) => formatTsh(p.amount)).join(" / ")}.` : `This changes only this child. Standard price remains ${formatTsh(remedialState.settings.monthlyPrice)}.`}</p>` +
             `</div>`,
           customClass: {
             popup: "remedial-favor-popup",
@@ -3902,12 +4028,12 @@
               document.getElementById("remConcessionAmount")?.value
             );
             const startMonth = document.getElementById("remConcessionStart")?.value || "01";
-            const endMonth = document.getElementById("remConcessionEnd")?.value || "08";
+            const endMonth = document.getElementById("remConcessionEnd")?.value || favorLast;
             const reason = String(
               document.getElementById("remConcessionReason")?.value || ""
             ).trim();
             if (monthlyPrice <= 0) {
-              Swal.showValidationMessage("Enter the reduced monthly price.");
+              Swal.showValidationMessage(favorPlan ? "Enter the reduced amount per mkupuo." : "Enter the reduced monthly price.");
               return null;
             }
             if (endMonth < startMonth) {
@@ -3966,13 +4092,15 @@
           remedialState.rows.find((r) => r.id === studentId)?.monthPaid?.[month]
         );
         const monthLabel =
-          REMEDIAL_MONTHS.find((m) => m.key === month)?.label || `Month ${month}`;
+          remedialPeriods().find((m) => m.key === month)?.label || `Month ${month}`;
         const year = remedialState.year;
+        const payPlan = remedialInstalmentPlan(year);
+        const payPeriod = payPlan ? payPlan.find((p) => p.key === month) : null;
         const picked = await Swal.fire({
           title: `Remedial Payment - ${monthLabel} ${year}`,
           html:
             `<input id="remAmount" class="swal2-input" type="number" min="0" step="100" placeholder="Amount" value="${existing || parseMoney(
-              remedialEffectiveMonthPrice(studentId, month)
+              payPeriod ? remedialInstalmentAmount(studentId, payPeriod) : remedialEffectiveMonthPrice(studentId, month)
             )}" />` +
             `<input id="remDate" class="swal2-input" type="date" value="${new Date()
               .toISOString()
@@ -4071,6 +4199,11 @@
           document.getElementById("remedialClassFilter")?.value || "all";
         const rows = remedialRowsFiltered(filterKey, classFilterKey);
         const generatedAt = new Date().toLocaleString();
+        const lb = remedialLabels(remedialState.year);
+        const plan = remedialInstalmentPlan(remedialState.year);
+        const priceValue = plan
+          ? plan.reduce((s, p) => s + p.amount, 0)
+          : parseMoney(remedialState.settings.monthlyPrice);
         return rows.map((r) => ({
           School:
             currentSchool?.name || currentSchool?.code || currentSchool?.id || "School",
@@ -4079,14 +4212,14 @@
           Name: r.name,
           Class: r.className,
           "Parent Contact": r.parentContact,
-          "Monthly Price": parseMoney(remedialState.settings.monthlyPrice),
+          [lb.price]: priceValue,
           "Special Favor": r.concessionSummary || "",
-          "Expected Jan-Aug": r.expectedToAug,
-          "Paid Months Count": r.paidMonthsCount,
-          "Paid Months": r.paidMonths.join(", "),
-          "Total Paid (Jan-Aug)": r.totalPaidAug,
+          [lb.expected]: r.expectedToAug,
+          [lb.paidCount]: r.paidMonthsCount,
+          [lb.paidList]: r.paidMonths.join(", "),
+          [lb.paidTotal]: r.totalPaidAug,
           "Debt To Date": r.debtToDate,
-          "Debt To August": r.debtToAugust,
+          [lb.debtEnd]: r.debtToAugust,
           "Class Filter Used": classFilterKey,
           Status: r.concessionSummary ? `${r.status} (${r.concessionSummary})` : r.status,
           "Generated At": generatedAt,
@@ -4129,20 +4262,29 @@
           currentSchool?.name || currentSchool?.id || "School"
         } | Year: ${remedialState.year} | Generated: ${new Date().toLocaleString()}`;
         doc.text(meta, 32, 72);
+        const lb = remedialLabels(remedialState.year);
+        const plan = remedialInstalmentPlan(remedialState.year);
+        if (plan) {
+          doc.text(
+            `Mikupuo: ${plan.map((p) => `${p.label} ${formatTsh(p.amount)} (${p.window})`).join("  |  ")}`,
+            32,
+            82
+          );
+        }
         const body = rows.map((r, i) => [
           i + 1,
           r.Admission,
           r.Name,
           r.Class,
           r["Parent Contact"],
-          r["Paid Months Count"],
-          r["Total Paid (Jan-Aug)"],
+          r[lb.paidCount],
+          r[lb.paidTotal],
           r["Debt To Date"],
-          r["Debt To August"],
+          r[lb.debtEnd],
           r.Status,
         ]);
         doc.autoTable({
-          startY: 86,
+          startY: plan ? 94 : 86,
           head: [
             [
               "#",
@@ -4150,10 +4292,10 @@
               "Name",
               "Class",
               "Parent Contact",
-              "Paid Months",
+              lb.paidCol,
               "Paid Amount",
               "Debt To Date",
-              "Debt To August",
+              lb.debtEnd,
               "Status",
             ],
           ],

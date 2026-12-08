@@ -432,7 +432,51 @@
   // (Ada 2027). Years before 2027 are untouched.
   const CLASS6_FOUR_INST_FROM = 2027;
 
+  // 2027 fee decisions (director, 2026-12-08). Only years listed here change; 2026 and earlier
+  // never reach this table. Shared by every page that keeps its own schedule builder (finance,
+  // payment, workers attendance), so they cannot drift apart.
+  //  - Class 4, 6 and 7 are exam classes: the only plans are mikupuo 4 (these exact amounts and
+  //    windows, as on the Ada page) or "lipa yote mapema" before 15 December. No "mara 2", no
+  //    monthly, no 6 instalments: any other plan name falls to mikupuo 4.
+  //  - "4-instalments" (the joining-form plan name) is a 4-instalment plan for every class.
+  const FOUR_WINDOWS = [
+    { from: [12, 1], to: [1, 10] },
+    { from: [3, 1], to: [3, 15] },
+    { from: [4, 1], to: [4, 15] },
+    { from: [5, 1], to: [5, 15] },
+  ];
+  const EXAM_FEE_RULES = {
+    2027: {
+      'class 4': [356000, 195000, 190000, 143000],
+      'class 6': [356000, 195000, 190000, 188000],
+      'class 7': [356000, 195000, 190000, 188000],
+    },
+  };
+  const examConfigCache = {};
+  function feeRuleConfig(student, year){
+    const rules = EXAM_FEE_RULES[Number(year)];
+    if (!rules) return null;
+    const plan = L(student?.paymentPlan || student?.planName || '');
+    const cls = L(student?.classLevel || student?.className || '');
+    const amounts = rules[cls];
+    if (amounts) {
+      const isEarly = /full|year|mapema|early|lipa yote/.test(plan);
+      const key = `${year}|${cls}|${isEarly ? 'early' : 'm4'}`;
+      if (!examConfigCache[key]) {
+        examConfigCache[key] = isEarly
+          ? { type: 'full', weights: [1], labels: ['Full Year (before 15 Dec)'], windows: [{ from: [12, 1], to: [12, 15] }] }
+          : { type: '4', weights: amounts.slice(), labels: ['Inst 1', 'Inst 2', 'Inst 3', 'Inst 4'], windows: FOUR_WINDOWS };
+      }
+      return examConfigCache[key];
+    }
+    if (/\b4\s*-\s*inst/.test(plan)) return installmentConfigs.class4_7;
+    return null;
+  }
+  global.SomapFeeRules = { configFor: feeRuleConfig, EXAM_FEE_RULES };
+
   function getConfig(student, year){
+    const ruled = feeRuleConfig(student, year);
+    if (ruled) return ruled;
     const plan = L(student?.paymentPlan || '');
     const cls = L(student?.classLevel || student?.className || '');
     const isFourInst = plan.includes('(4)') || /\b4\s*inst/.test(plan) || /mku\.?\s*4/.test(plan);
