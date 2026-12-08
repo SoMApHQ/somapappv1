@@ -102,6 +102,26 @@
   // registrations count from their own registration year. Typed academicYear/year fields
   // are never used, because they are what put children in the wrong class in finance.
   const CLASS_RULE_FROM_YEAR = 2026;
+  // From 2027 (docs/fomu/CLASS_YEAR_CHECK.md): a late-written 2025 enrollment and an earlier-year
+  // class transfer no longer add an extra promotion. 2026 results are untouched.
+  const CLASS_FIX_FROM_YEAR = 2027;
+  // Real registration year = the EARLIEST real date on the record (never typed year fields),
+  // so a 2025 child whose record was re-saved in 2026 still counts as 2025.
+  function realRegistrationYear(student) {
+    const years = [];
+    for (const v of [student?.createdTs, student?.admissionTs, student?.createdAt, student?.registeredAt, student?.timestamp]) {
+      if (typeof v === 'number' && Number.isFinite(v) && v > 1e11) years.push(new Date(v).getFullYear());
+      else if (typeof v === 'string' && /^\d{12,13}$/.test(v.trim())) years.push(new Date(Number(v)).getFullYear());
+    }
+    for (const v of [student?.dateOfRegistration, student?.dateRegistered]) {
+      const m = /^(\d{4})-\d{2}-\d{2}/.exec(String(v || '').trim());
+      if (m) years.push(Number(m[1]));
+    }
+    const auto = String(student?.admissionNumber || '').match(/^AUTO-(\d{12,13})$/i);
+    if (auto) years.push(new Date(Number(auto[1])).getFullYear());
+    const ok = years.filter((n) => n >= 2000 && n <= 2100);
+    return ok.length ? Math.min(...ok) : null;
+  }
   function canonYearClass(name) {
     const s = String(name || '').trim();
     if (!s) return '';
@@ -165,8 +185,31 @@
     }
     const hasAnchor = anchorEnroll && typeof anchorEnroll === 'object' && Object.keys(anchorEnroll).length > 0;
     let delta = 0;
-    if (hasAnchor || (Number.isFinite(admissionYear) && admissionYear <= SOMAP_DEFAULT_YEAR)) delta = y - SOMAP_DEFAULT_YEAR;
+    let fixedBase = '';
+    if (y >= CLASS_FIX_FROM_YEAR) {
+      // 2027+ only (2026 and earlier stay exactly as they were).
+      // (1) A class transfer in an earlier year is the latest known class: count from it.
+      if (transfer?.toClass && Number.isFinite(transferYear) && transferYear >= CLASS_RULE_FROM_YEAR && transferYear < y) {
+        fixedBase = canonYearClass(transfer.toClass);
+        delta = y - transferYear;
+      } else {
+        // (2) A "2025" enrollment of a child who really joined in 2026 or later was written while the
+        // working year was still 2025: it holds the class of the joining year, not of 2025.
+        const realYear = realRegistrationYear(student);
+        if (hasAnchor && Number.isFinite(realYear) && realYear > SOMAP_DEFAULT_YEAR) delta = Math.max(0, y - realYear);
+        else if (hasAnchor || (Number.isFinite(admissionYear) && admissionYear <= SOMAP_DEFAULT_YEAR)) delta = y - SOMAP_DEFAULT_YEAR;
+        else if (Number.isFinite(admissionYear) && admissionYear < y) delta = y - admissionYear;
+      }
+    } else if (hasAnchor || (Number.isFinite(admissionYear) && admissionYear <= SOMAP_DEFAULT_YEAR)) delta = y - SOMAP_DEFAULT_YEAR;
     else if (Number.isFinite(admissionYear) && admissionYear < y) delta = y - admissionYear;
+    if (fixedBase) {
+      const fIdx = CLASS_ORDER.findIndex((c) => L(c) === L(fixedBase));
+      if (fIdx >= 0) {
+        const fNext = fIdx + delta;
+        if (fNext >= CLASS_ORDER.length) return 'GRADUATED';
+        return CLASS_ORDER[fNext];
+      }
+    }
     const idx = CLASS_ORDER.findIndex((c) => L(c) === L(baseClass));
     if (idx < 0) return baseClass;
     const next = idx + delta;

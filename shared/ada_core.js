@@ -193,6 +193,35 @@
    * YC = SomapYearClass from shared/finance_math.js.
    * Row: { group, phone, msisdn, childKey, name, cls, rank }  cls = class, FINISHED or '' (unknown).
    */
+  /**
+   * Active school records by name, for shifted children who were registered again under a new
+   * admission number. Match = same first name AND the second name appears in the other name.
+   * Returns (name, excludeAdm) -> that record's class in the fee year, or ''.
+   */
+  function activeIndex(school, feeYear, YC) {
+    const toks = (n) => String(n || '').toUpperCase().replace(/[^A-Z ]/g, ' ').split(/\s+/).filter((t) => t.length > 1);
+    const list = [];
+    if (school && isObj(school.students)) {
+      const anchor = YC.makeEnrollmentLookup(school.anchor || {});
+      const target = YC.makeEnrollmentLookup(school.target || {});
+      Object.entries(school.students).forEach(([id, s]) => {
+        if (!isObj(s)) return;
+        const st = String(s.status || '').toLowerCase();
+        if (['shifted', 'deleted', 'archived', 'removed', 'graduated'].includes(st) || s.deleted === true || s.active === false) return;
+        const adm = String(s.admissionNumber || s.admissionNo || '').trim();
+        const c = canonClass(YC.resolveYearClass(s, anchor(id, adm), target(id, adm), feeYear));
+        if (c && CLASS_ORDER.includes(c)) list.push({ adm, t: toks([s.firstName, s.middleName, s.lastName].join(' ')), cls: c });
+      });
+    }
+    return (name, excludeAdm) => {
+      const t = toks(name);
+      if (t.length < 2) return '';
+      const ex = String(excludeAdm || '').trim();
+      const hit = list.find((a) => a.adm !== ex && a.t[0] === t[0] && a.t.includes(t[1]));
+      return hit ? hit.cls : '';
+    };
+  }
+
   function collectRows(data, { feeYear, YC }) {
     const rows = [];
     const add = (group, phone, childKey, name, cls, rank) => {
@@ -215,10 +244,17 @@
     fromSchool('socrates', data.socrates);
     fromSchool('map', data.map);
     fromSchool('mau', data.mau);
+    const backInSchool = activeIndex(data.socrates, feeYear, YC);
     Object.values(data.shifted || {}).forEach((s) => {
       if (!isObj(s)) return;
+      if (String(s.status || '').toLowerCase() === 'returned') return; // back in school: their school record speaks
       const shiftYear = Number(s.shiftYear || String(s.dateShifted || '').slice(0, 4));
-      const cls = Number.isFinite(shiftYear) && shiftYear > 2000 ? moveUp(s.className || s.classResolvedAtShift, feeYear - shiftYear) : '';
+      // The class SoMAp resolved at the shift wins over the class the shift was reported from
+      // (Nimraty Faisal, 2026: reported from "Class 1", resolved "Pre Unit Class").
+      let cls = Number.isFinite(shiftYear) && shiftYear > 2000 ? moveUp(s.classResolvedAtShift || s.className, feeYear - shiftYear) : '';
+      // The same child registered again under a new admission number: use that record's class.
+      const again = backInSchool(s.studentName, s.admissionNo || s.admissionNumber);
+      if (again) cls = again;
       const adm = String(s.admissionNo || s.admissionNumber || '').trim();
       add('shifted', s.parentContact || phoneOf(s), adm ? 'adm:' + normKey(adm) : 'name:' + normKey(s.studentName), s.studentName, cls, 3);
     });
