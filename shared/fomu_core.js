@@ -214,6 +214,16 @@
     if (kind === 'reminder') names.slice().reverse().forEach((n) => variants.push(`${S}: Fomu ya ${n} bado haijalipiwa. Lipa ${fee} NMB ${acct} kwa jina la mtoto, kisha weka Ref hapa: ${link}`));
     if (kind === 'rejected') names.slice().reverse().forEach((n) => [false].forEach((h) => { variants.push(`${S}: Namba ya kumbukumbu ya fomu ya ${n} haijaonekana NMB. Ingia tena uhakikishe: ${link}${help(h)}`); variants.push(`${S}: Namba ya kumbukumbu ya fomu ya ${n} haijaonekana NMB. Ingia tena uhakikishe: ${link}`); }));
     if (kind === 'invite') variants.push(`${S}: Unataka kuleta mwanao mwingine au mtoto wa jirani ${v.year}? Pata fomu ya kujiunga hapa: ${link}`);
+    // Last rungs: a very long name is cut to 12 letters, then left out (the link is never cut).
+    const short = first.slice(0, 12);
+    const noName = {
+      link: [`${S}: Jaza fomu ya kujiunga ya ${short} ${cls} ${v.year} hapa: ${link}`, `${S}: Jaza fomu ya kujiunga ${cls} ${v.year} hapa: ${link}`],
+      linkShared: [`${S}: Fomu ya ${short} ${cls} ${v.year}: ${link} Lipa ${fee} NMB ${acct}.`, `${S}: Fomu ya kujiunga ${cls} ${v.year}: ${link} Lipa ${fee} NMB ${acct}.`],
+      approved: [`${S}: Fomu ya ${short} imethibitishwa. Pakua hapa: ${link}`, `${S}: Fomu ya kujiunga imethibitishwa. Pakua hapa: ${link}`],
+      reminder: [`${S}: Fomu ya ${short} bado haijalipiwa. Lipa ${fee} NMB ${acct}, kisha weka Ref: ${link}`, `${S}: Fomu ya kujiunga bado haijalipiwa. Lipa ${fee} NMB ${acct}, kisha weka Ref: ${link}`],
+      rejected: [`${S}: Ref ya fomu ya ${short} haijaonekana NMB. Ingia tena uhakikishe: ${link}`, `${S}: Ref ya fomu yako haijaonekana NMB. Ingia tena uhakikishe: ${link}`],
+    }[kind] || [];
+    variants.push(...noName);
     for (const text of variants) {
       const c = smsCore.countSmsParts(text);
       if (c.parts === 1 && c.encoding === 'GSM-7') return { text, parts: 1, length: c.units };

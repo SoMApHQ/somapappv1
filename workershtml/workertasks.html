@@ -17,6 +17,11 @@
   <script src="../shared/teacher-assignment-utils.js"></script>
   <script src="../shared/quality-assurance-utils.js"></script>
   <script src="../js/modules/class_teachers.js"></script>
+  <script src="../shared/sms_core.js"></script>
+  <script src="../shared/ada_fees.js"></script>
+  <script src="../shared/ada_core.js"></script>
+  <script src="../shared/fomu_core.js"></script>
+  <script src="../shared/fomu_office.js"></script>
 
   <style>
     /* ===================================
@@ -1420,6 +1425,15 @@
         <div data-somap-inventory-card="headteacher" hidden></div>
         <div data-somap-inventory-card="hub" hidden></div>
         <!-- SOMAP-INVENTORY: end -->
+
+        <!-- Fomu ya Kujiunga (online joining form): Head Teacher only, where the form is switched on. -->
+        <div class="glass-card hidden" id="headteacherFomuCard">
+          <span class="card-icon">📝</span>
+          <h3 class="card-title">Fomu ya Kujiunga <span id="htFomuYear"></span></h3>
+          <p class="card-description">Tuma fomu kwa mzazi kwa SMS, fuatilia malipo ya NMB, na andika maoni ya Mwalimu Mkuu kwenye fomu zilizothibitishwa.</p>
+          <p class="card-description" id="htFomuCounts" style="font-weight:700"></p>
+          <a class="btn btn-primary" id="htFomuLink" style="margin-top: 12px; display: inline-block; text-decoration: none;" href="fomu.html">Fungua Fomu ya Kujiunga</a>
+        </div>
 
         <div class="glass-card hidden" id="headteacherLettersCard">
           <span class="card-icon">✉️</span>
@@ -3675,6 +3689,22 @@
         if (!mappings.length) addClassMapping();
       }
 
+      // Fomu ya Kujiunga card (Head Teacher). The SMS Worker re-checks teachers_config on every call.
+      function showHeadteacherFomuCard(isHead) {
+        const card = document.getElementById('headteacherFomuCard');
+        const C = window.SomapFomuCore;
+        const sid = school && school.id ? String(school.id) : '';
+        const on = Boolean(isHead && C && C.isOn(sid) && currentWorkerId);
+        if (!card) return;
+        card.classList.toggle('hidden', !on);
+        if (!on) return;
+        document.getElementById('htFomuYear').textContent = C.joiningYear();
+        document.getElementById('htFomuLink').href = 'fomu.html?school=' + encodeURIComponent(sid);
+        window.SomapFomuOffice.counts({ schoolId: sid, auth: { desk: currentWorkerId } }).then((c) => {
+          document.getElementById('htFomuCounts').textContent = `Zinasubiri: ${c.waiting} · Zimethibitishwa: ${c.approved} · Wamejiunga: ${c.joined}${c.late ? ` · ⚠ ${c.late} imechelewa` : ''}`;
+        }).catch(() => {});
+      }
+
       function applyRoleVisibility(typeLabel) {
         const normalized = String(typeLabel || '').trim().toLowerCase();
         const isHead = normalized === 'head teacher';
@@ -3689,6 +3719,7 @@
         if (headteacherLettersCard) {
           headteacherLettersCard.classList.toggle('hidden', !isHead);
         }
+        showHeadteacherFomuCard(isHead);
         if (headteacherApprovalsCard) {
           headteacherApprovalsCard.classList.toggle('hidden', !isHead);
         }

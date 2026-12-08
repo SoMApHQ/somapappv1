@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="sw">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fomu ya Kujiunga — Mawasiliano</title>
+  <link rel="preconnect" href="https://somap-sms.somap.workers.dev" crossorigin>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+  <script src="https://www.gstatic.com/firebasejs/9.6.10/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.6.10/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.6.10/firebase-database-compat.js"></script>
+  <script>
+    if (!firebase.apps.length) {
+      firebase.initializeApp({
+        apiKey: 'AIzaSyBhONntRE_aRsU0y1YcPZzWud3CBfwH_a8',
+        authDomain: 'somaptestt.firebaseapp.com',
+        databaseURL: 'https://somaptestt-default-rtdb.firebaseio.com',
+        projectId: 'somaptestt',
+        storageBucket: 'somaptestt.appspot.com',
+        messagingSenderId: '105526245138',
+        appId: '1:105526245138:web:b8e7c0cb82a46e861965cb',
+      });
+    }
+  </script>
+  <script src="../firebase.js"></script>
+  <script src="../somapappv1multischool/js/context.js"></script>
+  <script src="../shared/sms_core.js"></script>
+  <script src="../shared/ada_fees.js"></script>
+  <script src="../shared/ada_core.js"></script>
+  <script src="../shared/fomu_core.js"></script>
+  <script src="../shared/fomu_pdf.js"></script>
+  <script src="../shared/fomu_office.js"></script>
+  <style>
+    :root { --navy:#0a1a3f; --navy2:#13306b; --gold:#c99a2e; --gold2:#e9c46a; --line:#e6dfcf; --muted:#5d6680; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #f4f1ea; color: #18213a; font: 14px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif; }
+    main { max-width: 1000px; margin: 0 auto; padding: 16px; }
+    [hidden] { display: none !important; }
+    .top { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; align-items: center; padding: 18px 20px; border-radius: 18px; color: #fff;
+      background: repeating-linear-gradient(135deg, rgba(233,196,106,.07) 0 2px, transparent 2px 16px), linear-gradient(140deg, var(--navy), var(--navy2)); }
+    .top h1 { margin: 0; font: 700 22px Georgia, serif; } .top h1 i { color: var(--gold2); }
+    .top a { color: #fff; text-decoration: none; border: 1px solid rgba(255,255,255,.35); border-radius: 10px; padding: 7px 12px; font-weight: 700; }
+    .card { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 16px; margin: 14px 0; }
+    .card h2 { margin: 0 0 8px; font: 700 17px Georgia, serif; color: var(--navy); }
+    .link { font: 700 16px ui-monospace, Consolas, monospace; background: #fbf1d6; padding: 8px 12px; border-radius: 10px; display: inline-block; }
+    .btn { border: 0; border-radius: 10px; padding: 9px 15px; font: 700 14px system-ui; cursor: pointer; background: var(--navy); color: #fff; text-decoration: none; display: inline-block; }
+    .btn.gold { background: linear-gradient(120deg, var(--gold), #b5871f); }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
+    .muted { color: var(--muted); }
+    .fatal { background: #fee2e2; color: #b91c1c; border-radius: 12px; padding: 12px; margin-top: 14px; font-weight: 700; }
+  </style>
+</head>
+<body>
+<main>
+  <header class="top">
+    <div><h1><i class="fas fa-file-signature"></i> Fomu ya Kujiunga <span id="yr"></span></h1><div style="color:#cfd9ef">Kiungo kwa mzazi · NMB pekee · namba hutolewa baada ya uthibitisho</div></div>
+    <a href="sms.html"><i class="fas fa-arrow-left"></i> Mawasiliano</a>
+  </header>
+  <div class="fatal" id="fatal" hidden></div>
+  <section class="card" id="invite" hidden>
+    <h2>Mwaliko kwa wazazi wote (kiungo cha wote)</h2>
+    <p class="muted">Kiungo hiki ni kimoja kwa kila mtu. Mzazi anajaza taarifa za mwanzo, kisha anapata SMS yenye kiungo chake binafsi.</p>
+    <span class="link" id="shared"></span>
+    <div class="row"><button class="btn" id="copy" type="button">Nakili kiungo</button>
+      <a class="btn gold" href="sms.html?purpose=fomu"><i class="fas fa-paper-plane"></i> Tuma mwaliko kupitia Mawasiliano</a></div>
+    <p class="muted" style="margin-top:8px">Mawasiliano itaonyesha idadi ya SMS na salio kabla ya kutuma, na itakataa salio likiwa halitoshi.</p>
+  </section>
+  <div id="office"></div>
+</main>
+<script>
+  (function () {
+    const $ = (id) => document.getElementById(id);
+    const C = window.SomapFomuCore;
+    const fatal = (m) => { $('fatal').textContent = m; $('fatal').hidden = false; };
+    if (window.SOMAP && SOMAP.adoptSchoolFromUrl) SOMAP.adoptSchoolFromUrl('school');
+    const schoolId = window.SOMAP && SOMAP.getSchoolId ? SOMAP.getSchoolId() : '';
+    if (!C.isOn(schoolId)) { fatal('Fomu ya kujiunga mtandaoni bado haijawashwa kwa shule hii.'); return; }
+    $('yr').textContent = C.joiningYear();
+    $('shared').textContent = C.sharedLink(schoolId);
+    $('copy').onclick = async () => { try { await navigator.clipboard.writeText('https://' + C.sharedLink(schoolId)); $('copy').textContent = '✓ Imenakiliwa'; } catch (_) { /* ignore */ } };
+    firebase.auth().onAuthStateChanged((u) => {
+      if (!u) { fatal('Ingia (login) kwanza.'); return; }
+      $('invite').hidden = false;
+      SomapFomuOffice.mount($('office'), { schoolId, auth: { google: true }, view: 'full' });
+    });
+  })();
+</script>
+</body>
+</html>

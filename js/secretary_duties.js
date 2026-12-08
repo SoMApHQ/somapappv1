@@ -620,7 +620,7 @@
     doc.setTextColor(153, 27, 27);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(10);
-    doc.text('HAKUNA CASH (NO CASH). Mzazi alipe kupitia akaunti ya benki ya shule (CRDB) au mtoto arudi nyumbani.', 14, y + 6);
+    doc.text('HAKUNA CASH (NO CASH). Mzazi alipe kupitia akaunti ya benki ya shule (NMB) au mtoto arudi nyumbani.', 14, y + 6);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.5);
     doc.text('Katibu akipatikana amepokea fedha taslimu za mwanafunzi, posho ya uwajibikaji itakatwa MARA MBILI ya kiasi alichopokea.', 14, y + 11);
@@ -823,7 +823,7 @@
       `<a class="sd-link" target="_blank" rel="noopener" href="${esc(linkedUrl(s.id, p.page))}">${p.icon} ${esc(p.label)} ${esc(s.short)}</a>`).join('')).join('')}</div>`;
   }
 
-  const NO_CASH_HTML = `<div class="sd-nocash"><b>🚫 HAKUNA CASH · NO CASH</b><span>Usipokee fedha taslimu za mwanafunzi yeyote. Mzazi alipe kupitia akaunti ya benki ya shule (CRDB). Ukipatikana umepokea cash ya mtoto, <u>posho yako ya uwajibikaji itakatwa MARA MBILI ya kiasi ulichopokea</u>.</span></div>`;
+  const NO_CASH_HTML = `<div class="sd-nocash"><b>🚫 HAKUNA CASH · NO CASH</b><span>Usipokee fedha taslimu za mwanafunzi yeyote. Mzazi alipe kupitia akaunti ya benki ya shule (NMB). Ukipatikana umepokea cash ya mtoto, <u>posho yako ya uwajibikaji itakatwa MARA MBILI ya kiasi ulichopokea</u>.</span></div>`;
 
   // "Do you know you must ... today?" — only YES moves on. Returns false if cancelled.
   async function mustKnow({ accent, icon, eyebrow, step, title, subtitle, html }) {
@@ -872,7 +872,7 @@
         ${debts.rows.length ? `<div class="sd-scroll"><table class="sd-table"><thead><tr><th>#</th><th>Mwanafunzi</th><th>Simu ya mzazi</th><th>Deni</th><th>Hali</th></tr></thead><tbody>${rowsHtml}</tbody></table></div>
         <div class="sd-links"><button type="button" class="sd-btn primary" data-pdf>📄 Pakua PDF ya Madeni</button><a class="sd-link" target="_blank" rel="noopener" href="${esc(URLS.preformFinance)}">💳 Fungua Preform One Finance</a></div>
         <p data-pdf-state style="font-size:.82rem;color:${downloaded ? '#86efac' : '#fcd34d'};margin:8px 0 12px">${downloaded ? '✓ PDF ya leo imeshapakuliwa.' : '⏳ Lazima upakue PDF kabla ya kuendelea.'}</p>` : ''}
-        <label class="sd-check"><input type="checkbox" data-ack> <span>Nimeelewa: SIPOKEI CASH. Malipo yote ni kupitia akaunti ya benki ya shule (CRDB). Nikipokea cash, posho yangu itakatwa mara mbili ya kiasi hicho.</span></label>`,
+        <label class="sd-check"><input type="checkbox" data-ack> <span>Nimeelewa: SIPOKEI CASH. Malipo yote ni kupitia akaunti ya benki ya shule (NMB). Nikipokea cash, posho yangu itakatwa mara mbili ya kiasi hicho.</span></label>`,
       actions: mandatory
         ? [{ label: 'Ghairi', value: null }, { label: 'Nimeelewa, Endelea', value: 'ok', primary: true, needsInput: true }]
         : [{ label: 'Funga', value: null }, { label: 'Nimeelewa', value: 'ok', primary: true, needsInput: true }],

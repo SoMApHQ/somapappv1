@@ -191,6 +191,7 @@
       <ul class="checks">${b.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>
       <div class="ways-title" style="margin-top:14px">Yanayolipwa shuleni</div>
       <ul class="rowlist school-items">${fees.atSchool.map((x) => `<li><span>${esc(x.label)}</span><b class="num">TSh ${tsh(x.amount)}</b></li>`).join('')}</ul>
+      ${fees.joiningForm ? `<div class="note">Fomu ya kujiunga (TSh ${tsh(fees.joiningForm.amount)}, NMB): jaza mtandaoni <a href="../${esc(fees.joiningForm.link)}"><b>${esc(fees.joiningForm.text)}</b></a></div>` : ''}
       <div class="incl">${fees.included.map(esc).join('<br>')}</div></section>`;
   }
   function pdfOrWelcome(fees, data) {
@@ -200,7 +201,7 @@
         <div class="note" style="text-align:center">Ukurasa mmoja, tayari kuchapisha au kutuma.</div></section>`;
     }
     return `<section class="card welcome"><h3>Karibu Socrates!</h3>
-      <p>Fika shuleni upate fomu na nakala ya ada.</p>
+      <p>Jaza fomu ya kujiunga mtandaoni: <a href="../fj/"><b>somapv2i.com/fj/</b></a> (ada ya fomu inalipwa NMB).</p>
       <p><b>${s.phones.map(esc).join(' / ')}</b> · ${esc(s.director.name)} ${esc(s.director.phone)}</p>
       <a class="call" href="${tel(s.phones[0])}">&#9742; Piga simu sasa</a></section>`;
   }

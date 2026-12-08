@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="sw">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fomu ya Kujiunga — Ofisi</title>
+  <link rel="preconnect" href="https://somap-sms.somap.workers.dev" crossorigin>
+  <script src="../somapappv1multischool/js/context.js?v=20261007"></script>
+  <script src="../shared/sms_core.js"></script>
+  <script src="../shared/ada_fees.js"></script>
+  <script src="../shared/ada_core.js"></script>
+  <script src="../shared/fomu_core.js"></script>
+  <script src="../shared/fomu_pdf.js"></script>
+  <script src="../shared/fomu_office.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #f4f1ea; color: #18213a; font: 14px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif; }
+    main { max-width: 900px; margin: 0 auto; padding: 16px; }
+    .top { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+    .top a { color: #0a1a3f; font-weight: 700; text-decoration: none; border: 1px solid #e6dfcf; background: #fff; border-radius: 10px; padding: 7px 12px; }
+    .who { color: #5d6680; }
+    .fatal { background: #fee2e2; color: #b91c1c; border-radius: 12px; padding: 12px; font-weight: 700; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+<main>
+  <div class="top"><a href="javascript:history.back()">← Rudi</a><span class="who" id="who"></span></div>
+  <div class="fatal" id="fatal" hidden></div>
+  <div id="office"></div>
+</main>
+<script>
+  // Worker desk (secretary / head teacher, name + phone login): the SMS Worker checks the worker
+  // record (role secretary, or teachers_config teacherType "Head Teacher") on every call.
+  (function () {
+    const $ = (id) => document.getElementById(id);
+    const C = window.SomapFomuCore;
+    const p = new URLSearchParams(location.search);
+    let sess = null;
+    try { sess = JSON.parse(sessionStorage.getItem('somap.secretarySession') || 'null'); } catch (_) { sess = null; }
+    const workerId = (sess && sess.workerId) || localStorage.getItem('workerId') || '';
+    const schoolId = p.get('school') || (sess && sess.homeSchoolId) || (window.SOMAP && SOMAP.getSchoolId ? SOMAP.getSchoolId() : '');
+    if (!workerId) { $('fatal').textContent = 'Ingia kwenye dashboard ya mfanyakazi kwanza.'; $('fatal').hidden = false; return; }
+    if (!C.isOn(schoolId)) { $('fatal').textContent = 'Fomu ya kujiunga mtandaoni haijawashwa kwa shule hii.'; $('fatal').hidden = false; return; }
+    $('who').textContent = localStorage.getItem('somap_workerName') || '';
+    SomapFomuOffice.mount($('office'), { schoolId, auth: { desk: workerId }, view: 'full' });
+  })();
+</script>
+</body>
+</html>

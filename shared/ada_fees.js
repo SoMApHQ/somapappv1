@@ -129,8 +129,9 @@
       'Graduation: Tshs 10,000 (Pre-Unit, Darasa la 6 na la 7: Tshs 45,000) — imo ndani ya ada.',
       'Vitabu vinapatikana shuleni (hadi vitatu).',
     ],
+    // The joining form is no longer paid at school: it is filled online and paid at NMB (somapv2i.com/fj/).
+    joiningForm: { amount: 10000, link: 'fj/', text: 'somapv2i.com/fj/' },
     atSchool: [
-      { label: 'Fomu ya kujiunga', amount: 10000 },
       { label: 'Tracksuit na fulana zenye nembo ya shule', amount: 38000 },
       { label: 'Sare za wasichana (sweta, shati, sketi na kofia)', amount: 50000 },
       { label: 'Sare za wavulana (sweta, shati, suruali na kofia)', amount: 45000 },

@@ -31,6 +31,12 @@
     BUILT_IN.push({ id: 'builtin-vit-one', builtIn: true, purpose: 'vitambulisho', name: 'Kitambulisho (mtoto mmoja)', body: window.SomapVitambulishoCore.DEFAULT_TEMPLATES.one });
     BUILT_IN.push({ id: 'builtin-vit-many', builtIn: true, purpose: 'vitambulisho', name: 'Vitambulisho (watoto kadhaa)', body: window.SomapVitambulishoCore.DEFAULT_TEMPLATES.many });
   }
+  // Fomu ya Kujiunga: the open invitation carries the school's shared joining link (one part, no placeholders but {school}).
+  if (window.SomapFomuCore) {
+    const fc = window.SomapFomuCore; const fy = fc.joiningYear();
+    BUILT_IN.push({ id: 'builtin-fomu', builtIn: true, purpose: 'fomu', name: 'Mwaliko wa fomu ya kujiunga ' + fy,
+      body: '{school}: Unataka kuleta mwanao mwingine au mtoto wa jirani ' + fy + '? Pata fomu ya kujiunga hapa: ' + fc.sharedLink(fc.DEFAULT_SCHOOL) });
+  }
   const PLACEHOLDER_HELP = {
     name: 'jina (la mzazi, au la mfanyakazi)', feeDetails: 'deni: mtoto 1 = "deni la ada ni TSh X"; watoto wengi = kila mmoja + jumla', parentName: 'jina la mzazi', studentName: 'jina la mwanafunzi (au "A na B")', class: 'darasa', children: 'watoto + deni la kila mmoja',
     debt: 'deni la sasa (jumla)', total: 'jumla ya deni', balance: 'salio la mwaka', date: 'tarehe', time: 'saa', venue: 'mahali', school: 'jina la shule',
@@ -128,6 +134,13 @@
       $('adaTile').hidden = false;
       if (window.SomapAdaFees) $('adaTileTitle').textContent = 'Ada ' + window.SomapAdaFees.latestYear();
     }
+    // Fomu ya Kujiunga: only schools where the online form is switched on (Socrates for now).
+    const fomuOn = Boolean(window.SomapFomuCore && window.SomapFomuCore.isOn(state.schoolId));
+    if (fomuOn && (me.role === 'admin' || me.role === 'accountant' || me.isHq) && $('fomuTile')) {
+      $('fomuTile').hidden = false;
+      $('fomuTileTitle').textContent = 'Fomu ya Kujiunga ' + window.SomapFomuCore.joiningYear();
+    }
+    if (fomuOn && $('fomuPurpose')) $('fomuPurpose').hidden = false;
     $('fSchool').value = me.schoolName || '';
     applySenderRules();
     sendFlags(me);
@@ -154,7 +167,8 @@
     } else {
       await loadTemplates();
     }
-    setPurpose(state.debtors ? 'fee_reminder' : 'general');
+    const askedPurpose = new URLSearchParams(location.search).get('purpose');
+    setPurpose(state.debtors ? 'fee_reminder' : (askedPurpose === 'fomu' && fomuOn ? 'fomu' : 'general'));
   }
 
   function showMode() {
