@@ -96,7 +96,7 @@
 .fjo-modal .in{background:#fff;border-radius:18px;max-width:720px;width:100%;margin:auto;overflow:hidden}.fjo-kv{display:grid;grid-template-columns:150px 1fr;gap:4px 10px;font-size:14px}.fjo-kv span{color:var(--mu)}
 .fjo-ph{display:flex;gap:10px;margin:10px 0}.fjo-ph img{width:84px;height:104px;object-fit:cover;border-radius:10px;border:2px solid var(--g2)}.fjo-acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
 .fjo-warn{background:#fbe9e7;color:#a3291f;border-radius:10px;padding:8px 10px;font-weight:600;font-size:13.5px;margin:8px 0}
-@media(max-width:520px){.fjo-kv{grid-template-columns:1fr}.fjo-kv span{margin-top:6px}}`;
+@media(max-width:520px){.fjo-kv{grid-template-columns:1fr}.fjo-kv span{margin-top:6px}.fjo-row{flex-wrap:wrap;align-items:flex-start}.fjo-row .m{order:3;flex:1 0 100%}.fjo-row .fjo-st{margin-left:auto}.fjo-row [data-join]{order:4}}`;
     document.head.appendChild(s);
   }
 

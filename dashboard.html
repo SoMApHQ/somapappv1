@@ -1455,7 +1455,7 @@
                   aria-label="Open remedial manager"
                 >
                   <div class="card-body">
-                    <h5>Remedial (Class 4 & 7)</h5>
+                    <h5 id="remedialCardTitle">Remedial (Class 4 & 7)</h5>
                     <p id="remedialStatCollected">Collected: TSh 0</p>
                     <p class="text-sm text-slate-100">
                       Debt now: <span id="remedialStatDebtNow">TSh 0</span>
@@ -1738,6 +1738,7 @@
                 <select id="remedialClassFilter" class="remedial-select">
                   <option value="all">All Classes</option>
                   <option value="class4">Class 4 only</option>
+                  <option value="class6" hidden>Class 6 only</option>
                   <option value="class7">Class 7 only</option>
                 </select>
                 <label class="text-xs text-slate-300">Filter</label>
@@ -3371,6 +3372,19 @@
         monthlyPrice: 18000,
         dueDay: 5,
       };
+      // Remedial is a per-year setting. Years not listed keep the original rule (Class 4 & 7,
+      // TSh 18,000/month), so 2026 and earlier are exactly as before. A price saved in
+      // remedial/settings/{year} still wins over these defaults.
+      const REMEDIAL_YEAR_RULES = {
+        2027: { monthlyPrice: 10000, classes: [4, 6, 7] },
+      };
+      function remedialRuleFor(year) {
+        return REMEDIAL_YEAR_RULES[Number(year)] || { monthlyPrice: REMEDIAL_DEFAULT_SETTINGS.monthlyPrice, classes: [4, 7] };
+      }
+      function remedialClassesLabel(year) {
+        const c = remedialRuleFor(year).classes;
+        return "Class " + c.slice(0, -1).join(", ") + (c.length > 1 ? " & " : "") + c[c.length - 1];
+      }
       const remedialState = {
         year: String(SOMAP_DEFAULT_YEAR),
         students: [],
@@ -3397,9 +3411,10 @@
           .replaceAll("'", "&#39;");
       }
 
-      function isRemedialClass(className) {
+      function isRemedialClass(className, year) {
         const normalized = L(className || "");
-        return /^class\s*4\b/.test(normalized) || /^class\s*7\b/.test(normalized);
+        const classes = remedialRuleFor(year ?? remedialState.year).classes;
+        return classes.some((n) => new RegExp("^class\\s*" + n + "\\b").test(normalized));
       }
 
       function getParentContact(student) {
@@ -3626,6 +3641,8 @@
         let base = remedialState.rows || [];
         if (classFilterKey === "class4") {
           base = base.filter((r) => /^class\s*4\b/i.test(String(r.className || "")));
+        } else if (classFilterKey === "class6") {
+          base = base.filter((r) => /^class\s*6\b/i.test(String(r.className || "")));
         } else if (classFilterKey === "class7") {
           base = base.filter((r) => /^class\s*7\b/i.test(String(r.className || "")));
         }
@@ -3670,6 +3687,10 @@
         if (debtNowEl) debtNowEl.textContent = formatTsh(totals.debtNow);
         if (studentsEl) studentsEl.textContent = String(remedialState.rows.length);
         if (debtorsEl) debtorsEl.textContent = String(totals.debtors);
+        const titleEl = document.getElementById("remedialCardTitle");
+        if (titleEl) titleEl.textContent = `Remedial (${remedialClassesLabel(remedialState.year)})`;
+        const c6 = document.querySelector('#remedialClassFilter option[value="class6"]');
+        if (c6) c6.hidden = !remedialRuleFor(remedialState.year).classes.includes(6);
       }
 
       function renderRemedialModal() {
@@ -3766,7 +3787,7 @@
         const rawSettings = settingsSnap.val() || {};
         remedialState.settings = {
           monthlyPrice: parseMoney(
-            rawSettings.monthlyPrice ?? REMEDIAL_DEFAULT_SETTINGS.monthlyPrice
+            rawSettings.monthlyPrice ?? remedialRuleFor(y).monthlyPrice
           ),
           dueDay: Math.max(
             1,
@@ -3781,7 +3802,7 @@
 
       async function refreshRemedialModule(students, year) {
         remedialState.students = (students || []).filter((st) =>
-          isRemedialClass(st.classLevel || st.className || "")
+          isRemedialClass(st.classLevel || st.className || "", year || SOMAP_DEFAULT_YEAR)
         );
         await loadRemedialYearData(year);
         remedialState.rows = remedialRowsFromState();
@@ -4101,7 +4122,7 @@
         doc.rect(0, 0, 1200, 52, "F");
         doc.setTextColor(255, 255, 255);
         doc.setFontSize(15);
-        doc.text("Remedial Report (Class 4 & 7)", 32, 32);
+        doc.text(`Remedial Report (${remedialClassesLabel(remedialState.year)})`, 32, 32);
         doc.setTextColor(15, 23, 42);
         doc.setFontSize(10);
         const meta = `School: ${

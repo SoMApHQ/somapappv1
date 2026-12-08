@@ -428,7 +428,11 @@
     }
   };
 
-  function getConfig(student){
+  // From 2027 Class 6 is an exam class on the same 4 instalments as Class 4 & 7
+  // (Ada 2027). Years before 2027 are untouched.
+  const CLASS6_FOUR_INST_FROM = 2027;
+
+  function getConfig(student, year){
     const plan = L(student?.paymentPlan || '');
     const cls = L(student?.classLevel || student?.className || '');
     const isFourInst = plan.includes('(4)') || /\b4\s*inst/.test(plan) || /mku\.?\s*4/.test(plan);
@@ -436,6 +440,7 @@
     if (plan.includes('monthly') || plan.includes('mwezi')) return installmentConfigs.monthly || installmentConfigs.lower;
     if (plan.includes('2')) return installmentConfigs['2inst'];
     if (plan.includes('full')) return installmentConfigs.full;
+    if (cls === 'class 6' && Number(year) >= CLASS6_FOUR_INST_FROM) return installmentConfigs.class4_7;
     if (isFourInst || (plan.includes('inst') && (cls === 'class 4' || cls === 'class 7'))) return installmentConfigs.class4_7;
     if (isSixInst || plan.includes('inst')) {
       if (cls === 'class 1' || cls === 'class 2' || cls === 'class 3') return installmentConfigs.lower;
@@ -612,7 +617,7 @@
       return { items: sc, periodLabelNow: periodLabel, expectedToDate };
     }
 
-    const config = getConfig(student);
+    const config = getConfig(student, y);
     const baseFee = Math.max(0, Math.round(Number(student.baseFee ?? (student.feePerYear - (student.carryAmount || 0))) || 0));
     const carryAmount = Math.max(0, Number(student.carryAmount || 0));
     const amounts = apportion(baseFee, config.weights);

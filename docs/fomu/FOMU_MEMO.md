@@ -397,6 +397,11 @@ Proposed D1 tables, in a **new database `somap-fomu`** so that photos never comp
 
 ### 4.17 Snippe later (designed in, switched off)
 
+> **Build decision (Step 2, decision 11):** no PIN prompt is built. The first version is NMB reference only. Nothing below exists in code yet; it records where Snippe would plug in:
+> - **Worker:** a new `src/pay/` module called from `POST /fj/submit` in `sms-worker/src/fomu.js`, in place of the manual NMB reference.
+> - **Parent page:** a second button in the payment step of `fj/fj.js`.
+> - **Approval:** the same `/fj/office/decide` route, so numbering, the SMS and the Firebase record do not change.
+
 - **Worker module `src/pay/index.js`** with one adapter interface:
   - `startPayment({formId, phone, amount, ref})`
   - `checkStatus(paymentId)`
