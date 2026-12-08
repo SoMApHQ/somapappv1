@@ -9,6 +9,7 @@ import { bytesToBase64Url, textToBase64Url } from '../src/util.js';
 
 const SCHEMA = readFileSync(fileURLToPath(new URL('../schema.sql', import.meta.url)), 'utf8');
 export const CERTS_SCHEMA = readFileSync(fileURLToPath(new URL('../schema_certs.sql', import.meta.url)), 'utf8');
+export const FOMU_SCHEMA = readFileSync(fileURLToPath(new URL('../schema_fomu.sql', import.meta.url)), 'utf8');
 
 // D1 binds "?1 ?2 ?1" by number; node:sqlite treats them as named. Rewrite to plain "?".
 function positional(sql, args) {
@@ -127,6 +128,7 @@ export async function makeWorld() {
   world.env = {
     DB: makeD1(),
     CERTS: makeD1(CERTS_SCHEMA),
+    FOMU: makeD1(FOMU_SCHEMA),
     FIREBASE_PROJECT_ID: 'somaptestt',
     FIREBASE_DB_URL: 'https://fake-rtdb',
     FIREBASE_SERVICE_ACCOUNT: JSON.stringify({ client_email: 'sa@somaptestt.iam.gserviceaccount.com', private_key: pem, private_key_id: 'k1' }),

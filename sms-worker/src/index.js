@@ -17,6 +17,7 @@
 //  GET  /certs/list?school=&batch=      stored certificates of a batch (keys, views), or batches when no batch
 //  POST /ada/links                     { schoolId, year, preview?, families:[{ref, children, pdf}] }  Socrates admin: fee-page links (Ada)
 //  GET  /ada?k=KEY                      public: that family's fee-page data (no login; wrong keys rate-limited)
+//  /fj, /fj/open, /fj/start, /fj/save, /fj/file, /fj/submit   public joining form (Fomu ya Kujiunga); /fj/office/* office side (src/fomu.js)
 //  GET  /vyeti/settings?school=ID       Vyeti settings (award depths, categories, automatic, delay, approval)
 //  POST /vyeti/settings                 { schoolId, settings }
 //  POST /vyeti/batches/create|messages|update, GET /vyeti/batches, /vyeti/batches/get   scheduled certificate batches (cron every 10 min)
@@ -42,8 +43,9 @@ import { getVyetiSettings, saveVyetiSettings } from './vyeti.js';
 import { createBatch, getBatch, listBatches, runDueBatches, saveBatchMessages, updateBatch } from './vyeti_batches.js';
 import { eatDayStart } from './util.js';
 import { cleanupAda, createAdaLinks, getAda } from './ada.js';
+import { handleFomu, runFomu } from './fomu.js';
 
-export const VERSION = 'vitambulisho-2026-12-05';
+export const VERSION = 'fomu-2026-12-08';
 
 // /me only DISPLAYS the mode, so it may reuse the settings read in the last 15 s (one database trip less,
 // ~0.4 s from Dar es Salaam). Sending always reads them fresh (send.js).
@@ -117,6 +119,8 @@ export async function handle(request, env, ctx) {
   }
   if (method === 'POST' && path === '/webhook/swalasms') return handleWebhook(request, env);
   if (method === 'GET' && path === '/ada') return getAda(request, env, ctx); // public: one family's fee page, no login
+  // Fomu ya Kujiunga: public parent pages (personal key) and office calls (Google sign-in or worker desk).
+  if (path === '/fj' || path.startsWith('/fj/')) return handleFomu(request, env, ctx, createFirebaseReader(env), url, path, method);
   if (method === 'GET' && path === '/r') return getReport(request, env, (key, t) => findCertForView(env, key, t)); // public: one PDF per key, no login
 
   const claims = await verifyIdToken(bearerToken(request), env);
@@ -174,6 +178,7 @@ export default {
   async scheduled(event, env, ctx) {
     // Daily (01:00): clean expired PDFs. Every 10 minutes: send Vyeti batches that are due.
     if (event && event.cron === '0 1 * * *') ctx.waitUntil(Promise.all([cleanupReports(env), cleanupCerts(env), cleanupAda(env)]).then((r) => console.log('report cleanup', JSON.stringify(r))));
+    ctx.waitUntil(runFomu(env).then((r) => { if (r.retried || r.reminders || r.expired) console.log('fomu', JSON.stringify(r)); }).catch((err) => console.log('fomu error', String(err && err.message || err))));
     ctx.waitUntil(runDueBatches(env).then((r) => { if (r.length) console.log('vyeti', JSON.stringify(r)); }).catch((err) => console.log('vyeti error', String(err && err.message || err))));
   },
   async fetch(request, env, ctx) {
