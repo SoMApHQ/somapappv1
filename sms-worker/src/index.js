@@ -178,7 +178,7 @@ export default {
   async scheduled(event, env, ctx) {
     // Daily (01:00): clean expired PDFs. Every 10 minutes: send Vyeti batches that are due.
     if (event && event.cron === '0 1 * * *') ctx.waitUntil(Promise.all([cleanupReports(env), cleanupCerts(env), cleanupAda(env)]).then((r) => console.log('report cleanup', JSON.stringify(r))));
-    ctx.waitUntil(runFomu(env).then((r) => { if (r.retried || r.reminders || r.expired) console.log('fomu', JSON.stringify(r)); }).catch((err) => console.log('fomu error', String(err && err.message || err))));
+    ctx.waitUntil(runFomu(env, Date.now(), createFirebaseReader(env)).then((r) => { if (r.retried || r.reminders || r.expired || r.financeAlerts) console.log('fomu', JSON.stringify(r)); }).catch((err) => console.log('fomu error', String(err && err.message || err))));
     ctx.waitUntil(runDueBatches(env).then((r) => { if (r.length) console.log('vyeti', JSON.stringify(r)); }).catch((err) => console.log('vyeti error', String(err && err.message || err))));
   },
   async fetch(request, env, ctx) {

@@ -364,37 +364,98 @@ async function sendStaffSms(env, { schoolId, msisdn, text, ref, seed, actor }) {
   return { status: r.status };
 }
 
+/** Tests set env.FOMU_NOW to fix the clock (the alert rules depend on the hour). */
+const nowOf = (env) => Number(env && env.FOMU_NOW) || Date.now();
+const pendingLike = (v) => Boolean(v && typeof v === 'object' && (v.sourceModule != null || v.modulePayload != null || v.amountPaidNow != null || v.amount != null || v.studentAdm != null || v.studentName != null));
+
 /**
- * A parent sent an NMB reference: SMS every active Head of Finance of the school, only when the school's
- * approvals page can be opened (approvalsAccess). The outcome is noted on the form (no phone numbers).
+ * Everything waiting in approvals.html: approvalsPending of every module (flat or under a year; Socrates
+ * also reads its scoped copy, the same merge approvals.js does) plus joining forms waiting in D1.
  */
-export async function financeAlert(env, fb, formId) {
-  const d = db(env);
-  const f = await d.prepare('SELECT * FROM fj_forms WHERE id = ?1').bind(formId).first();
-  if (!f || f.status !== 'submitted') return { skipped: 'NOT_WAITING' };
-  const [access, people] = await Promise.all([approvalsAccess(fb, f.school_id), headFinance(fb, f.school_id)]);
-  let result;
-  if (!access) result = { status: 'NO_APPROVALS_ACCESS', sent: 0 };
-  else if (!people.length) result = { status: 'NO_HEAD_FINANCE', sent: 0 };
-  else {
-    const sms = fomu.smsFor('finance', { schoolId: f.school_id, first: f.child_first, last: f.child_last, cls: f.cls, year: f.year, ref: f.nmb_ref });
-    let sent = 0; const out = [];
-    for (const p of people) {
-      const args = { schoolId: f.school_id, msisdn: p.phone, text: sms.text, ref: `fomufin:${f.id}`, seed: `somap-fomu-fin:${f.id}:${f.submitted_at}:${p.phone}`, actor: 'auto:fomu-finance' };
-      let r = await sendStaffSms(env, args).catch((err) => ({ held: 'ERROR', message: String(err && err.message || err) }));
-      for (const ms of QUICK_RETRY_MS) {
-        if (!r || !QUICK_RETRY.includes(r.held)) break;
-        await new Promise((res) => setTimeout(res, ms));
-        r = await sendStaffSms(env, args).catch((err) => ({ held: 'ERROR', message: String(err && err.message || err) }));
-      }
-      if (r && !r.held && !['REJECTED', 'NOT_ONE_PART', 'PHONE_DAILY_CAP', 'failed'].includes(r.status)) sent += 1;
-      out.push(r && (r.held || r.status));
-    }
-    result = { status: sent ? 'SENT' : 'NOT_SENT', sent, to: people.length, detail: out };
-  }
+export async function waitingApprovals(env, fb, schoolId) {
+  const paths = schoolId === SOCRATES_ID ? ['approvalsPending', `schools/${SOCRATES_ID}/approvalsPending`] : [`schools/${schoolId}/approvalsPending`];
+  const trees = await Promise.all(paths.map((p) => fb.get(p).catch(() => null)));
+  const keys = new Set();
+  trees.forEach((tree) => Object.entries(tree && typeof tree === 'object' ? tree : {}).forEach(([k, v]) => {
+    if (!v || typeof v !== 'object') return;
+    if (pendingLike(v)) { keys.add(k); return; }
+    if (!/^\d{4}$/.test(k)) return;
+    Object.entries(v).forEach(([id, x]) => { if (pendingLike(x)) keys.add(`${k}/${id}`); });
+  }));
+  const row = await db(env).prepare("SELECT COUNT(*) AS n FROM fj_forms WHERE school_id = ?1 AND status = 'submitted'").bind(schoolId).first();
+  return keys.size + Number(row?.n || 0);
+}
+
+async function noteAlert(d, formId, note) {
+  const f = await d.prepare('SELECT data FROM fj_forms WHERE id = ?1').bind(formId).first();
+  if (!f) return;
   const data = parseJson(f.data || '{}', {});
-  data.financeAlert = { at: Date.now(), status: result.status, sent: result.sent || 0 };
-  await d.prepare("UPDATE fj_forms SET data = ?2 WHERE id = ?1 AND status = 'submitted'").bind(f.id, JSON.stringify(data)).run().catch(() => null);
+  data.financeAlert = note;
+  await d.prepare('UPDATE fj_forms SET data = ?2 WHERE id = ?1').bind(formId, JSON.stringify(data)).run().catch(() => null);
+}
+
+/**
+ * A parent sent an NMB reference: the school is marked "waiting" and the Head of Finance alert is sent
+ * when the rules allow (fomu.financeAlertGate: hourly batch, 6 a day, nothing 21:00-06:00). A held alert is
+ * sent by the cron, carrying the new total. The outcome is noted on the form (no phone numbers).
+ */
+export async function financeAlert(env, fb, formId, now = nowOf(env)) {
+  const d = db(env);
+  const f = await d.prepare('SELECT id, school_id, status FROM fj_forms WHERE id = ?1').bind(formId).first();
+  if (!f || f.status !== 'submitted') return { skipped: 'NOT_WAITING' };
+  await d.prepare(`INSERT INTO fj_fin_alerts (school_id, pending_form, pending_at, sent_today, updated_at) VALUES (?1, ?2, ?3, 0, ?3)
+    ON CONFLICT(school_id) DO UPDATE SET pending_form = ?2, pending_at = COALESCE(pending_at, ?3), updated_at = ?3`).bind(f.school_id, f.id, now).run();
+  return flushFinance(env, fb, f.school_id, now);
+}
+
+/** Sends the school's waiting Head of Finance alert if the rules allow now; otherwise leaves it held. */
+export async function flushFinance(env, fb, schoolId, now = nowOf(env)) {
+  const d = db(env);
+  const st = await d.prepare('SELECT * FROM fj_fin_alerts WHERE school_id = ?1').bind(schoolId).first();
+  if (!st || !st.pending_form) return { status: 'NOTHING' };
+  const gate = fomu.financeAlertGate({ day: st.day, sentToday: st.sent_today, lastSentAt: st.last_sent_at }, now);
+  if (!gate.send) {
+    const held = { status: `HELD_${gate.hold}`, until: gate.until, sent: 0 };
+    await noteAlert(d, st.pending_form, { at: now, ...held });
+    return held;
+  }
+  // the child named in the SMS: the newest form still waiting (the marked one may be approved already)
+  let form = await d.prepare("SELECT * FROM fj_forms WHERE id = ?1 AND status = 'submitted'").bind(st.pending_form).first();
+  if (!form) form = await d.prepare("SELECT * FROM fj_forms WHERE school_id = ?1 AND status = 'submitted' ORDER BY submitted_at DESC LIMIT 1").bind(schoolId).first();
+  const clear = () => d.prepare('UPDATE fj_fin_alerts SET pending_form = NULL, pending_at = NULL, updated_at = ?3 WHERE school_id = ?1 AND pending_form = ?2').bind(schoolId, st.pending_form, now).run();
+  if (!form) { await clear(); return { status: 'NOT_WAITING', sent: 0 }; }
+  const [access, people] = await Promise.all([approvalsAccess(fb, schoolId), headFinance(fb, schoolId, now)]);
+  if (!access || !people.length) {
+    const r = { status: !access ? 'NO_APPROVALS_ACCESS' : 'NO_HEAD_FINANCE', sent: 0 };
+    await clear(); await noteAlert(d, form.id, { at: now, ...r });
+    return r;
+  }
+  // claim the alert (a cron and a submit at the same moment never both send)
+  const claim = await d.prepare(`UPDATE fj_fin_alerts SET pending_form = NULL, pending_at = NULL, last_sent_at = ?2, day = ?3, sent_today = ?4, updated_at = ?2
+    WHERE school_id = ?1 AND pending_form = ?5 AND COALESCE(last_sent_at, 0) = ?6`).bind(schoolId, now, gate.day, gate.sentToday + 1, st.pending_form, Number(st.last_sent_at || 0)).run();
+  if (Number(claim.meta?.changes || 0) !== 1) return { status: 'BUSY', sent: 0 };
+  const waiting = await waitingApprovals(env, fb, schoolId);
+  const sms = fomu.smsFor('finance', { schoolId, first: form.child_first, last: form.child_last, cls: form.cls, year: form.year, waiting });
+  let sent = 0; let transient = 0; const out = [];
+  for (const p of people) {
+    const args = { schoolId, msisdn: p.phone, text: sms.text, ref: `fomufin:${form.id}`, seed: `somap-fomu-fin:${schoolId}:${now}:${p.phone}`, actor: 'auto:fomu-finance' };
+    let r = await sendStaffSms(env, args).catch((err) => ({ held: 'ERROR', message: String(err && err.message || err) }));
+    for (const ms of QUICK_RETRY_MS) {
+      if (!r || !QUICK_RETRY.includes(r.held)) break;
+      await new Promise((res) => setTimeout(res, ms));
+      r = await sendStaffSms(env, args).catch((err) => ({ held: 'ERROR', message: String(err && err.message || err) }));
+    }
+    if (r && !r.held && !['REJECTED', 'NOT_ONE_PART', 'PHONE_DAILY_CAP', 'failed'].includes(r.status)) sent += 1;
+    else if (r && r.held) transient += 1;
+    out.push(r && (r.held || r.status));
+  }
+  if (!sent && transient) {
+    // nothing left (no balance, gateway unsure): give the alert back to the cron, as if never sent
+    await d.prepare(`UPDATE fj_fin_alerts SET pending_form = COALESCE(pending_form, ?2), pending_at = COALESCE(pending_at, ?3), last_sent_at = ?4,
+      sent_today = MAX(sent_today - 1, 0), updated_at = ?3 WHERE school_id = ?1 AND last_sent_at = ?3`).bind(schoolId, form.id, now, st.last_sent_at ?? null).run();
+  }
+  const result = { status: sent ? 'SENT' : 'NOT_SENT', sent, to: people.length, waiting, detail: out };
+  await noteAlert(d, form.id, { at: now, status: result.status, sent, waiting });
   return result;
 }
 
@@ -818,10 +879,10 @@ export async function handleFomu(request, env, ctx, fb, url, path, method) {
 }
 
 // ------------------------------------------------------------------ cron (every 10 minutes)
-export async function runFomu(env, now = Date.now()) {
+export async function runFomu(env, now = Date.now(), fb = null) {
   if (!env.FOMU) return { skipped: 'NO_FOMU' };
   const d = env.FOMU;
-  const out = { retried: 0, reminders: 0, expired: 0 };
+  const out = { retried: 0, reminders: 0, expired: 0, financeAlerts: 0 };
   // 1. SMS that could not go at once (no balance, gateway unsure, daily limit).
   const { results: pending } = await d.prepare('SELECT id FROM fj_forms WHERE sms_pending IS NOT NULL AND sms_tries < ?1 LIMIT 20').bind(MAX_TRIES).all();
   for (const r of pending || []) { await sendPending(env, r.id).catch(() => null); out.retried += 1; }
@@ -837,6 +898,14 @@ export async function runFomu(env, now = Date.now()) {
     if (Number(claim.meta?.changes || 0) !== 1) continue;
     await sendPending(env, f.id).catch(() => null);
     out.reminders += 1;
+  }
+  // 2b. Head of Finance alerts held by the batch hour, the daily cap or the night (sent at 06:00).
+  if (fb) {
+    const { results: held } = await d.prepare('SELECT school_id FROM fj_fin_alerts WHERE pending_form IS NOT NULL LIMIT 20').all();
+    for (const h of held || []) {
+      const r = await flushFinance(env, fb, h.school_id, now).catch(() => null);
+      if (r && r.status === 'SENT') out.financeAlerts += 1;
+    }
   }
   // 3. Expiry: unpaid drafts go completely; other forms lose the phone and files.
   const gone = await d.batch([

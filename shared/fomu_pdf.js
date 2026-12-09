@@ -92,13 +92,15 @@
           'Matokeo, mahudhurio, nidhamu na ripoti ya mtoto mtandaoni.',
           'Ada, salio na risiti papo hapo; ujumbe wa haraka kati yako na mwalimu.',
           'Mtoto anaweza kusoma, kuuliza maswali na kufanya mitihani akiwa nyumbani: somapv2i.com'] },
-        { icon: 'check', title: 'Hatua zinazofuata', wide: true, late: true, lines: [
+        { icon: 'check', title: 'Hatua zinazofuata', wide: true, lines: [
           'Lipa ada kwa mpango uliouchagua kupitia NMB, ukiandika jina la mtoto kwenye slip.',
           'Andaa mapema sare za shule, madaftari na mahitaji ya usajili.',
           'Siku ya kuripoti, leta fomu hii ikiwa imechapishwa, nakala ya cheti cha kuzaliwa na picha za pasipoti.',
           'Fuatilia ada, mahudhurio na maendeleo ya mtoto kila mwezi kupitia SoMAp.'] },
       ],
       motto: 'LIPA ADA KWA WAKATI, DAI MATOKEO MAZURI KWA WAKATI.',
+      // cards that may move after the pledge when that fills the pages better (first ones move first)
+      lateOrder: ['Hatua zinazofuata', 'Mahitaji ya usajili', 'Wanaopokelewa', 'Muda wa masomo', 'Chakula', 'Mitihani'],
     },
   };
 
@@ -178,20 +180,31 @@
 
   // ------------------------------------------------------------------ the document
   /**
-   * Two placements of "Hatua zinazofuata" are compared: among the school cards (page 3) or after the
-   * pledge. The one with fewer pages wins; on a tie, the one whose emptiest page is fuller. Nothing is
-   * added or removed. The comparison runs on a measuring stand-in that draws nothing (cheap on a
-   * slow phone), and the real PDF is then built once.
+   * Pages are kept at least 75% full (director, 2026-12-09) without adding or cutting anything. Some
+   * school cards (info.lateOrder) may instead sit after the pledge, where a short form's last pages need
+   * them. Cards are added one at a time, each time the one that helps most; every try is measured on a
+   * stand-in that draws nothing (cheap on a slow phone), then the real PDF is built once. Fewest pages
+   * win, then the layout whose emptiest page is fullest.
    */
+  const FILL_GOAL = 0.75;
   function build(f, assets = {}) {
-    const a = layout(f, assets, false, true);
-    let late = false;
-    if (a.minFill < 0.8) {
-      const b = layout(f, assets, true, true);
-      late = b.pages < a.pages || (b.pages === a.pages && b.minFill > a.minFill + 0.02);
+    const info = INFO[f.schoolId] || INFO['socrates-school'];
+    const better = (r, b) => !b || r.pages < b.pages || (r.pages === b.pages && r.minFill > b.minFill + 0.005);
+    let best = { ...layout(f, assets, [], true), late: [] };
+    let cur = [];
+    while (best.minFill < FILL_GOAL && cur.length < (info.lateOrder || []).length) {
+      let step = null;
+      for (const t of info.lateOrder.filter((x) => !cur.includes(x))) {
+        const r = layout(f, assets, [...cur, t], true);
+        if (better(r, step)) step = { ...r, late: [...cur, t] };
+      }
+      cur = step.late;
+      if (better(step, best)) best = step;
     }
-    return layout(f, assets, late, false).doc;
+    return layout(f, assets, best.late, false).doc;
   }
+  /** Text wrapping is the same on every try: remembered across tries (and across forms). */
+  const WRAP_MEMO = new Map();
   /** A jsPDF that only measures text and counts pages: every drawing call does nothing. */
   const MEASURE = new Set(['getTextWidth', 'splitTextToSize', 'setFont', 'setFontSize', 'getFontSize', 'getFont', 'getStringUnitWidth', 'getLineHeightFactor', 'setLineHeightFactor', 'internal']);
   function measuringDoc() {
@@ -213,6 +226,7 @@
     });
     return proxy;
   }
+  /** lateCards = titles of the school cards placed after the pledge. */
   function layout(f, assets, lateCards, dry) {
     const C = root.SomapFomuCore;
     const doc = dry ? measuringDoc() : new root.jspdf.jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
@@ -241,7 +255,13 @@
     const serif = (size, w) => { doc.setFont('times', w || 'bold'); doc.setFontSize(size); };
     const mono = (size) => { doc.setFont('courier', 'bold'); doc.setFontSize(size); };
     const lh = (size, k) => size * 0.3528 * (k || 1.32); // line height in mm
-    const wrap = (text, width) => doc.splitTextToSize(T(text), width);
+    const wrap = (text, width) => {
+      const t = T(text); const fnt = doc.getFont();
+      const key = `${fnt.fontName}|${fnt.fontStyle}|${doc.getFontSize()}|${width}|${t}`;
+      let v = WRAP_MEMO.get(key);
+      if (!v) { v = doc.splitTextToSize(t, width); if (WRAP_MEMO.size > 4000) WRAP_MEMO.clear(); WRAP_MEMO.set(key, v); }
+      return v.slice();
+    };
     function spaced(text, x, yy, cs, align) {
       const t = T(text);
       const w = doc.getTextWidth(t) + cs * Math.max(0, t.length - 1);
@@ -352,7 +372,7 @@
     }
     const used = [];
     function newPage() { if (doc.getNumberOfPages() > 1) used.push(y); doc.addPage(); pageHeader(); }
-    let pend = null; let pendRule = false; let cardKit = null;
+    let pend = null; let pendRule = false; let cardKit = null; let lateList = [];
     /** Headings and rules wait for the next block, so they never sit alone at the foot of a page. */
     function ensure(space) {
       const extra = (pend ? 12.5 : 0) + (pendRule ? 6 : 0);
@@ -621,20 +641,25 @@
           sans(9.3); color(INK); const ls = wrap(l, width - 2 * pad - 4); doc.text(ls, x + pad + 3.5, ly, { lineHeightFactor: 1.32 }); ly += ls.length * lh(9.3, 1.32) + 1.6;
         });
       };
-      cardKit = { cardHeight, drawCard, gap };
-      const cards = info.cards.filter((cd) => !(lateCards && cd.late));
-      while (cards.length) {
-        const a = cards.shift();
-        if (a.wide) {
-          const hgt = cardHeight(a, IW); ensure(hgt + 4); drawCard(a, M, y, IW, hgt); y += hgt + gap; continue;
+      // wide cards take the whole width; the others go two by two
+      const drawCards = (list) => {
+        const cards = list.slice();
+        while (cards.length) {
+          const a = cards.shift();
+          if (a.wide) {
+            const hgt = cardHeight(a, IW); ensure(hgt + 4); drawCard(a, M, y, IW, hgt); y += hgt + gap; continue;
+          }
+          const b = cards.length && !cards[0].wide ? cards.shift() : null;
+          const hgt = b ? Math.max(cardHeight(a, cw), cardHeight(b, cw)) : cardHeight(a, IW);
+          ensure(hgt + 4);
+          drawCard(a, M, y, b ? cw : IW, hgt);
+          if (b) drawCard(b, M + cw + gap, y, cw, hgt);
+          y += hgt + gap;
         }
-        const b = cards.length && !cards[0].wide ? cards.shift() : null;
-        const hgt = Math.max(cardHeight(a, cw), b ? cardHeight(b, cw) : 0);
-        ensure(hgt + 4);
-        drawCard(a, M, y, b ? cw : IW, hgt);
-        if (b) drawCard(b, M + cw + gap, y, cw, hgt);
-        y += hgt + gap;
-      }
+      };
+      lateList = (lateCards || []).slice();
+      cardKit = { drawCards };
+      drawCards(info.cards.filter((cd) => !lateList.includes(cd.title)));
     }
 
     // =========================================================== the child and the parent
@@ -882,11 +907,8 @@
       doc.text(T(accepted ? `Mzazi amekubali kiapo hiki mtandaoni${d.pledgeAt ? ` tarehe ${dayWords(d.pledgeAt)}` : ''}.` : 'Kiapo bado hakijakubaliwa.'), M + pad, yy);
       y += boxH + 6;
     }
-    if (lateCards && cardKit) {
-      info.cards.filter((cd) => cd.late).forEach((cd) => {
-        const hgt = cardKit.cardHeight(cd, IW); ensure(hgt + 4); cardKit.drawCard(cd, M, y, IW, hgt); y += hgt + cardKit.gap;
-      });
-    }
+    // school cards placed here to fill the last pages (in their usual order)
+    if (lateList.length && cardKit) cardKit.drawCards(info.cards.filter((cd) => lateList.includes(cd.title)).map((cd) => ({ ...cd, wide: true })));
     goldRule();
     section(10, 'Kwa matumizi ya ofisi');
     {
@@ -974,7 +996,8 @@
     used.push(y);
     footers();
     const span = H - 20 - 27;
-    return { doc, pages: doc.getNumberOfPages(), minFill: Math.min(...used.map((v) => (v - 27) / span)) };
+    const fills = used.map((v) => (v - 27) / span);
+    return { doc, pages: doc.getNumberOfPages(), minFill: Math.min(...fills), fills };
   }
 
   root.SomapFomuPdf = { ensureLibs, build, fileName, _dayWords: dayWords, _planInfo: planInfo };

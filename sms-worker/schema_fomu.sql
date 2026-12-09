@@ -58,3 +58,11 @@ CREATE TABLE IF NOT EXISTS fj_guard (
   k TEXT NOT NULL, window_start INTEGER NOT NULL, n INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (k, window_start)
 );
+
+-- Head of Finance alert per school: the waiting form, last SMS and today's count (hourly batch, 6 a day, no night SMS).
+CREATE TABLE IF NOT EXISTS fj_fin_alerts (
+  school_id TEXT PRIMARY KEY,
+  pending_form TEXT, pending_at INTEGER,     -- an alert is waiting (held by the hour, the cap or the night)
+  last_sent_at INTEGER, day TEXT, sent_today INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER
+);

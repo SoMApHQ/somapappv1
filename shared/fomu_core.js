@@ -75,6 +75,21 @@
   }
   const MONTHS_SW = ['Januari', 'Februari', 'Machi', 'Aprili', 'Mei', 'Juni', 'Julai', 'Agosti', 'Septemba', 'Oktoba', 'Novemba', 'Desemba'];
   function dateSw(ms) { const p = eatParts(ms); return `${p.d} ${MONTHS_SW[p.m - 1]} ${p.y}`; }
+  // Head of Finance alert timing (director, 2026-12-09): batched per hour, at most 6 a day per school,
+  // none from 21:00 to 06:00 Tanzania time (held and sent at 06:00).
+  const FIN_ALERT = { batchMs: 60 * 60 * 1000, perDay: 6, nightFrom: 21, nightTo: 6 };
+  /** st = { day, sentToday, lastSentAt } of the school. Returns { send: true } or { hold, until }. */
+  function financeAlertGate(st, now) {
+    const H = 3600 * 1000;
+    const p = eatParts(now);
+    const six = eatDayMs(p.y, p.m, p.d) + FIN_ALERT.nightTo * H;
+    if (p.h >= FIN_ALERT.nightFrom || p.h < FIN_ALERT.nightTo) return { hold: 'NIGHT', until: p.h < FIN_ALERT.nightTo ? six : six + 24 * H };
+    const sentToday = st && st.day === isoDay(now) ? Number(st.sentToday || 0) : 0;
+    if (sentToday >= FIN_ALERT.perDay) return { hold: 'DAILY_CAP', until: six + 24 * H };
+    const last = Number(st && st.lastSentAt || 0);
+    if (last && now - last < FIN_ALERT.batchMs) return { hold: 'BATCH', until: last + FIN_ALERT.batchMs };
+    return { send: true, day: isoDay(now), sentToday };
+  }
   function isoDay(ms) { const p = eatParts(ms); return `${p.y}-${String(p.m).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`; }
 
   // ------------------------------------------------------------------ classes and plans
@@ -208,9 +223,9 @@
     if (kind === 'approved') names.forEach((n) => { variants.push(`${S}: Fomu ya ${n} (${v.formNo}) imethibitishwa. Pakua hapa: ${link}`); variants.push(`${S}: Fomu ya ${n} imethibitishwa. Pakua hapa: ${link}`); });
     if (kind === 'reminder') names.slice().reverse().forEach((n) => variants.push(`${S}: Fomu ya ${n} bado haijalipiwa. Lipa ${fee} NMB ${acct} kwa jina la mtoto, kisha weka Ref hapa: ${link}`));
     if (kind === 'rejected') names.slice().reverse().forEach((n) => [false].forEach((h) => { variants.push(`${S}: Namba ya kumbukumbu ya fomu ya ${n} haijaonekana NMB. Ingia tena uhakikishe: ${link}${help(h)}`); variants.push(`${S}: Namba ya kumbukumbu ya fomu ya ${n} haijaonekana NMB. Ingia tena uhakikishe: ${link}`); }));
-    // Head of Finance alert: a payment is waiting in approvals.html (sent only to someone who can open it).
-    const ref = String(v.ref || '').slice(0, 20);
-    if (kind === 'finance') names.forEach((n) => { variants.push(`${S}: Fomu ya kujiunga ya ${n} ${cls} imelipiwa, NMB Ref ${ref}. Thibitisha: ${APPROVALS_LINK}`); variants.push(`${S}: Fomu ya ${n} imelipiwa, Ref ${ref}. Thibitisha: ${APPROVALS_LINK}`); });
+    // Head of Finance alert: the newest joining form paid + how many approvals of ALL kinds wait in approvals.html.
+    const waiting = Math.max(1, Number(v.waiting) || 1);
+    if (kind === 'finance') names.forEach((n) => { variants.push(`${S}: Fomu ya kujiunga ya ${n} ${cls} imelipiwa. Idhini ${waiting} zinasubiri: ${APPROVALS_LINK}`); variants.push(`${S}: Fomu ya ${n} ${cls} imelipiwa. Idhini ${waiting} zinasubiri: ${APPROVALS_LINK}`); });
     if (kind === 'invite') variants.push(`${S}: Unataka kuleta mwanao mwingine au mtoto wa jirani ${v.year}? Pata fomu ya kujiunga hapa: ${link}`);
     // Last rungs: a very long name is cut to 12 letters, then left out (the link is never cut).
     const short = first.slice(0, 12);
@@ -220,7 +235,7 @@
       approved: [`${S}: Fomu ya ${short} imethibitishwa. Pakua hapa: ${link}`, `${S}: Fomu ya kujiunga imethibitishwa. Pakua hapa: ${link}`],
       reminder: [`${S}: Fomu ya ${short} bado haijalipiwa. Lipa ${fee} NMB ${acct}, kisha weka Ref: ${link}`, `${S}: Fomu ya kujiunga bado haijalipiwa. Lipa ${fee} NMB ${acct}, kisha weka Ref: ${link}`],
       rejected: [`${S}: Ref ya fomu ya ${short} haijaonekana NMB. Ingia tena uhakikishe: ${link}`, `${S}: Ref ya fomu yako haijaonekana NMB. Ingia tena uhakikishe: ${link}`],
-      finance: [`${S}: Fomu ya ${short} imelipiwa, Ref ${ref}. Thibitisha: ${APPROVALS_LINK}`, `${S}: Fomu ya kujiunga imelipiwa. Thibitisha: ${APPROVALS_LINK}`],
+      finance: [`${S}: Fomu ya ${short} ${cls} imelipiwa. Idhini ${waiting} zinasubiri: ${APPROVALS_LINK}`, `${S}: Fomu ya kujiunga imelipiwa. Idhini ${waiting} zinasubiri: ${APPROVALS_LINK}`],
     }[kind] || [];
     variants.push(...noName);
     for (const text of variants) {
@@ -280,7 +295,7 @@
   }
 
   return {
-    APPROVALS_LINK, SCHOOLS, DEFAULT_SCHOOL, KEY_RE, LINK_BASE, PUBLIC_LINK, CLASS_ORDER, CHEKECHEA, PLANS, STEPS, RELATIONS, MONTHS_SW,
+    APPROVALS_LINK, FIN_ALERT, financeAlertGate, SCHOOLS, DEFAULT_SCHOOL, KEY_RE, LINK_BASE, PUBLIC_LINK, CLASS_ORDER, CHEKECHEA, PLANS, STEPS, RELATIONS, MONTHS_SW,
     schoolConfig, isOn, schoolByCode,
     eatParts, eatDayMs, joiningYear, joinOpenMs, canJoinNow, draftExpiryMs, approvedExpiryMs, dateSw, isoDay,
     canonClass, classSw, classLong, allowedPlans, feesFor, planAmounts, remedialClass, ageOn,

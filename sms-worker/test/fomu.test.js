@@ -2,8 +2,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker from '../src/index.js';
-import { runFomu, sendPending, cleanData } from '../src/fomu.js';
+import { runFomu, sendPending, cleanData, flushFinance } from '../src/fomu.js';
 import { call, makeWorld } from './helpers.js';
+import { createFirebaseReader } from '../src/firebase.js';
 import fomu from '../../shared/fomu_core.js';
 import smsCore from '../../shared/sms_core.js';
 
@@ -342,14 +343,14 @@ test('only switched-on schools; the Mawasiliano purpose "fomu" exists', async ()
 
 // ------------------------------------------------------------------ Head of Finance alert + approvals.html access
 const HF = '-HeadFinanceW3z';
-async function submitAndWait(w, key, ref) {
+async function submitAndWait(w, key, ref, data = FULL()) {
   // like fillAndSubmit, but waits for the work the Worker hands to ctx.waitUntil (the alert)
   const up = await pub(w, 'POST', `/fj/file?k=${key}&kind=child_photo`, new Uint8Array([255, 216, 255, 1, 2, 3]));
   assert.equal(up.status, 200, JSON.stringify(up.data));
-  assert.equal((await pub(w, 'POST', '/fj/save', { k: key, data: FULL() })).status, 200);
+  assert.equal((await pub(w, 'POST', '/fj/save', { k: key, data })).status, 200);
   const later = [];
   const res = await worker.fetch(new Request('https://w.test/fj/submit', { method: 'POST', headers: { 'CF-Connecting-IP': '10.9.9.9', 'content-type': 'application/json' },
-    body: JSON.stringify({ k: key, nmbRef: ref, paidDate: fomu.isoDay(Date.now()), data: FULL() }) }), w.env, { waitUntil(p) { later.push(p); } });
+    body: JSON.stringify({ k: key, nmbRef: ref, paidDate: fomu.isoDay(Date.now()), data }) }), w.env, { waitUntil(p) { later.push(p); } });
   await Promise.all(later);
   return { status: res.status, data: await res.json() };
 }
@@ -358,19 +359,36 @@ function addHeadFinance(w, profile = {}) {
   w.rtdb[`years/${Y}/workers`] = { ...w.rtdb[`years/${Y}/workers`], [HF]: v };
   w.rtdb[`years/${Y}/workers/${HF}`] = v;
 }
-const finSms = (w) => w.env.DB.rows("SELECT msisdn, text, status FROM messages WHERE ref LIKE 'fomufin:%'");
-
-test('Head of Finance alert: a submitted reference SMSes the active head_finance when approvals.html can be opened', async () => {
+const finSms = (w) => w.env.DB.rows("SELECT msisdn, text, status FROM messages WHERE ref LIKE 'fomufin:%' ORDER BY created_at, rowid");
+/** A Tanzania clock time today (the alert rules depend on the hour). */
+const at = (h, min = 0, dayShift = 0) => { const q = fomu.eatParts(Date.now()); return fomu.eatDayMs(q.y, q.m, q.d) + dayShift * 86400000 + h * 3600000 + min * 60000; };
+async function alertWorld() {
   const w = await world();
   addHeadFinance(w);
   w.rtdb.users = { 'admin_socrates@example_com': { role: 'admin', schoolId: '' } };
+  // other modules waiting in approvals.html: 2 flat + 1 under a year, and the scoped copy repeats one of them
+  w.rtdb.approvalsPending = { a1: { sourceModule: 'finance', amount: 50000 }, a2: { sourceModule: 'transport', amount: 30000 }, [String(Y)]: { b1: { sourceModule: 'financeconfig', studentName: 'X' } } };
+  w.rtdb[`schools/${SOC}/approvalsPending`] = { a1: { sourceModule: 'finance', amount: 50000 } };
+  return w;
+}
+async function newPaid(w, first, ref) {
+  const f = await createForm(w, { childFirst: first, phone: '07' + String(Math.floor(10000000 + Math.random() * 89999999)) });
+  const r = await submitAndWait(w, f.key, ref, FULL({ child: { first } }));
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  return f;
+}
+
+test('Head of Finance alert: one short SMS with the child, the class and ALL approvals waiting, only when approvals.html can be opened', async () => {
+  const w = await alertWorld();
+  w.env.FOMU_NOW = at(10);
   const f = await createForm(w);
   const r = await submitAndWait(w, f.key, 'FT2634-0XKQ12');
   assert.equal(r.status, 200, JSON.stringify(r.data));
   const sms = finSms(w);
   assert.equal(sms.length, 1);
   assert.equal(sms[0].msisdn, '255755444555');
-  assert.match(sms[0].text, /^Socrates School: Fomu ya kujiunga ya NEEMA MOLLEL Darasa la 1 imelipiwa, NMB Ref FT2634-0XKQ12\. Thibitisha: somapv2i\.com\/Todashboardhtml\/approvals\.html$/);
+  // 3 other approvals (a1 counted once) + this joining form = 4
+  assert.equal(sms[0].text, 'Socrates School: Fomu ya kujiunga ya NEEMA MOLLEL Darasa la 1 imelipiwa. Idhini 4 zinasubiri: somapv2i.com/Todashboardhtml/approvals.html');
   assert.equal(smsCore.countSmsParts(sms[0].text).parts, 1);
   const view = await office(w, 'GET', `/fj/office/form?school=${SOC}&id=${f.id}`);
   assert.deepEqual({ status: view.data.form.data.financeAlert.status, sent: view.data.form.data.financeAlert.sent }, { status: 'SENT', sent: 1 });
@@ -380,6 +398,7 @@ test('Head of Finance alert: a submitted reference SMSes the active head_finance
 
 test('Head of Finance alert: no SMS without approvals.html access, and none to a head_finance who has left', async () => {
   const w = await world();
+  w.env.FOMU_NOW = at(10);
   addHeadFinance(w);
   w.rtdb.users = { 'teacher@example_com': { role: 'teacher', schoolId: '' }, 'other@example_com': { role: 'admin', schoolId: 'mnyore-academy-dampo-map' } };
   const f = await createForm(w);
@@ -389,9 +408,65 @@ test('Head of Finance alert: no SMS without approvals.html access, and none to a
   assert.equal(view.data.form.data.financeAlert.status, 'NO_APPROVALS_ACCESS');
 
   const w2 = await world();
+  w2.env.FOMU_NOW = at(10);
   addHeadFinance(w2, { exitDate: '2025-06-01' });
   w2.rtdb.users = { 'admin_socrates@example_com': { role: 'admin', schoolId: '' } };
   const f2 = await createForm(w2);
   assert.equal((await submitAndWait(w2, f2.key, 'REFB1234')).status, 200);
   assert.equal(finSms(w2).length, 0, 'a head_finance who has left gets nothing');
+});
+
+test('Head of Finance alert: batched per hour; the next SMS carries the new total', async () => {
+  const w = await alertWorld();
+  w.env.FOMU_NOW = at(10);
+  await newPaid(w, 'Amani', 'REFC0001');
+  assert.equal(finSms(w).length, 1);
+  assert.match(finSms(w)[0].text, /Idhini 4 zinasubiri/);
+  w.env.FOMU_NOW = at(10, 20);
+  const f2 = await newPaid(w, 'Baraka', 'REFC0002');
+  w.env.FOMU_NOW = at(10, 50);
+  await newPaid(w, 'Cecilia', 'REFC0003');
+  assert.equal(finSms(w).length, 1, 'within 60 minutes: no second SMS');
+  const view = await office(w, 'GET', `/fj/office/form?school=${SOC}&id=${f2.id}`);
+  assert.equal(view.data.form.data.financeAlert.status, 'HELD_BATCH');
+  assert.equal((await runFomu(w.env, at(10, 55), createFirebaseReader(w.env))).financeAlerts, 0, 'still inside the hour');
+  assert.equal(finSms(w).length, 1);
+  assert.equal((await runFomu(w.env, at(11, 0), createFirebaseReader(w.env))).financeAlerts, 1, 'the hour is over: the cron sends one SMS');
+  const sms = finSms(w);
+  assert.equal(sms.length, 2);
+  assert.equal(sms[1].text, 'Socrates School: Fomu ya kujiunga ya CECILIA MOLLEL Darasa la 1 imelipiwa. Idhini 6 zinasubiri: somapv2i.com/Todashboardhtml/approvals.html');
+  assert.equal((await runFomu(w.env, at(11, 10), createFirebaseReader(w.env))).financeAlerts, 0, 'nothing more waiting: no repeat');
+  assert.equal(finSms(w).length, 2);
+});
+
+test('Head of Finance alert: at most 6 a day per school; the 7th waits for the next morning', async () => {
+  const w = await alertWorld();
+  for (let i = 0; i < 7; i++) {
+    w.env.FOMU_NOW = at(7 + 2 * i, i === 6 ? 59 : 0); // 07:00, 09:00 ... 17:00, then 19:59
+    await newPaid(w, `Mtoto${'ABCDEFG'[i]}`, `REFD000${i}`);
+  }
+  assert.equal(finSms(w).length, 6, 'six alerts on the same day');
+  const held = await flushFinance(w.env, createFirebaseReader(w.env), SOC, at(20, 59));
+  assert.equal(held.status, 'HELD_DAILY_CAP');
+  assert.equal(held.until, at(6, 0, 1));
+  assert.equal((await runFomu(w.env, at(6, 5, 1), createFirebaseReader(w.env))).financeAlerts, 1, 'next morning at 06:00 the held alert goes');
+  assert.equal(finSms(w).length, 7);
+});
+
+test('Head of Finance alert: nothing from 21:00 to 06:00; held alerts go at 06:00', async () => {
+  const w = await alertWorld();
+  w.env.FOMU_NOW = at(21, 30);
+  const f = await newPaid(w, 'Usiku', 'REFE0001');
+  assert.equal(finSms(w).length, 0, 'no SMS at night');
+  const view = await office(w, 'GET', `/fj/office/form?school=${SOC}&id=${f.id}`);
+  assert.equal(view.data.form.data.financeAlert.status, 'HELD_NIGHT');
+  w.env.FOMU_NOW = at(2, 0, 1);
+  await newPaid(w, 'Alfajiri', 'REFE0002');
+  assert.equal((await runFomu(w.env, at(5, 50, 1), createFirebaseReader(w.env))).financeAlerts, 0, '05:50 is still night');
+  assert.equal(finSms(w).length, 0);
+  assert.equal((await runFomu(w.env, at(6, 0, 1), createFirebaseReader(w.env))).financeAlerts, 1, '06:00: one SMS for both forms');
+  const sms = finSms(w);
+  assert.equal(sms.length, 1);
+  assert.equal(sms[0].text, 'Socrates School: Fomu ya kujiunga ya ALFAJIRI MOLLEL Darasa la 1 imelipiwa. Idhini 5 zinasubiri: somapv2i.com/Todashboardhtml/approvals.html');
+  assert.equal(smsCore.countSmsParts(sms[0].text).parts, 1);
 });
