@@ -92,7 +92,7 @@
           'Matokeo, mahudhurio, nidhamu na ripoti ya mtoto mtandaoni.',
           'Ada, salio na risiti papo hapo; ujumbe wa haraka kati yako na mwalimu.',
           'Mtoto anaweza kusoma, kuuliza maswali na kufanya mitihani akiwa nyumbani: somapv2i.com'] },
-        { icon: 'check', title: 'Hatua zinazofuata', wide: true, lines: [
+        { icon: 'check', title: 'Hatua zinazofuata', wide: true, late: true, lines: [
           'Lipa ada kwa mpango uliouchagua kupitia NMB, ukiandika jina la mtoto kwenye slip.',
           'Andaa mapema sare za shule, madaftari na mahitaji ya usajili.',
           'Siku ya kuripoti, leta fomu hii ikiwa imechapishwa, nakala ya cheti cha kuzaliwa na picha za pasipoti.',
@@ -177,9 +177,45 @@
   }
 
   // ------------------------------------------------------------------ the document
+  /**
+   * Two placements of "Hatua zinazofuata" are compared: among the school cards (page 3) or after the
+   * pledge. The one with fewer pages wins; on a tie, the one whose emptiest page is fuller. Nothing is
+   * added or removed. The comparison runs on a measuring stand-in that draws nothing (cheap on a
+   * slow phone), and the real PDF is then built once.
+   */
   function build(f, assets = {}) {
+    const a = layout(f, assets, false, true);
+    let late = false;
+    if (a.minFill < 0.8) {
+      const b = layout(f, assets, true, true);
+      late = b.pages < a.pages || (b.pages === a.pages && b.minFill > a.minFill + 0.02);
+    }
+    return layout(f, assets, late, false).doc;
+  }
+  /** A jsPDF that only measures text and counts pages: every drawing call does nothing. */
+  const MEASURE = new Set(['getTextWidth', 'splitTextToSize', 'setFont', 'setFontSize', 'getFontSize', 'getFont', 'getStringUnitWidth', 'getLineHeightFactor', 'setLineHeightFactor', 'internal']);
+  function measuringDoc() {
+    const real = new root.jspdf.jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+    let pages = 1;
+    const own = {
+      addPage: () => { pages += 1; return proxy; },
+      getNumberOfPages: () => pages,
+      getImageProperties: () => ({ width: 1, height: 1 }),
+      GState: function GState() {},
+    };
+    const noop = () => proxy;
+    const proxy = new Proxy(real, {
+      get(target, prop) {
+        if (Object.prototype.hasOwnProperty.call(own, prop)) return own[prop];
+        if (MEASURE.has(prop)) { const v = target[prop]; return typeof v === 'function' ? v.bind(target) : v; }
+        return noop;
+      },
+    });
+    return proxy;
+  }
+  function layout(f, assets, lateCards, dry) {
     const C = root.SomapFomuCore;
-    const doc = new root.jspdf.jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+    const doc = dry ? measuringDoc() : new root.jspdf.jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
     const W = 210; const H = 297; const M = 16; const IW = W - 2 * M;
     const s = f.school || {};
     const info = INFO[f.schoolId] || INFO['socrates-school'];
@@ -314,11 +350,12 @@
       sans(7.5); color(SOFT); doc.text(T(childShort), W - M, 12.8, { align: 'right' });
       y = 27;
     }
-    function newPage() { doc.addPage(); pageHeader(); }
-    let pend = null; let pendRule = false;
+    const used = [];
+    function newPage() { if (doc.getNumberOfPages() > 1) used.push(y); doc.addPage(); pageHeader(); }
+    let pend = null; let pendRule = false; let cardKit = null;
     /** Headings and rules wait for the next block, so they never sit alone at the foot of a page. */
     function ensure(space) {
-      const extra = (pend ? 14 : 0) + (pendRule ? 8 : 0);
+      const extra = (pend ? 12.5 : 0) + (pendRule ? 6 : 0);
       if (y + space + extra > H - 20) { newPage(); pendRule = false; }
       if (pendRule) { drawRule(); pendRule = false; }
       if (pend) { drawSection(pend.num, pend.title); pend = null; }
@@ -346,14 +383,14 @@
       fill(GOLD); doc.circle(M + 7, y + 5, 3.7, 'F');
       serif(11); color(NAVY); doc.text(String(num), M + 7, y + 6.35, { align: 'center' });
       serif(11.5); color(WHITE); spaced(title.toUpperCase(), M + 14, y + 6.6, 0.45);
-      y += 14;
+      y += 12.5;
     }
     function goldRule() { pendRule = true; }
     function drawRule() {
       y += 1;
       stroke(GOLD); doc.setLineWidth(0.25); doc.line(M + 20, y, W / 2 - 3, y); doc.line(W / 2 + 3, y, W - M - 20, y);
       fill(GOLD); doc.lines([[1.6, -1.6], [1.6, 1.6], [-1.6, 1.6]], W / 2 - 1.6, y, [1, 1], 'F', true);
-      y += 7;
+      y += 5;
     }
     const LABEL = 7.6; const VALUE = 11;
     /** A cream box of fields in two columns (full: true = whole width). photo = { url, label }. */
@@ -381,22 +418,47 @@
         return { cellsM, hgt };
       });
       const rowGap = 3.5;
-      const content = measured.reduce((a, r) => a + r.hgt, 0) + rowGap * Math.max(0, measured.length - 1);
-      const boxH = Math.max(content + 2 * pad, photoH ? photoH + 2 * pad + 2 : 0);
-      ensure(boxH + 4);
-      fill(CREAM); stroke(LINE); doc.setLineWidth(0.3); doc.roundedRect(M, y, IW, boxH, 3, 3, 'FD');
-      let yy = y + pad + 2.2;
-      measured.forEach((r) => {
-        r.cellsM.forEach((m, i) => {
-          const x = M + pad + (i === 1 ? colW + gap : 0);
-          sans(LABEL); color(MUTED); doc.text(T(m.cell.label), x, yy);
-          sans(VALUE, m.cell.bold ? 'bold' : 'normal'); color(m.cell.color || INK);
-          doc.text(m.lines, x, yy + lh(LABEL) + 1.6, { lineHeightFactor: 1.28 });
+      const heightOf = (part, withPhoto) => {
+        const content = part.reduce((acc, r) => acc + r.hgt, 0) + rowGap * Math.max(0, part.length - 1);
+        return Math.max(content + 2 * pad, withPhoto && photoH ? photoH + 2 * pad + 2 : 0);
+      };
+      const drawPart = (part, withPhoto) => {
+        const boxH = heightOf(part, withPhoto);
+        fill(CREAM); stroke(LINE); doc.setLineWidth(0.3); doc.roundedRect(M, y, IW, boxH, 3, 3, 'FD');
+        let yy = y + pad + 2.2;
+        part.forEach((r) => {
+          r.cellsM.forEach((m, i) => {
+            const x = M + pad + (i === 1 ? colW + gap : 0);
+            sans(LABEL); color(MUTED); doc.text(T(m.cell.label), x, yy);
+            sans(VALUE, m.cell.bold ? 'bold' : 'normal'); color(m.cell.color || INK);
+            doc.text(m.lines, x, yy + lh(LABEL) + 1.6, { lineHeightFactor: 1.28 });
+          });
+          yy += r.hgt + rowGap;
         });
-        yy += r.hgt + rowGap;
-      });
-      if (o.photo) framedPhoto(o.photo.url, W - M - pad - photoW, y + pad + 1, photoW, photoH, o.photo.label);
-      y += boxH + 5;
+        if (withPhoto && o.photo) framedPhoto(o.photo.url, W - M - pad - photoW, y + pad + 1, photoW, photoH, o.photo.label);
+        y += boxH + 5;
+      };
+      // A box that does not fit is split between two rows (at least 2 rows on each side), so the page
+      // is used instead of leaving a gap; the photo stays with the first part.
+      let rest = measured; let first = true;
+      while (rest.length) {
+        const whole = heightOf(rest, first);
+        const room = H - 20 - y - (pend ? 12.5 : 0) - (pendRule ? 6 : 0);
+        let k = 0;
+        if (whole + 4 > room && rest.length >= 4) {
+          for (let n = rest.length - 2; n >= 2; n--) if (heightOf(rest.slice(0, n), first) + 3 <= room) { k = n; break; }
+        }
+        if (k) {
+          ensure(heightOf(rest.slice(0, k), first) + 3);
+          drawPart(rest.slice(0, k), first);
+          newPage();
+          rest = rest.slice(k); first = false;
+          continue;
+        }
+        ensure(whole + 4);
+        drawPart(rest, first);
+        rest = [];
+      }
     }
     function para(text, opts) {
       const o = opts || {};
@@ -559,7 +621,8 @@
           sans(9.3); color(INK); const ls = wrap(l, width - 2 * pad - 4); doc.text(ls, x + pad + 3.5, ly, { lineHeightFactor: 1.32 }); ly += ls.length * lh(9.3, 1.32) + 1.6;
         });
       };
-      const cards = info.cards.slice();
+      cardKit = { cardHeight, drawCard, gap };
+      const cards = info.cards.filter((cd) => !(lateCards && cd.late));
       while (cards.length) {
         const a = cards.shift();
         if (a.wide) {
@@ -590,10 +653,6 @@
       { label: 'Dini', value: clean(c.religion) },
       { label: 'Shule aliyotoka', value: clean(c.prevSchool) ? `${clean(c.prevSchool)}${clean(c.prevClass) ? ` (${/^\d+$/.test(clean(c.prevClass)) ? 'Darasa la ' + clean(c.prevClass) : clean(c.prevClass)})` : ''}` : '' },
     ], { photo: { url: assets.child, label: 'Picha ya mtoto' } });
-    {
-      const note = C.ageNote ? C.ageNote(f.cls, age) : '';
-      if (note) para(note, { size: 9, color: MUTED });
-    }
     goldRule();
     section(4, 'Afya ya mtoto', 24);
     {
@@ -812,7 +871,8 @@
       sans(10.8);
       const l = wrap(text, IW - 2 * pad);
       const accepted = d.pledge === true || d.pledgeAt;
-      const boxH = pad + l.length * lh(10.8, 1.42) + 8 + 4 + 20 + pad;
+      // The parent signs the pledge on reporting day, in the office box below (one signing place).
+      const boxH = pad + l.length * lh(10.8, 1.42) + 8 + 1 + pad;
       ensure(boxH + 4);
       fill(CREAM); stroke(LINE); doc.setLineWidth(0.3); doc.roundedRect(M, y, IW, boxH, 3, 3, 'FD');
       let yy = y + pad + 3;
@@ -820,14 +880,12 @@
       yy += l.length * lh(10.8, 1.42) + 4;
       sans(9.8, 'bold'); color(accepted ? GREEN : MUTED);
       doc.text(T(accepted ? `Mzazi amekubali kiapo hiki mtandaoni${d.pledgeAt ? ` tarehe ${dayWords(d.pledgeAt)}` : ''}.` : 'Kiapo bado hakijakubaliwa.'), M + pad, yy);
-      yy += 16;
-      stroke(INK); doc.setLineWidth(0.25);
-      const half = (IW - 2 * pad - 12) / 2;
-      doc.line(M + pad, yy, M + pad + half, yy); doc.line(M + pad + half + 12, yy, M + IW - pad, yy);
-      sans(LABEL); color(MUTED);
-      doc.text('Sahihi ya mzazi au mlezi (siku ya kuripoti)', M + pad, yy + 4.5);
-      doc.text('Tarehe', M + pad + half + 12, yy + 4.5);
       y += boxH + 6;
+    }
+    if (lateCards && cardKit) {
+      info.cards.filter((cd) => cd.late).forEach((cd) => {
+        const hgt = cardKit.cardHeight(cd, IW); ensure(hgt + 4); cardKit.drawCard(cd, M, y, IW, hgt); y += hgt + cardKit.gap;
+      });
     }
     goldRule();
     section(10, 'Kwa matumizi ya ofisi');
@@ -850,8 +908,8 @@
         h.has === 'yes' ? 'Cheti cha daktari' : 'Vitabu kama ilivyoelekezwa',
         'Malipo ya kwanza ya ada (NMB)', 'Sare kamili za shule'];
       const lineGap = 9.5; const checkRow = 7.5;
-      const fixedH = 13 + 5.5 + cl.length * lh(10.5, 1.35) + 7 + 9 + 6 + 8 + Math.ceil(checks.length / 2) * checkRow + 6 + 45 + 4;
-      let nLines = Math.max(5, written.length + 1);
+      const fixedH = 13 + 5.5 + cl.length * lh(10.5, 1.35) + 7 + 9 + 6 + 8 + Math.ceil(checks.length / 2) * checkRow + 6 + 15 + 45 + 4;
+      let nLines = Math.max(3, written.length + 1);
       ensure(fixedH + nLines * lineGap + 20);
       const room = H - 20 - 26 - y - fixedH;
       nLines = Math.max(nLines, Math.min(8, Math.floor(room / lineGap)));
@@ -880,6 +938,17 @@
         sans(9.6); color(INK); doc.text(T(t), x + 7.5, ry);
       });
       yy += Math.ceil(checks.length / 2) * checkRow + 6;
+      {
+        // the parent signs the pledge (section 9) here on reporting day
+        const sh = (tw - 12) / 2;
+        yy += 8;
+        stroke(INK); doc.setLineWidth(0.25);
+        doc.line(M + pad, yy, M + pad + sh, yy); doc.line(M + pad + sh + 12, yy, M + pad + tw, yy);
+        sans(LABEL); color(MUTED);
+        doc.text('Sahihi ya mzazi au mlezi (kiapo, siku ya kuripoti)', M + pad, yy + 4.4);
+        doc.text('Tarehe', M + pad + sh + 12, yy + 4.4);
+        yy += 7;
+      }
       const sigTop = yy;
       const lw = 98;
       [['Jina la Mkuu wa Shule', decided ? clean(hd.name) : ''], ['Sahihi', ''], ['Tarehe', decided ? dayWords(hd.at) : '']].forEach(([label, value]) => {
@@ -902,8 +971,10 @@
       const l = wrap(thanks, IW - 20); doc.text(l, W / 2, y + 3, { align: 'center', lineHeightFactor: 1.4 });
     }
 
+    used.push(y);
     footers();
-    return doc;
+    const span = H - 20 - 27;
+    return { doc, pages: doc.getNumberOfPages(), minFill: Math.min(...used.map((v) => (v - 27) / span)) };
   }
 
   root.SomapFomuPdf = { ensureLibs, build, fileName, _dayWords: dayWords, _planInfo: planInfo };

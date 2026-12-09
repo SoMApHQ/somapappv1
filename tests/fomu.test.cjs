@@ -38,7 +38,7 @@ test('class is the class IN the joining year: fixed list, Swahili labels, plans 
   assert.equal(C.remedialClass(2027, 'Class 5'), false);
   assert.equal(C.ageOn('2021-01-01', 2027), 6);
   assert.equal(C.ageOn('2021-01-02', 2027), 5);
-  assert.match(C.ageNote('Class 1', 9), /miaka 9/);
+  assert.equal(C.ageNote, undefined, 'no age-for-class warning: the class follows the child, not the age');
 });
 
 test('every SMS is one GSM-7 part, even with very long names', () => {

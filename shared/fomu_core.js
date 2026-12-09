@@ -5,7 +5,7 @@
  *
  *  - joiningYear(): from 1 November the form is for NEXT year; January–October it is for this year.
  *  - schools that are switched on, their form fee and form-number code (only Socrates for now);
- *  - classes, the payment plans each class may choose (2027 form), age hints;
+ *  - classes, the payment plans each class may choose (2027 form), the child's age (information only);
  *  - NMB reference and duplicate-child rules;
  *  - every SMS, always one part (names are shortened, the link never);
  *  - link expiry and the draft-reminder schedule (at most 2).
@@ -136,14 +136,8 @@
     if (bm > 1 || (bm === 1 && bd > 1)) age -= 1;
     return age >= 0 && age < 30 ? age : null;
   }
-  /** A gentle warning when the age does not fit section 2 of the form ('' = fine). */
-  function ageNote(cls, age) {
-    const c = canonClass(cls);
-    if (age === null || age === undefined || !c) return '';
-    if (CHEKECHEA.includes(c) && (age < 2 || age > 5)) return `Kwa Chekechea, umri ni miaka 2 hadi 5. Mtoto ana miaka ${age}. Uongozi utahakiki.`;
-    if (c === 'Class 1' && (age < 5 || age > 7)) return `Kwa Darasa la 1, umri ni miaka 5 hadi 7. Mtoto ana miaka ${age}. Uongozi utahakiki.`;
-    return '';
-  }
+  // No age-for-class warning anywhere (director, 2026-12-09): at Socrates the class follows how ready the
+  // child is, not the age. The age is shown plainly as information only.
 
   // ------------------------------------------------------------------ references, names, duplicates
   /** NMB reference: capitals and digits only (spaces, dashes and dots removed). */
@@ -190,6 +184,7 @@
    * v: { schoolId, first, last, cls, year, key, formNo, helperName, helperPhone }
    * Shortening ladder: full child name -> first name -> no helper name -> no help line.
    */
+  const APPROVALS_LINK = 'somapv2i.com/Todashboardhtml/approvals.html';
   function smsFor(kind, v) {
     const s = schoolConfig(v.schoolId) || SCHOOLS[DEFAULT_SCHOOL];
     const S = s.smsName;
@@ -213,6 +208,9 @@
     if (kind === 'approved') names.forEach((n) => { variants.push(`${S}: Fomu ya ${n} (${v.formNo}) imethibitishwa. Pakua hapa: ${link}`); variants.push(`${S}: Fomu ya ${n} imethibitishwa. Pakua hapa: ${link}`); });
     if (kind === 'reminder') names.slice().reverse().forEach((n) => variants.push(`${S}: Fomu ya ${n} bado haijalipiwa. Lipa ${fee} NMB ${acct} kwa jina la mtoto, kisha weka Ref hapa: ${link}`));
     if (kind === 'rejected') names.slice().reverse().forEach((n) => [false].forEach((h) => { variants.push(`${S}: Namba ya kumbukumbu ya fomu ya ${n} haijaonekana NMB. Ingia tena uhakikishe: ${link}${help(h)}`); variants.push(`${S}: Namba ya kumbukumbu ya fomu ya ${n} haijaonekana NMB. Ingia tena uhakikishe: ${link}`); }));
+    // Head of Finance alert: a payment is waiting in approvals.html (sent only to someone who can open it).
+    const ref = String(v.ref || '').slice(0, 20);
+    if (kind === 'finance') names.forEach((n) => { variants.push(`${S}: Fomu ya kujiunga ya ${n} ${cls} imelipiwa, NMB Ref ${ref}. Thibitisha: ${APPROVALS_LINK}`); variants.push(`${S}: Fomu ya ${n} imelipiwa, Ref ${ref}. Thibitisha: ${APPROVALS_LINK}`); });
     if (kind === 'invite') variants.push(`${S}: Unataka kuleta mwanao mwingine au mtoto wa jirani ${v.year}? Pata fomu ya kujiunga hapa: ${link}`);
     // Last rungs: a very long name is cut to 12 letters, then left out (the link is never cut).
     const short = first.slice(0, 12);
@@ -222,6 +220,7 @@
       approved: [`${S}: Fomu ya ${short} imethibitishwa. Pakua hapa: ${link}`, `${S}: Fomu ya kujiunga imethibitishwa. Pakua hapa: ${link}`],
       reminder: [`${S}: Fomu ya ${short} bado haijalipiwa. Lipa ${fee} NMB ${acct}, kisha weka Ref: ${link}`, `${S}: Fomu ya kujiunga bado haijalipiwa. Lipa ${fee} NMB ${acct}, kisha weka Ref: ${link}`],
       rejected: [`${S}: Ref ya fomu ya ${short} haijaonekana NMB. Ingia tena uhakikishe: ${link}`, `${S}: Ref ya fomu yako haijaonekana NMB. Ingia tena uhakikishe: ${link}`],
+      finance: [`${S}: Fomu ya ${short} imelipiwa, Ref ${ref}. Thibitisha: ${APPROVALS_LINK}`, `${S}: Fomu ya kujiunga imelipiwa. Thibitisha: ${APPROVALS_LINK}`],
     }[kind] || [];
     variants.push(...noName);
     for (const text of variants) {
@@ -281,10 +280,10 @@
   }
 
   return {
-    SCHOOLS, DEFAULT_SCHOOL, KEY_RE, LINK_BASE, PUBLIC_LINK, CLASS_ORDER, CHEKECHEA, PLANS, STEPS, RELATIONS, MONTHS_SW,
+    APPROVALS_LINK, SCHOOLS, DEFAULT_SCHOOL, KEY_RE, LINK_BASE, PUBLIC_LINK, CLASS_ORDER, CHEKECHEA, PLANS, STEPS, RELATIONS, MONTHS_SW,
     schoolConfig, isOn, schoolByCode,
     eatParts, eatDayMs, joiningYear, joinOpenMs, canJoinNow, draftExpiryMs, approvedExpiryMs, dateSw, isoDay,
-    canonClass, classSw, classLong, allowedPlans, feesFor, planAmounts, remedialClass, ageOn, ageNote,
+    canonClass, classSw, classLong, allowedPlans, feesFor, planAmounts, remedialClass, ageOn,
     normRef, refProblem, cleanName, upperName, titleName, phoneOf, localPhone, childKey, childMatch, formNo,
     fmt, linkFor, sharedLink, smsFor, reminderDue, missing,
   };

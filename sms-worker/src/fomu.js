@@ -89,7 +89,7 @@ export function cleanData(input) {
 function mergeData(oldText, input) {
   const old = parseJson(oldText || '{}', {});
   const fresh = cleanData(input);
-  for (const k of ['office', 'flags', 'rejectedRefs', 'pledgeAt']) if (old[k] !== undefined) fresh[k] = old[k];
+  for (const k of ['office', 'flags', 'rejectedRefs', 'pledgeAt', 'financeAlert']) if (old[k] !== undefined) fresh[k] = old[k];
   return fresh;
 }
 
@@ -122,6 +122,19 @@ export async function findHelper(fb, schoolId, t = Date.now()) {
   }
   return null;
 }
+
+/** findHelper with a short per-isolate cache: the first SMS should not wait on a Firebase read every time. */
+const helperCache = new Map();
+const HELPER_TTL = 10 * 60 * 1000;
+export function helperFor(fb, schoolId, t = Date.now()) {
+  const hit = helperCache.get(schoolId);
+  if (hit && hit.until > t) return hit.value;
+  const value = findHelper(fb, schoolId, t).catch(() => null);
+  helperCache.set(schoolId, { until: t + HELPER_TTL, value });
+  value.then((v) => { if (!v) helperCache.delete(schoolId); });
+  return value;
+}
+export function _resetHelperCacheForTests() { helperCache.clear(); }
 
 /** Worker desk (name + phone login, no Google): checked against the worker records every time. */
 export async function resolveDesk(fb, schoolId, workerId, t = Date.now()) {
@@ -192,17 +205,22 @@ export async function sendPending(env, formId, actor = 'auto:fomu') {
     const sms = fomu.smsFor(kind, smsValues(f));
     if (sms.parts !== 1) return clear('NOT_ONE_PART');
     const schoolName = (fomu.schoolConfig(f.school_id) || {}).smsName || '';
-    const prefixes = (await prefixRuleFor(main, f.school_id, sender.senderId, mode)) ? schoolPrefixes(schoolName) : null;
-    const v = validateItems([{ phone: f.phone, text: sms.text, ref: `fomu:${f.id}:${kind}` }], prefixes);
-    if (!v.accepted.length) return clear(v.rejected[0]?.reason || 'REJECTED');
-    const item = v.accepted[0];
     const bucket = bucketForMode(mode);
     const t = Date.now();
-    const sameDay = await main.prepare(`SELECT COUNT(*) AS n FROM messages WHERE school_id = ?1 AND msisdn = ?2 AND created_at > ?3 AND ref LIKE 'fomu:%' AND status NOT IN ('failed', 'rejected')`)
-      .bind(f.school_id, item.msisdn, t - DAY).first();
+    const msisdn = fomu.phoneOf(f.phone) || String(f.phone);
+    // Speed: the independent checks run together (one round trip instead of four).
+    const [prefixRule, sameDay, settings, used] = await Promise.all([
+      prefixRuleFor(main, f.school_id, sender.senderId, mode),
+      main.prepare(`SELECT COUNT(*) AS n FROM messages WHERE school_id = ?1 AND msisdn = ?2 AND created_at > ?3 AND ref LIKE 'fomu:%' AND status NOT IN ('failed', 'rejected')`)
+        .bind(f.school_id, msisdn, t - DAY).first(),
+      getSchoolSettings(main, f.school_id),
+      unitsUsedToday(main, f.school_id, bucket),
+    ]);
+    const v = validateItems([{ phone: f.phone, text: sms.text, ref: `fomu:${f.id}:${kind}` }], prefixRule ? schoolPrefixes(schoolName) : null);
+    if (!v.accepted.length) return clear(v.rejected[0]?.reason || 'REJECTED');
+    const item = v.accepted[0];
     if (Number(sameDay?.n || 0) >= LIMITS.smsPerPhoneDay) return clear('PHONE_DAILY_CAP');
-    const settings = await getSchoolSettings(main, f.school_id);
-    if ((await unitsUsedToday(main, f.school_id, bucket)) + 1 > settings.dailyLimit) return hold('DAILY_LIMIT');
+    if (used + 1 > settings.dailyLimit) return hold('DAILY_LIMIT');
     const ref = `${campaignId}#0`;
     const paid = await debit(main, { schoolId: f.school_id, bucket, units: item.parts, kind: 'reserve', ref, note: `Fomu ya kujiunga (${kind})`, actor });
     if (!paid.ok) return hold('INSUFFICIENT_BALANCE');
@@ -233,10 +251,151 @@ export async function sendPending(env, formId, actor = 'auto:fomu') {
   return { status: r.status, sent: r.sent || 0, failed: r.failed || 0, walletBalance: r.walletBalance };
 }
 
+const QUICK_RETRY = ['GATEWAY_UNKNOWN', 'ERROR', 'NO_CHUNK', 'CAMPAIGN_NOT_SAVED'];
+const QUICK_RETRY_MS = [2000, 6000];
 async function queueSms(env, formId, pending, actor, ctx) {
   await db(env).prepare('UPDATE fj_forms SET sms_pending = ?2, sms_tries = 0, updated_at = ?3 WHERE id = ?1').bind(formId, pending, Date.now()).run();
-  // Send now; the 10-minute cron retries anything that could not go.
-  return sendPending(env, formId, actor).catch((err) => ({ held: 'ERROR', message: String(err && err.message || err) }));
+  // Send now. A short-lived problem (gateway unsure, a D1 hiccup) is retried within seconds;
+  // the 10-minute cron still catches anything left (no balance, daily limit).
+  const once = () => sendPending(env, formId, actor).catch((err) => ({ held: 'ERROR', message: String(err && err.message || err) }));
+  const first = await once();
+  if (first && QUICK_RETRY.includes(first.held) && ctx && ctx.waitUntil) {
+    ctx.waitUntil((async () => {
+      for (const ms of QUICK_RETRY_MS) {
+        await new Promise((r) => setTimeout(r, ms));
+        const again = await once();
+        if (!again || !QUICK_RETRY.includes(again.held)) return;
+      }
+    })());
+  }
+  return first;
+}
+
+// ------------------------------------------------------------------ Head of Finance alert (payment waiting in approvals.html)
+const HEAD_FINANCE_ROLES = ['head_finance'];
+export const FIN_ALERT_PER_PHONE_DAY = 30;
+
+/**
+ * Can the school's approvals page be opened at all? Same rule as Todashboardhtml/approvals.js guardAccess:
+ * a users/ profile with role "admin" for this school (no schoolId = legacy Socrates), or, for other schools,
+ * the registered admin Gmail in schools/{id}/meta.email. Head of Finance works inside that admin login
+ * (dashboard.html "Head of Finance" mode), so without it the alert would point to a page she cannot open.
+ */
+export async function approvalsAccess(fb, schoolId) {
+  const users = await fb.get('users').catch(() => null);
+  for (const u of Object.values(users && typeof users === 'object' ? users : {})) {
+    if (!u || typeof u !== 'object' || u.active === false) continue;
+    if (normalizeRole(u.role || u.userType) !== 'admin') continue;
+    const sid = String(u.schoolId || u.school || '').trim();
+    const same = sid ? sid === schoolId || (schoolId === SOCRATES_ID && ['socrates', 'default'].includes(sid.toLowerCase())) : schoolId === SOCRATES_ID;
+    if (same) return true;
+  }
+  if (schoolId !== SOCRATES_ID) {
+    const meta = await fb.get(`schools/${schoolId}/meta`).catch(() => null);
+    if (meta && String(meta.email || '').includes('@')) return true;
+  }
+  return false;
+}
+
+/** Active Head of Finance workers with a phone (worker records, this year then last year). */
+export async function headFinance(fb, schoolId, t = Date.now()) {
+  const y = eatYearNow(t);
+  const today = fomu.isoDay(t);
+  for (const yy of [y, y - 1]) {
+    const all = await fb.get(yearsPath(schoolId, yy, 'workers')).catch(() => null);
+    if (!all || typeof all !== 'object') continue;
+    const list = Object.entries(all)
+      .filter(([, w]) => HEAD_FINANCE_ROLES.includes(workerRole(w)) && !workerGone(w, today) && fomu.phoneOf(w?.profile?.phone || w?.profile?.phoneNumber))
+      .map(([id, w]) => ({ id, name: workerName(w), phone: fomu.phoneOf(w.profile.phone || w.profile.phoneNumber) }));
+    if (list.length) return list;
+  }
+  return [];
+}
+
+/** One staff SMS (purpose 'fomu'), idempotent by seed: a retry re-dispatches the same chunk, never a second SMS. */
+async function sendStaffSms(env, { schoolId, msisdn, text, ref, seed, actor }) {
+  const main = env.DB;
+  const campaignId = await uuidFromString(seed);
+  let campaign = await main.prepare('SELECT * FROM campaigns WHERE id = ?1').bind(campaignId).first();
+  if (!campaign) {
+    const cfg = await getConfig(main);
+    const mode = cfg.mode;
+    if (mode === 'live' && String(env.LIVE_ENABLED) !== 'true') return { held: 'LIVE_LOCKED' };
+    const sender = await resolveSender(env, main, cfg, schoolId, mode);
+    if (!sender.senderId) return { held: 'NO_SENDER' };
+    const bucket = bucketForMode(mode);
+    const t = Date.now();
+    const schoolName = (fomu.schoolConfig(schoolId) || {}).smsName || '';
+    const [prefixRule, sameDay, settings, used] = await Promise.all([
+      prefixRuleFor(main, schoolId, sender.senderId, mode),
+      main.prepare("SELECT COUNT(*) AS n FROM messages WHERE school_id = ?1 AND msisdn = ?2 AND created_at > ?3 AND ref LIKE 'fomufin:%' AND status NOT IN ('failed', 'rejected')").bind(schoolId, msisdn, t - DAY).first(),
+      getSchoolSettings(main, schoolId),
+      unitsUsedToday(main, schoolId, bucket),
+    ]);
+    const v = validateItems([{ phone: msisdn, text, ref }], prefixRule ? schoolPrefixes(schoolName) : null);
+    if (!v.accepted.length) return { status: v.rejected[0]?.reason || 'REJECTED' };
+    const item = v.accepted[0];
+    if (item.parts !== 1) return { status: 'NOT_ONE_PART' };
+    if (Number(sameDay?.n || 0) >= FIN_ALERT_PER_PHONE_DAY) return { status: 'PHONE_DAILY_CAP' };
+    if (used + 1 > settings.dailyLimit) return { held: 'DAILY_LIMIT' };
+    const reserveRef = `${campaignId}#0`;
+    const paid = await debit(main, { schoolId, bucket, units: 1, kind: 'reserve', ref: reserveRef, note: 'Fomu ya kujiunga (Head of Finance)', actor });
+    if (!paid.ok) return { held: 'INSUFFICIENT_BALANCE' };
+    const idemKey = await uuidFromString(`somap-sms:${campaignId}:0`);
+    try {
+      await main.batch([
+        main.prepare(`INSERT INTO campaigns (id, school_id, bucket, mode, purpose, name, sender_id, created_by, created_role, status, est_recipients, est_units, created_at, updated_at)
+          VALUES (?1, ?2, ?3, ?4, 'fomu', 'Fomu ya kujiunga • head_finance', ?5, ?6, 'fomu', 'closed', 1, 1, ?7, ?7)`).bind(campaignId, schoolId, bucket, mode, sender.senderId, actor, t),
+        main.prepare("INSERT INTO chunks (campaign_id, chunk_index, school_id, idem_key, status, units_reserved, item_count, created_at, updated_at) VALUES (?1, 0, ?2, ?3, 'reserved', 1, 1, ?4, ?4)").bind(campaignId, schoolId, idemKey, t),
+        main.prepare(`INSERT INTO messages (id, campaign_id, chunk_index, item_index, school_id, bucket, msisdn, text, text_hash, ref, units_est, status, created_at, updated_at)
+          VALUES (?1, ?2, 0, 0, ?3, ?4, ?5, ?6, ?7, ?8, 1, 'pending', ?9, ?9)`).bind(crypto.randomUUID(), campaignId, schoolId, bucket, item.msisdn, item.text, await sha256Hex(item.text), item.ref, t),
+      ]);
+    } catch (_) {
+      await credit(main, { schoolId, bucket, units: 1, kind: 'refund', ref: reserveRef, note: 'head_finance SMS already started', actor });
+    }
+    campaign = await main.prepare('SELECT * FROM campaigns WHERE id = ?1').bind(campaignId).first();
+    if (!campaign) return { held: 'CAMPAIGN_NOT_SAVED' };
+  }
+  const chunk = await loadChunk(main, campaignId, 0);
+  if (!chunk) return { held: 'NO_CHUNK' };
+  if (chunk.status === 'done' || chunk.status === 'failed') return { status: chunk.status };
+  const r = await dispatchChunk(env, { email: actor }, campaign, chunk);
+  if (r.retry) return { held: 'GATEWAY_UNKNOWN' };
+  return { status: r.status };
+}
+
+/**
+ * A parent sent an NMB reference: SMS every active Head of Finance of the school, only when the school's
+ * approvals page can be opened (approvalsAccess). The outcome is noted on the form (no phone numbers).
+ */
+export async function financeAlert(env, fb, formId) {
+  const d = db(env);
+  const f = await d.prepare('SELECT * FROM fj_forms WHERE id = ?1').bind(formId).first();
+  if (!f || f.status !== 'submitted') return { skipped: 'NOT_WAITING' };
+  const [access, people] = await Promise.all([approvalsAccess(fb, f.school_id), headFinance(fb, f.school_id)]);
+  let result;
+  if (!access) result = { status: 'NO_APPROVALS_ACCESS', sent: 0 };
+  else if (!people.length) result = { status: 'NO_HEAD_FINANCE', sent: 0 };
+  else {
+    const sms = fomu.smsFor('finance', { schoolId: f.school_id, first: f.child_first, last: f.child_last, cls: f.cls, year: f.year, ref: f.nmb_ref });
+    let sent = 0; const out = [];
+    for (const p of people) {
+      const args = { schoolId: f.school_id, msisdn: p.phone, text: sms.text, ref: `fomufin:${f.id}`, seed: `somap-fomu-fin:${f.id}:${f.submitted_at}:${p.phone}`, actor: 'auto:fomu-finance' };
+      let r = await sendStaffSms(env, args).catch((err) => ({ held: 'ERROR', message: String(err && err.message || err) }));
+      for (const ms of QUICK_RETRY_MS) {
+        if (!r || !QUICK_RETRY.includes(r.held)) break;
+        await new Promise((res) => setTimeout(res, ms));
+        r = await sendStaffSms(env, args).catch((err) => ({ held: 'ERROR', message: String(err && err.message || err) }));
+      }
+      if (r && !r.held && !['REJECTED', 'NOT_ONE_PART', 'PHONE_DAILY_CAP', 'failed'].includes(r.status)) sent += 1;
+      out.push(r && (r.held || r.status));
+    }
+    result = { status: sent ? 'SENT' : 'NOT_SENT', sent, to: people.length, detail: out };
+  }
+  const data = parseJson(f.data || '{}', {});
+  data.financeAlert = { at: Date.now(), status: result.status, sent: result.sent || 0 };
+  await d.prepare("UPDATE fj_forms SET data = ?2 WHERE id = ?1 AND status = 'submitted'").bind(f.id, JSON.stringify(data)).run().catch(() => null);
+  return result;
 }
 
 /** SMS units an office user would spend now, and whether the wallet has them (shown before sending). */
@@ -271,6 +430,7 @@ function viewOf(f, files, { office = false, desk = false } = {}) {
     Object.assign(out, { key: f.key, link: 'https://' + fomu.linkFor(f.key), createdBy: f.created_by, decidedBy: f.decided_by || '', decisionNote: f.decision_note || '', joinedAt: f.joined_at || null, studentKey: f.student_key || '', views: Number(f.views || 0), smsPending: f.sms_pending || '' });
     out.phone = desk ? out.phoneMasked : fomu.localPhone(f.phone);
   }
+  if (!office && out.data && out.data.financeAlert) { out.data = { ...out.data }; delete out.data.financeAlert; }
   if (desk && out.data && out.data.health) out.data = { ...out.data, health: { has: out.data.health.has, problem: out.data.health.has === 'yes' ? '(siri — ofisi ya admin)' : '' } };
   return out;
 }
@@ -323,6 +483,7 @@ async function startShared(env, request, body, fb, ctx) {
   if (!first || !last) throw new HttpError(400, 'BAD_NAME', 'Andika jina la kwanza na la mwisho la mtoto.', 'Child names required.');
   if (!phone) throw new HttpError(400, 'BAD_PHONE', 'Namba ya simu si sahihi. Mfano: 0712 345 678.', 'Phone invalid.');
   const year = fomu.joiningYear(t);
+  const helperP = helperFor(fb, schoolId, t); // read while the guards run
   const who = await ipHash(request);
   const phoneHash = await sha256Hex(`fj|${schoolId}|${phone}`);
   if (!(await bump(d, `ip:${who}`, HOUR, LIMITS.ipPerHour, t)) || !(await bump(d, `ipd:${who}`, DAY, LIMITS.ipPerDay, t))) {
@@ -339,10 +500,11 @@ async function startShared(env, request, body, fb, ctx) {
   if ((mine || []).length >= LIMITS.phoneOpenPerYear) throw new HttpError(429, 'TOO_MANY', 'Namba hii ina fomu nyingi tayari. Wasiliana na ofisi ya shule.', 'Rate limited (phone/year).');
   if (!(await bump(d, `ph:${phoneHash}`, DAY, LIMITS.phonePerDay, t))) throw new HttpError(429, 'TOO_MANY', 'SMS zimeshatumwa kwa namba hii leo. Jaribu kesho.', 'Rate limited (phone).');
   if (!(await bump(d, `shared:${schoolId}`, DAY, LIMITS.sharedPerDay, t))) throw new HttpError(429, 'TOO_MANY', 'Fomu za leo zimejaa. Jaribu kesho au wasiliana na ofisi.', 'Rate limited (school/day).');
-  const helper = await findHelper(fb, schoolId, t).catch(() => null);
+  const helper = await helperP;
   const id = await createRow(d, { schoolId, year, cls, source: 'shared', first, last, phone, phoneHash, referral: s(body.referral, 40), helper, by: 'public', role: 'parent', t });
-  await d.prepare('INSERT INTO fj_stats (school_id, year, starts) VALUES (?1, ?2, 1) ON CONFLICT(school_id, year) DO UPDATE SET starts = starts + 1').bind(schoolId, year).run();
-  await queueSms(env, id, 'link:1', 'public:fomu', ctx);
+  const stats = d.prepare('INSERT INTO fj_stats (school_id, year, starts) VALUES (?1, ?2, 1) ON CONFLICT(school_id, year) DO UPDATE SET starts = starts + 1').bind(schoolId, year).run().catch(() => null);
+  const send = queueSms(env, id, 'link:1', 'public:fomu', ctx);
+  if (ctx && ctx.waitUntil) { ctx.waitUntil(Promise.all([stats, send])); } else { await Promise.all([stats, send]); }
   return generic();
 }
 
@@ -435,7 +597,7 @@ async function childClash(d, f, data) {
   return { possible };
 }
 
-async function submitForm(env, request, body, ctx) {
+async function submitForm(env, request, body, ctx, fb) {
   const f = await formByKey(env, request, String(body.k || ''), ctx);
   assertDraft(f);
   const d = db(env);
@@ -469,6 +631,10 @@ async function submitForm(env, request, body, ctx) {
     if (/UNIQUE/i.test(String(err && err.message))) throw new HttpError(409, 'REF_USED', `Namba hii ya kumbukumbu imeshatumika kwenye fomu nyingine.${call}`, 'Reference already used.');
     throw err;
   }
+  if (fb) {
+    const alert = financeAlert(env, fb, f.id).catch(() => null);
+    if (ctx && ctx.waitUntil) ctx.waitUntil(alert); else await alert;
+  }
   return json({ ok: true, status: 'submitted' }, 200, PUBLIC_HEADERS);
 }
 
@@ -492,6 +658,7 @@ async function officeCreate(env, staff, body, fb, ctx) {
   const year = fomu.joiningYear(t);
   if (body.year && Number(body.year) !== year) throw new HttpError(409, 'YEAR_CHANGED', `Fomu za sasa ni za mwaka ${year}. Fungua ukurasa upya.`, 'Joining year changed.');
   const phoneHash = await sha256Hex(`fj|${staff.schoolId}|${phone}`);
+  const helperP = helperFor(fb, staff.schoolId, t); // read while the checks run
   const existing = await d.prepare("SELECT id, form_no, status, child_first, child_last FROM fj_forms WHERE school_id = ?1 AND year = ?2 AND phone_hash = ?3 AND status != 'expired'")
     .bind(staff.schoolId, year, phoneHash).all();
   const dup = (existing.results || []).find((r) => fomu.upperName(r.child_first) === fomu.upperName(first) && fomu.upperName(r.child_last) === fomu.upperName(last));
@@ -502,7 +669,7 @@ async function officeCreate(env, staff, body, fb, ctx) {
     const w = await walletCheck(env, staff.schoolId);
     if (w.balance < 1) throw new HttpError(402, 'INSUFFICIENT_BALANCE', `Salio la SMS halitoshi (salio ${w.balance}). Wasiliana na SoMAp kununua SMS.`, 'No SMS credit.', { balance: w.balance });
   }
-  const helper = await findHelper(fb, staff.schoolId, t).catch(() => null);
+  const helper = await helperP;
   const id = await createRow(d, { schoolId: staff.schoolId, year, cls, source: assisted ? 'assisted' : 'office', first, last, phone, phoneHash, referral: '', helper, by: staff.email, role: staff.role, t });
   const sms = assisted ? null : await queueSms(env, id, 'link:1', staff.email, ctx);
   const f = await d.prepare('SELECT * FROM fj_forms WHERE id = ?1').bind(id).first();
@@ -630,7 +797,7 @@ export async function handleFomu(request, env, ctx, fb, url, path, method) {
     const body = await readJson(request, 65536);
     if (path === '/fj/start') return startShared(env, request, body, fb, ctx);
     if (path === '/fj/save') return saveForm(env, request, body, ctx);
-    return submitForm(env, request, body, ctx);
+    return submitForm(env, request, body, ctx, fb);
   }
   if (path.startsWith('/fj/office/')) {
     const body = method === 'POST' ? await readJson(request, 65536) : {};

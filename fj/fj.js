@@ -43,15 +43,19 @@
 
   // ------------------------------------------------------------------ crest (for the page and the PDF)
   let crest = null;
+  let crestReady = null;
   function loadCrest() {
     const img = $('crest');
-    const done = () => {
-      try {
-        const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
-        c.getContext('2d').drawImage(img, 0, 0); crest = { url: c.toDataURL('image/jpeg', 0.92), w: img.naturalWidth, h: img.naturalHeight };
-      } catch (_) { crest = null; }
-    };
-    if (img.complete && img.naturalWidth) done(); else img.onload = done;
+    crestReady = new Promise((resolve) => {
+      const done = () => {
+        try {
+          const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+          c.getContext('2d').drawImage(img, 0, 0); crest = { url: c.toDataURL('image/jpeg', 0.92), w: img.naturalWidth, h: img.naturalHeight };
+        } catch (_) { crest = null; }
+        resolve(crest);
+      };
+      if (img.complete && img.naturalWidth) done(); else { img.onload = done; img.onerror = () => resolve(null); }
+    });
   }
 
   // ------------------------------------------------------------------ information cards
@@ -174,7 +178,7 @@
         ${f.head ? `<p class="note">Maoni ya Mwalimu Mkuu: <b>${f.head.decision === 'kubaliwa' ? 'Amekubaliwa' : 'Hajakubaliwa'}</b>${f.head.remark ? ` — ${esc(f.head.remark)}` : ''}</p>` : ''}</section>`;
     }
     $('app').innerHTML = `${ribbon(f)}${banner}${summary(f)}`;
-    const b = $('pdfBtn'); if (b) b.onclick = () => pdf(b);
+    const b = $('pdfBtn'); if (b) { b.onclick = () => pdf(b); setTimeout(warmPdf, 0); }
   }
   function summary(f) {
     const d = f.data || {}; const c = d.child || {}; const p = d.parent || {}; const ch = d.choices || {}; const h = d.health || {};
@@ -222,10 +226,10 @@
         <label class="tick"><input type="checkbox" id="cConfirm"${d.classConfirmed ? ' checked' : ''}> Nimehakikisha: mtoto ataanza <b>${esc(C.classLong(cls))}</b> mwaka <b>${f.year}</b>.</label>`;
     }
     if (S.step === 2) {
-      const age = C.ageOn(c.dob, f.year); const note = C.ageNote(cls, age);
+      const age = C.ageOn(c.dob, f.year);
       return `<h3>Taarifa za mtoto</h3>${input('chFirst', 'Jina la kwanza *', c.first, 'maxlength="40" autocomplete="off"')}${input('chMiddle', 'Jina la kati', c.middle, 'maxlength="40" autocomplete="off"')}${input('chLast', 'Jina la mwisho *', c.last, 'maxlength="40" autocomplete="off"')}
         <label class="lbl">Jinsia *</label>${choice('gender', c.gender, [['M', 'Mvulana'], ['F', 'Msichana']])}
-        ${input('chDob', 'Tarehe ya kuzaliwa *', c.dob, `type="date" max="${f.year}-01-01" min="${f.year - 18}-01-01"`)}<p class="note" id="ageNote">${age !== null ? `Umri tarehe 1 Januari ${f.year}: miaka ${age}. ` : ''}${esc(note)}</p>
+        ${input('chDob', 'Tarehe ya kuzaliwa *', c.dob, `type="date" max="${f.year}-01-01" min="${f.year - 18}-01-01"`)}<p class="note" id="ageNote">${age !== null ? `Umri tarehe 1 Januari ${f.year}: miaka ${age}.` : ''}</p>
         ${input('chCert', 'Namba ya cheti cha kuzaliwa', c.birthCert, 'maxlength="40"')}${input('chRes', 'Makazi (mtaa / kata) *', c.residence, 'maxlength="120"')}
         ${input('chPrev', 'Shule aliyosoma awali (kama ipo)', c.prevSchool, 'maxlength="80"')}${input('chPrevCls', 'Darasa alilofikia huko', c.prevClass, 'maxlength="30"')}
         ${photoBox('child_photo', 'Picha ya pasipoti ya mtoto', true)}`;
@@ -304,7 +308,7 @@
     document.querySelectorAll('input[name="plan"]').forEach((r) => { r.onchange = () => { S.data.choices.plan = r.value; document.querySelectorAll('.plan').forEach((l) => l.classList.toggle('on', l.contains(r) && r.checked)); S.dirty = true; }; });
     document.querySelectorAll('input[type="file"][data-kind]').forEach((inp) => { inp.onchange = () => upload(inp); });
     const dob = $('chDob');
-    if (dob) dob.onchange = () => { const age = C.ageOn(dob.value, S.form.year); $('ageNote').textContent = `${age !== null ? `Umri tarehe 1 Januari ${S.form.year}: miaka ${age}. ` : ''}${C.ageNote(S.cls || S.form.cls, age)}`; };
+    if (dob) dob.onchange = () => { const age = C.ageOn(dob.value, S.form.year); $('ageNote').textContent = age !== null ? `Umri tarehe 1 Januari ${S.form.year}: miaka ${age}.` : ''; };
     const cls = $('cCls');
     if (cls) cls.onchange = () => { collect(); S.data.classConfirmed = false; renderWizard(); };
     const stop = $('oStop');
@@ -395,17 +399,49 @@
   // ------------------------------------------------------------------ PDF
   async function fileUrl(kind) {
     try {
-      const r = await fetch(`${W}/fj/file?k=${KEY}&kind=${kind}`, { cache: 'no-store' });
-      if (!r.ok) return null;
-      const b = await r.blob();
+      // index.html already started the photo downloads for an approved form (window.__fjPh)
+      const early = window.__fjPh && window.__fjPh[kind.replace('_photo', '')];
+      if (early && window.__fjPh) delete window.__fjPh[kind.replace('_photo', '')];
+      let b = early ? await early : null;
+      if (!b) {
+        const r = await fetch(`${W}/fj/file?k=${KEY}&kind=${kind}`, { cache: 'no-store' });
+        if (!r.ok) return null;
+        b = await r.blob();
+      }
       return await new Promise((res) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => res(null); fr.readAsDataURL(b); });
     } catch (_) { return null; }
+  }
+  // Speed: once the approved form is on screen, the PDF libraries and photos are fetched and the
+  // document is built while the parent reads, so "Pakua fomu" only has to save it.
+  let pdfReady = null;
+  let hurry = null; // a tap does not wait for an idle moment
+  const tapped = new Promise((resolve) => { hurry = resolve; });
+  const idle = () => Promise.race([tapped, new Promise((resolve) => (window.requestIdleCallback ? requestIdleCallback(() => resolve(), { timeout: 1500 }) : setTimeout(resolve, 300)))]);
+  /** shared/fomu_pdf.js is not part of the first page load (drafts never need it): loaded here for an approved form. */
+  function pdfScript() {
+    if (window.SomapFomuPdf) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const e = document.createElement('script'); e.src = '../shared/fomu_pdf.js'; e.async = true;
+      e.onload = () => resolve(); e.onerror = () => reject(new Error('PDF haikupakiwa'));
+      document.head.appendChild(e);
+    });
+  }
+  function warmPdf() {
+    if (pdfReady) return pdfReady;
+    const form = S.form;
+    pdfReady = (async () => {
+      const [, child, parent] = await Promise.all([pdfScript().then(() => window.SomapFomuPdf.ensureLibs()), form.files.child ? fileUrl('child_photo') : null, form.files.parent ? fileUrl('parent_photo') : null, crestReady]);
+      await idle();
+      return window.SomapFomuPdf.build(form, { crest, child, parent, key: KEY });
+    })();
+    pdfReady.catch(() => { pdfReady = null; });
+    return pdfReady;
   }
   async function pdf(btn) {
     const old = btn.textContent; btn.disabled = true; btn.textContent = 'Inaandaa PDF…';
     try {
-      const [, child, parent] = await Promise.all([window.SomapFomuPdf.ensureLibs(), S.form.files.child ? fileUrl('child_photo') : null, S.form.files.parent ? fileUrl('parent_photo') : null]);
-      const doc = window.SomapFomuPdf.build(S.form, { crest, child, parent, key: KEY });
+      hurry();
+      const doc = await warmPdf();
       doc.save(window.SomapFomuPdf.fileName(S.form));
       btn.textContent = '✓ Imepakuliwa';
     } catch (err) { toast('PDF imeshindwa. Jaribu tena.', true); btn.textContent = old; }
@@ -416,7 +452,7 @@
   async function reload() {
     const r = await api('GET', `/fj?k=${KEY}`);
     if (!r.ok) return fail(r);
-    S.form = r.data.form; S.data = null; renderForm();
+    S.form = r.data.form; S.data = null; pdfReady = null; renderForm();
   }
   function fail(r) {
     const gone = r.status === 404;

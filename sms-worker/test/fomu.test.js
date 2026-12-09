@@ -339,3 +339,59 @@ test('only switched-on schools; the Mawasiliano purpose "fomu" exists', async ()
   assert.equal(st.status, 200, JSON.stringify(st.data));
   assert.equal(w.env.DB.one('SELECT purpose FROM campaigns WHERE id = ?', st.data.campaignId).purpose, 'fomu');
 });
+
+// ------------------------------------------------------------------ Head of Finance alert + approvals.html access
+const HF = '-HeadFinanceW3z';
+async function submitAndWait(w, key, ref) {
+  // like fillAndSubmit, but waits for the work the Worker hands to ctx.waitUntil (the alert)
+  const up = await pub(w, 'POST', `/fj/file?k=${key}&kind=child_photo`, new Uint8Array([255, 216, 255, 1, 2, 3]));
+  assert.equal(up.status, 200, JSON.stringify(up.data));
+  assert.equal((await pub(w, 'POST', '/fj/save', { k: key, data: FULL() })).status, 200);
+  const later = [];
+  const res = await worker.fetch(new Request('https://w.test/fj/submit', { method: 'POST', headers: { 'CF-Connecting-IP': '10.9.9.9', 'content-type': 'application/json' },
+    body: JSON.stringify({ k: key, nmbRef: ref, paidDate: fomu.isoDay(Date.now()), data: FULL() }) }), w.env, { waitUntil(p) { later.push(p); } });
+  await Promise.all(later);
+  return { status: res.status, data: await res.json() };
+}
+function addHeadFinance(w, profile = {}) {
+  const v = { profile: { role: 'head_finance', fullNameUpper: 'REHEMA TEST', phone: '0755444555', active: true, ...profile } };
+  w.rtdb[`years/${Y}/workers`] = { ...w.rtdb[`years/${Y}/workers`], [HF]: v };
+  w.rtdb[`years/${Y}/workers/${HF}`] = v;
+}
+const finSms = (w) => w.env.DB.rows("SELECT msisdn, text, status FROM messages WHERE ref LIKE 'fomufin:%'");
+
+test('Head of Finance alert: a submitted reference SMSes the active head_finance when approvals.html can be opened', async () => {
+  const w = await world();
+  addHeadFinance(w);
+  w.rtdb.users = { 'admin_socrates@example_com': { role: 'admin', schoolId: '' } };
+  const f = await createForm(w);
+  const r = await submitAndWait(w, f.key, 'FT2634-0XKQ12');
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const sms = finSms(w);
+  assert.equal(sms.length, 1);
+  assert.equal(sms[0].msisdn, '255755444555');
+  assert.match(sms[0].text, /^Socrates School: Fomu ya kujiunga ya NEEMA MOLLEL Darasa la 1 imelipiwa, NMB Ref FT2634-0XKQ12\. Thibitisha: somapv2i\.com\/Todashboardhtml\/approvals\.html$/);
+  assert.equal(smsCore.countSmsParts(sms[0].text).parts, 1);
+  const view = await office(w, 'GET', `/fj/office/form?school=${SOC}&id=${f.id}`);
+  assert.deepEqual({ status: view.data.form.data.financeAlert.status, sent: view.data.form.data.financeAlert.sent }, { status: 'SENT', sent: 1 });
+  const parentView = await pub(w, 'GET', `/fj?k=${f.key}`);
+  assert.equal(parentView.data.form.data.financeAlert, undefined, 'the parent never sees the alert note');
+});
+
+test('Head of Finance alert: no SMS without approvals.html access, and none to a head_finance who has left', async () => {
+  const w = await world();
+  addHeadFinance(w);
+  w.rtdb.users = { 'teacher@example_com': { role: 'teacher', schoolId: '' }, 'other@example_com': { role: 'admin', schoolId: 'mnyore-academy-dampo-map' } };
+  const f = await createForm(w);
+  assert.equal((await submitAndWait(w, f.key, 'REFA1234')).status, 200);
+  assert.equal(finSms(w).length, 0, 'no admin login for this school: approvals.html cannot be opened');
+  const view = await office(w, 'GET', `/fj/office/form?school=${SOC}&id=${f.id}`);
+  assert.equal(view.data.form.data.financeAlert.status, 'NO_APPROVALS_ACCESS');
+
+  const w2 = await world();
+  addHeadFinance(w2, { exitDate: '2025-06-01' });
+  w2.rtdb.users = { 'admin_socrates@example_com': { role: 'admin', schoolId: '' } };
+  const f2 = await createForm(w2);
+  assert.equal((await submitAndWait(w2, f2.key, 'REFB1234')).status, 200);
+  assert.equal(finSms(w2).length, 0, 'a head_finance who has left gets nothing');
+});
