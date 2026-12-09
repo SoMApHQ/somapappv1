@@ -37,6 +37,7 @@ export const FILE_KINDS = { child_photo: 400000, parent_photo: 400000, medical: 
 const FILE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
 const SECRETARY_ROLES = ['secretary', 'katibu'];
 const OFFICE_ROLES = ['admin', 'accountant', 'head_teacher', 'secretary'];
+const OFFICE_KINDS = ['approved', 'rejected'];
 export const LIMITS = { ipPerHour: 5, ipPerDay: 15, phonePerDay: 2, phoneOpenPerYear: 4, sharedPerDay: 150, deskPerDay: 40, smsPerPhoneDay: 4, resendPerDay: 2 };
 const MAX_TRIES = 6;
 
@@ -219,7 +220,9 @@ export async function sendPending(env, formId, actor = 'auto:fomu') {
     const v = validateItems([{ phone: f.phone, text: sms.text, ref: `fomu:${f.id}:${kind}` }], prefixRule ? schoolPrefixes(schoolName) : null);
     if (!v.accepted.length) return clear(v.rejected[0]?.reason || 'REJECTED');
     const item = v.accepted[0];
-    if (Number(sameDay?.n || 0) >= LIMITS.smsPerPhoneDay) return clear('PHONE_DAILY_CAP');
+    // The per-phone cap stops strangers spamming a number through the public link. The office's own
+    // answer (approved = the PDF link, the end result; rejected) always goes.
+    if (!OFFICE_KINDS.includes(kind) && Number(sameDay?.n || 0) >= LIMITS.smsPerPhoneDay) return clear('PHONE_DAILY_CAP');
     if (used + 1 > settings.dailyLimit) return hold('DAILY_LIMIT');
     const ref = `${campaignId}#0`;
     const paid = await debit(main, { schoolId: f.school_id, bucket, units: item.parts, kind: 'reserve', ref, note: `Fomu ya kujiunga (${kind})`, actor });

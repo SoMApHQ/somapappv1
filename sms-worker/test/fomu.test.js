@@ -470,3 +470,20 @@ test('Head of Finance alert: nothing from 21:00 to 06:00; held alerts go at 06:0
   assert.equal(sms[0].text, 'Socrates School: Fomu ya kujiunga ya ALFAJIRI MOLLEL Darasa la 1 imelipiwa. Idhini 5 zinasubiri: somapv2i.com/Todashboardhtml/approvals.html');
   assert.equal(smsCore.countSmsParts(sms[0].text).parts, 1);
 });
+
+test('the approval SMS (PDF link) always reaches the parent, even after the daily per-phone cap', async () => {
+  const w = await world();
+  const f = await createForm(w);
+  assert.equal((await fillAndSubmit(w, f.key)).status, 200);
+  // the parent's phone already had 4 fomu SMS in the last 24 hours (other forms, resends)
+  const msisdn = fomu.phoneOf(PHONE);
+  for (let i = 0; i < 4; i++) {
+    w.env.DB.sqlite.prepare(`INSERT INTO messages (id, campaign_id, chunk_index, item_index, school_id, bucket, msisdn, text, text_hash, ref, units_est, status, created_at, updated_at)
+      VALUES (?, 'c', 0, ?, ?, 'test', ?, 't', 'h', ?, 1, 'queued', ?, ?)`).run('m' + i, i, SOC, msisdn, `fomu:other${i}:link`, Date.now(), Date.now());
+  }
+  const ok = await office(w, 'POST', '/fj/office/decide', { body: { schoolId: SOC, id: f.id, action: 'approve', approverName: 'Admin Test' } });
+  assert.equal(ok.status, 200, JSON.stringify(ok.data));
+  const pakua = smsTexts(w).filter((m) => m.ref === `fomu:${f.id}:approved`);
+  assert.equal(pakua.length, 1, 'the Pakua SMS was sent');
+  assert.match(pakua[0].text, /imethibitishwa\. Pakua hapa: somapv2i\.com\/fj\/\?k=/);
+});

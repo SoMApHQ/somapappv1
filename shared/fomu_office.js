@@ -22,6 +22,22 @@
   const esc = (s) => String(s === null || s === undefined ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const STATUS = { draft: ['Rasimu — haijalipiwa', '#8a6d1d', '#fbf1d6'], submitted: ['Inasubiri uthibitisho', '#1d4291', '#e8eefb'], approved: ['Imethibitishwa', '#13795b', '#e3f4ec'], joined: ['Amejiunga', '#0a1a3f', '#e6e9f2'], expired: ['Imeisha muda', '#6b7280', '#f1f1f1'] };
 
+  /** The PDF maker (and the fee rules it reads), loaded here when the page did not include it. */
+  function script(src, ready) {
+    if (ready()) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const e = document.createElement('script'); e.src = src; e.async = false;
+      e.onload = () => resolve(); e.onerror = () => reject(new Error('PDF haijapakiwa. Jaribu tena.'));
+      document.head.appendChild(e);
+    });
+  }
+  async function pdfMaker() {
+    if (root.SomapFomuPdf) return;
+    const at = (f) => (ME ? new URL(f, ME).href : '../shared/' + f);
+    await Promise.all([script(at('ada_fees.js'), () => Boolean(root.SomapAdaFees)), script(at('ada_core.js'), () => Boolean(root.SomapAdaCore))]);
+    await script(at('fomu_pdf.js'), () => Boolean(root.SomapFomuPdf));
+  }
+
   // ------------------------------------------------------------------ network
   async function token() {
     const auth = root.firebase && root.firebase.auth ? root.firebase.auth() : null;
@@ -246,7 +262,7 @@
             if (a === 'remark') { await api.remark({ id, decision: wrap.querySelector('[data-hd]').value, remark: wrap.querySelector('[data-hr]').value }); m.className = 'fjo-msg good'; m.textContent = 'Maoni yamehifadhiwa.'; }
             if (a === 'resend') { const r = await api.resend({ id }); m.className = 'fjo-msg good'; m.textContent = r.sms && (r.sms.status === 'done' || r.sms.sent) ? 'SMS imetumwa tena.' : 'SMS itajaribiwa tena hivi karibuni.'; }
             if (a === 'pdf') {
-              if (!root.SomapFomuPdf) throw new Error('PDF haijapakiwa kwenye ukurasa huu.');
+              await pdfMaker();
               await root.SomapFomuPdf.ensureLibs();
               const doc = root.SomapFomuPdf.build(f, { crest: await crest(), child: photos[0], parent: photos[1], key: f.key });
               doc.save(root.SomapFomuPdf.fileName(f)); m.className = 'fjo-msg good'; m.textContent = 'PDF imepakuliwa.';
