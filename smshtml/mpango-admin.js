@@ -125,16 +125,28 @@
       : `<span style="color:var(--ok);font-weight:700">&#10003; Kila ujumbe ni SMS 1 (mrefu zaidi herufi ${longest.length}/160).</span>`;
     const units = fams.length;
     const enough = units <= balance();
+    // SMS that may follow the first one: one confirmation (or rejection) per child whose class has a plan
+    // needing approval, plus the Head of Finance alerts (at most 4 a day until choosing closes).
+    const now = Date.now();
+    const table = FEES.forYear(state.year);
+    const needApproval = state.kids.filter((k) => !k.phones.length ? false : (PC.optionsFor(table, k.cls, now) || { options: [] }).options.some((o) => o.id !== 'early' && o.id !== (PC.optionsFor(table, k.cls, now) || {}).defaultId)).length;
+    const days = Math.max(0, Math.ceil((PC.closeOf(state.year).ms - now) / 86400000));
+    const alerts = Math.min(days, 60) * PC.ALERT.perDay;
+    const worst = units + needApproval + alerts;
+    const typical = units + Math.round(needApproval * 0.3) + Math.min(alerts, days * 2);
     const lim = state.me.limits || {};
     const dayOk = !lim.dailyLimit || (Number(lim.usedToday || 0) + units <= Number(lim.dailyLimit));
     const open = PC.isOpen(FEES.forYear(state.year), Date.now());
     $('dryStats').innerHTML = [
       stat('Ujumbe', fmt(units)), stat('SMS zitakazotumika', fmt(units), 'gold'),
       stat('Salio la SMS', fmt(balance()), enough ? 'ok' : 'bad'), stat('Leo / kikomo', `${fmt(lim.usedToday || 0)} / ${fmt(lim.dailyLimit || 0)}`, dayOk ? '' : 'bad'),
+      stat('SMS za kufuata (hadi)', fmt(needApproval + alerts)), stat('Jumla mbaya zaidi', fmt(worst), worst <= balance() ? 'ok' : 'bad'),
     ].join('');
+    $('costNote').innerHTML = `SMS za kwanza: <b>${fmt(units)}</b>. Zinazoweza kufuata: uthibitisho/kukataliwa hadi <b>${fmt(needApproval)}</b> (mtoto mmoja = SMS 1, kama kila mzazi atachagua mpango unaohitaji idhini) na tahadhari za Mkuu wa Fedha hadi <b>${fmt(alerts)}</b> (4 kwa siku, siku ${fmt(days)} mpaka kufunga). Kwa kawaida jumla ni karibu <b>${fmt(typical)}</b>; mbaya zaidi <b>${fmt(worst)}</b>.`;
     const msgs = [];
     if (!open) msgs.push(['bad', `Muda wa kuchagua umekwisha (${PC.closeOf(state.year).text}).`]);
     if (tooLong) msgs.push(['bad', 'Kuna ujumbe unaozidi SMS 1.']);
+    if (enough && worst > balance()) msgs.push(['warn', `Salio (${fmt(balance())}) linatosha SMS za kwanza, lakini si SMS zote zinazoweza kufuata (hadi ${fmt(worst)}). Ongeza salio ili uthibitisho wa wazazi usikwame.`]);
     if (!enough) msgs.push(['bad', `Salio halitoshi: unahitaji SMS ${fmt(units)}, salio ni ${fmt(balance())}. Hakuna kitakachotumwa (hatutumi nusu).`]);
     if (!dayOk) msgs.push(['bad', `Kikomo cha leo ni SMS ${fmt(lim.dailyLimit)}; zimeshatumika ${fmt(lim.usedToday)}.`]);
     if (!state.me.canSend) msgs.push(['warn', 'Shule haina jina la mtumaji linaloruhusiwa kwa sasa; huwezi kutuma.']);
@@ -164,9 +176,12 @@
   async function preview() {
     const k = state.chosen; if (!k) return;
     try {
-      const r = await svc.createPlanLinks(SOCRATES, { year: state.year, preview: true, families: [payload({ msisdn: core.normalizeTzPhone(TEST_NUMBER).msisdn, children: [k] }, 'preview:' + k.studentId)] });
+      // A preview link stores nothing and sends nothing; the Worker only needs a valid number as its reference.
+      const r = await svc.createPlanLinks(SOCRATES, { year: state.year, preview: true, families: [payload({ msisdn: core.normalizeTzPhone(TEST_NUMBER).msisdn, children: [k] }, TEST_NUMBER)] });
       const url = `../mp/?k=${r.keys[0].key}`;
       $('previewFrame').src = url; $('phoneFrame').hidden = false;
+      $('previewOpen').href = url; $('previewOpen').hidden = false;
+      $('result').innerHTML = `<div class="alert ok">Hakikisho la ${esc(k.name)}: ukurasa halisi wa mzazi. Hakuna SMS iliyotumwa; chaguo halihifadhiwi. Kiungo kinaisha baada ya saa 2.</div>`;
     } catch (err) { $('result').innerHTML = `<div class="alert bad">${esc(err.message || err)}</div>`; }
   }
   async function testSend() {
