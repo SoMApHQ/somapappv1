@@ -8,6 +8,7 @@
 // Usage:
 //   node tests/finance-page-snapshot.cjs --root <repo dir> --cache <dir> --year 2026 --out <file.json>
 //     [--school socrates-school] [--page finance.html]
+//     [--auth <ID token>]  after the database lock: a logged-in staff user's Firebase ID token
 //     [--eval <file.js>]  an expression run in the page once it is ready (for interaction tests)
 // Compare two outputs:
 //   node tests/finance-page-snapshot.cjs --compare a.json b.json
@@ -148,7 +149,9 @@ function startServer(root, cacheDir) {
             res.end(JSON.stringify(v === undefined ? null : v));
             return;
           }
-          const r = await fetch(`${DB_URL}/${p.split('/').map(encodeURIComponent).join('/')}.json`);
+          // After the database lock: --auth <Firebase ID token of a logged-in staff user> (read-only use).
+          const auth = arg('auth') || process.env.SOMAP_ID_TOKEN || '';
+          const r = await fetch(`${DB_URL}/${p.split('/').map(encodeURIComponent).join('/')}.json${auth ? '?auth=' + encodeURIComponent(auth) : ''}`);
           if (!r.ok) throw new Error('GET ' + p + ' ' + r.status);
           fs.writeFileSync(file, await r.text());
           fetched.live++;
