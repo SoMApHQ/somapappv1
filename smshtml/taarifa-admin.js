@@ -172,7 +172,43 @@
       $('sendResult').innerHTML = `<div class="alert ${rep.sent && !rep.stoppedBy ? 'ok' : 'warn'}">Zimetumwa ${fmt(rep.sent)} · zimeshindwa ${fmt(rep.failed)} · zimekataliwa ${fmt(rep.rejected)} · SMS ${fmt(rep.unitsUsed)}</div>`;
     } catch (err) { $('sendResult').innerHTML = `<div class="alert bad">${esc(err.message || err)}</div>`; } finally { state.sending = false; recompute(); }
   }
+  // ------------------------------------------------------------------ ratiba
+  const localInput = (ms) => new Date(ms + 3 * 3600 * 1000).toISOString().slice(0, 16);
+  const fromLocal = (v) => Date.parse(v + ':00+03:00');
+  const todayAt = (h) => { const n = new Date(Date.now() + 3 * 3600 * 1000); return Date.UTC(n.getUTCFullYear(), n.getUTCMonth(), n.getUTCDate(), h) - 3 * 3600 * 1000; };
+  async function loadSched() {
+    try {
+      const r = await svc.ratibaList(state.schoolId);
+      const mine = (r.jobs || []).filter((j) => j.kind === 'statement').slice(0, 6);
+      $('stList').innerHTML = mine.length ? mine.map((j) => `• ${esc(j.title)}: ${new Date(j.send_at).toLocaleString('en-GB', { timeZone: 'Africa/Dar_es_Salaam' })} · <b>${esc(j.status)}</b>${j.hold_reason ? ' (' + esc(j.hold_reason) + ')' : ''}${j.needs_ok ? ' · OK: ' + (j.ok_at ? 'ndiyo' : 'bado') : ''} · SMS ${j.sent_count}/${j.messages_total}`).join('<br>') : 'Hakuna ratiba ya taarifa bado.';
+    } catch (_) { /* keep */ }
+  }
+  async function prepareLinks() {
+    const fams = state.families.filter((f) => f.children.length);
+    if (!window.confirm(`Andaa viungo vya taarifa kwa familia ${fmt(fams.length)} (mwaka ${state.year}). Hakuna SMS itakayotumwa.`)) return;
+    $('linksBtn').disabled = true;
+    try {
+      for (let i = 0; i < fams.length; i += LINK_CHUNK) await svc.createStatementLinks(state.schoolId, { year: state.year, families: fams.slice(i, i + LINK_CHUNK).map((f) => payload(f)) });
+      $('sendResult').innerHTML = `<div class="alert ok">Viungo vya familia ${fmt(fams.length)} viko tayari. Hakuna SMS iliyotumwa.</div>`;
+    } catch (err) { $('sendResult').innerHTML = `<div class="alert bad">${esc(err.message || err)}</div>`; } finally { $('linksBtn').disabled = false; }
+  }
+  async function scheduleStatement() {
+    const at = fromLocal($('stAt').value); const testBy = $('stTest').value ? fromLocal($('stTest').value) : null;
+    const hours = Math.max(1, Math.min(48, Number($('stAge').value) || 2));
+    if (!(at > Date.now())) { window.alert('Chagua saa ijayo.'); return; }
+    if (!window.confirm(`Panga taarifa ya malipo ${state.year}\nSaa: ${new Date(at).toLocaleString('en-GB', { timeZone: 'Africa/Dar_es_Salaam' })}\nWapokeaji: ${$('stFilter').value === 'overdue' ? 'wanaodaiwa sasa' : 'wote wenye salio'}\nMasharti: OK yako; ${testBy ? 'jaribio la Shabani kabla ya ' + new Date(testBy).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Dar_es_Salaam' }) + '; ' : ''}hesabu zisizozidi saa ${hours}.\n\nKumbuka: "Andaa viungo" kwanza. Endelea?`)) return;
+    try {
+      await svc.ratibaCreate(state.schoolId, { kind: 'statement', sendAt: at, title: `Taarifa ya malipo ${state.year} (${new Date(at).toLocaleString('en-GB', { timeZone: 'Africa/Dar_es_Salaam', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })})`, year: state.year, filter: $('stFilter').value, maxAgeMs: hours * 3600 * 1000, needsOk: true, cond: testBy ? { testPassedBefore: testBy } : null });
+      loadSched();
+    } catch (err) { window.alert(err.message || err); }
+  }
+
   function wire() {
+    $('stAt').value = localInput(todayAt(17) > Date.now() ? todayAt(17) : todayAt(17) + 86400000);
+    $('stTest').value = localInput(todayAt(15) > Date.now() ? todayAt(15) : todayAt(15) + 86400000);
+    $('linksBtn').onclick = prepareLinks;
+    $('stSched').onclick = scheduleStatement;
+    loadSched();
     $('testSearch').oninput = renderTestList;
     $('refreshBtn').onclick = refresh;
     $('previewBtn').onclick = preview;

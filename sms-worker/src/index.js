@@ -44,10 +44,11 @@ import { createBatch, getBatch, listBatches, runDueBatches, saveBatchMessages, u
 import { eatDayStart } from './util.js';
 import { cleanupAda, createAdaLinks, getAda } from './ada.js';
 import { handleFomu, runFomu } from './fomu.js';
+import { addJobMessages, createJob, decideJob, listJobs, runRatiba, saveSettings as saveRatibaSettings } from './ratiba.js';
 import { listSnapshots, assignReceipt, cleanupStatement, createStatementLinks, getReceipt, getStatement, noteStatement, pendingSubmissions, refStatus, reserveRef, runStatement, saveSnapshots, submissionDecided, submissionsQueued, submitPayment } from './statement.js';
 import { choosePlan, cleanupPlan, createPlanLinks, getPlan, notePlan, planAdmin, planDecided, planQueued, runPlan } from './plan.js';
 
-export const VERSION = 'taarifa-2026-12-13';
+export const VERSION = 'ratiba-2026-12-13';
 
 // /me only DISPLAYS the mode, so it may reuse the settings read in the last 15 s (one database trip less,
 // ~0.4 s from Dar es Salaam). Sending always reads them fresh (send.js).
@@ -152,6 +153,10 @@ export async function handle(request, env, ctx) {
     }
     if (method === 'POST' && path === '/hq/pipe-test') return json(await pipeTest(env, staff, body));
     if (method === 'POST' && path === '/hq/school-sender') return json(await setSchoolSender(env, staff, body, fb));
+    // Ratiba (scheduled automatic sends): switches, OK / cancel / send now.
+    if (method === 'GET' && path === '/hq/ratiba') return json(await listJobs(env, String(url.searchParams.get('school') || '')));
+    if (method === 'POST' && path === '/hq/ratiba/settings') return json(await saveRatibaSettings(env, staff, body));
+    if (method === 'POST' && path === '/hq/ratiba/decide') return json(await decideJob(env, staff, body));
     throw new HttpError(404, 'NOT_FOUND', 'Haipo.', 'Not found.');
   }
 
@@ -171,6 +176,9 @@ export async function handle(request, env, ctx) {
   if (method === 'POST' && path === '/ada/links') return json(await createAdaLinks(env, staff, body));
   if (method === 'POST' && path === '/plan/links') return json(await createPlanLinks(env, staff, body));
   if (method === 'POST' && path === '/s/links') return json(await createStatementLinks(env, staff, body));
+  if (method === 'POST' && path === '/ratiba/create') return json(await createJob(env, staff, body));
+  if (method === 'POST' && path === '/ratiba/messages') return json(await addJobMessages(env, staff, body));
+  if (method === 'GET' && path === '/ratiba') { if (!staff.belongs && !staff.isHq) throw new HttpError(403, 'NOT_ALLOWED', 'Huna ruhusa.', 'Not allowed.'); return json(await listJobs(env, staff.schoolId)); }
   if (method === 'POST' && path === '/s/snapshots') return json(await saveSnapshots(env, staff, body));
   if (method === 'GET' && path === '/s/snapshots') return json(await listSnapshots(env, staff, url));
   if (method === 'GET' && path === '/s/pending') return json(await pendingSubmissions(env, staff, url));
@@ -203,6 +211,7 @@ export default {
     // Daily (01:00): clean expired PDFs. Every 10 minutes: send Vyeti batches that are due.
     if (event && event.cron === '0 1 * * *') ctx.waitUntil(Promise.all([cleanupReports(env), cleanupCerts(env), cleanupAda(env), cleanupPlan(env), cleanupStatement(env)]).then((r) => console.log('report cleanup', JSON.stringify(r))));
     ctx.waitUntil(runFomu(env, Date.now(), createFirebaseReader(env)).then((r) => { if (r.retried || r.reminders || r.expired || r.financeAlerts) console.log('fomu', JSON.stringify(r)); }).catch((err) => console.log('fomu error', String(err && err.message || err))));
+    ctx.waitUntil(runRatiba(env).then((r) => { if (r.length) console.log('ratiba', JSON.stringify(r)); }).catch((err) => console.log('ratiba error', String(err && err.message || err))));
     ctx.waitUntil(runStatement(env, createFirebaseReader(env)).then((r) => { if (r.some((x) => x.status && x.status !== 'NOTHING')) console.log('taarifa', JSON.stringify(r)); }).catch((err) => console.log('taarifa error', String(err && err.message || err))));
     ctx.waitUntil(runPlan(env, createFirebaseReader(env)).then((r) => { if (r.length) console.log('mpango', JSON.stringify(r)); }).catch((err) => console.log('mpango error', String(err && err.message || err))));
     ctx.waitUntil(runDueBatches(env).then((r) => { if (r.length) console.log('vyeti', JSON.stringify(r)); }).catch((err) => console.log('vyeti error', String(err && err.message || err))));

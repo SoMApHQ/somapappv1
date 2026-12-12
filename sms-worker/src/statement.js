@@ -120,11 +120,15 @@ export async function saveSnapshots(env, staff, body) {
   for (const it of items) {
     const sid = s(it && it.studentId, 64);
     if (!ID_RE.test(sid) || !it.data || typeof it.data !== 'object') continue;
-    const data = JSON.stringify({ ...it.data, madeAt: t });
+    const full = { ...it.data, madeAt: t };
+    const data = JSON.stringify(full);
     if (data.length > 40000) continue;
-    stmts.push(env.DB.prepare(`INSERT INTO st_snapshots (school_id, year, student_id, adm, data, made_at, made_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-      ON CONFLICT(school_id, year, student_id) DO UPDATE SET adm = excluded.adm, data = excluded.data, made_at = excluded.made_at, made_by = excluded.made_by`)
-      .bind(staff.schoolId, year, sid, s(it.adm, 40), data, t, staff.email));
+    // A short summary, worked out now with the same rule as the parent page, so scheduled sends need no heavy work.
+    const st = stCore.statusOf(full, t);
+    const brief = JSON.stringify({ kind: st.kind, debt: st.debt, carryLeft: st.carryLeft, next: st.next, paid: Math.round(Number(full.paid) || 0), balance: Math.round(Number(full.balance) || 0), carryFrom: full.carry ? full.carry.fromYear : null });
+    stmts.push(env.DB.prepare(`INSERT INTO st_snapshots (school_id, year, student_id, adm, data, made_at, made_by, brief) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+      ON CONFLICT(school_id, year, student_id) DO UPDATE SET adm = excluded.adm, data = excluded.data, made_at = excluded.made_at, made_by = excluded.made_by, brief = excluded.brief`)
+      .bind(staff.schoolId, year, sid, s(it.adm, 40), data, t, staff.email, brief));
   }
   for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
   return { ok: true, saved: stmts.length, at: t };

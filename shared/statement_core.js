@@ -80,7 +80,8 @@
    */
   function smsFor({ school, year, children, link, now, december }) {
     const S = school || 'Socrates School';
-    const st = children.map((c) => ({ c, s: statusOf(c.snapshot, now) }));
+    // A child may carry its status already worked out (the Worker's stored summary); otherwise it is computed.
+    const st = children.map((c) => ({ c, s: c.status || statusOf(c.snapshot, now) }));
     const paid = st.reduce((t, x) => t + num(x.c.snapshot.paid), 0);
     const worst = st.some((x) => x.s.kind === 'overdue') ? 'overdue' : st.every((x) => x.s.kind === 'cleared') ? 'cleared' : 'plan';
     const debt = st.reduce((t, x) => t + (x.s.kind === 'overdue' ? x.s.debt : 0), 0);

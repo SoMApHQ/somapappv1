@@ -285,7 +285,50 @@
     a.download = `mpango-${state.year}-${state.tab}.csv`; a.click();
   }
 
+  // ------------------------------------------------------------------ ratiba: prepare now, the Worker sends at the time (after OK)
+  const localInput = (ms) => { const d = new Date(ms + 3 * 3600 * 1000); return d.toISOString().slice(0, 16); };
+  const fromLocal = (v) => Date.parse(v + ':00+03:00');
+  function defaultSchedAt() {
+    const n = new Date(Date.now() + 3 * 3600 * 1000);
+    let t = Date.UTC(n.getUTCFullYear(), n.getUTCMonth(), n.getUTCDate(), 10) - 3 * 3600 * 1000;
+    if (t < Date.now() + 10 * 60 * 1000) t += 24 * 3600 * 1000;
+    return t;
+  }
+  async function loadSched() {
+    try {
+      const r = await svc.ratibaList(SOCRATES);
+      const mine = (r.jobs || []).filter((j) => j.kind === 'plan_choice').slice(0, 5);
+      $('schedList').innerHTML = mine.length ? mine.map((j) => `• ${esc(j.title)}: ${new Date(j.send_at).toLocaleString('en-GB', { timeZone: 'Africa/Dar_es_Salaam' })} · <b>${esc(j.status)}</b>${j.hold_reason ? ' (' + esc(j.hold_reason) + ')' : ''} · OK: ${j.ok_at ? 'ndiyo' : 'bado'} · SMS ${j.sent_count}/${j.messages_total}`).join('<br>') : 'Hakuna ratiba bado.';
+    } catch (_) { /* keep */ }
+  }
+  async function schedule() {
+    const at = fromLocal($('schedAt').value);
+    if (!(at > Date.now())) { window.alert('Chagua saa ijayo.'); return; }
+    const fams = state.families.slice();
+    if (!window.confirm(`Panga: Mpango wa ada ${state.year}\n\nSMS ${fmt(fams.length)} zitaandaliwa sasa (viungo + ujumbe), na Worker itazituma ${new Date(at).toLocaleString('en-GB', { timeZone: 'Africa/Dar_es_Salaam' })}\nTU ukitoa OK kwenye HQ kabla ya saa hiyo.\nHakuna SMS inayotumwa sasa.\n\nEndelea?`)) return;
+    state.sending = true; recompute();
+    try {
+      progress('Inaandaa viungo…', 0.05);
+      const keyOf = new Map();
+      for (let i = 0; i < fams.length; i += LINK_CHUNK) {
+        const r = await svc.createPlanLinks(SOCRATES, { year: state.year, families: fams.slice(i, i + LINK_CHUNK).map((f) => payload(f)) });
+        r.keys.forEach((k) => keyOf.set(k.ref, k.key));
+        progress(`Viungo ${fmt(Math.min(fams.length, i + LINK_CHUNK))} / ${fmt(fams.length)}`, 0.5 * Math.min(1, (i + LINK_CHUNK) / fams.length));
+      }
+      const messages = fams.map((f) => { const s = smsFor(f.children, keyOf.get(f.msisdn)); if (s.parts !== 1) throw new Error('Ujumbe mmoja unazidi SMS 1.'); return { phone: f.msisdn, text: s.text, ref: `mpango-${state.year}` }; });
+      const job = await svc.ratibaCreate(SOCRATES, { kind: 'plan_choice', sendAt: at, title: `Mpango wa ada ${state.year} (wazazi wote)`, year: state.year, needsOk: true });
+      for (let i = 0; i < messages.length; i += 500) {
+        await svc.ratibaMessages(SOCRATES, job.id, messages.slice(i, i + 500), i + 500 >= messages.length);
+        progress(`Ratiba: ujumbe ${fmt(Math.min(messages.length, i + 500))} / ${fmt(messages.length)}`, 0.5 + 0.5 * Math.min(1, (i + 500) / messages.length));
+      }
+      $('result').innerHTML = `<div class="alert ok">Imepangwa: SMS ${fmt(messages.length)} saa ${new Date(at).toLocaleString('en-GB', { timeZone: 'Africa/Dar_es_Salaam' })}. Inasubiri OK yako kwenye HQ (somapv2i.com/somapappv1multischool/hq-sms.html).</div>`;
+    } catch (err) { $('result').innerHTML = `<div class="alert bad">${esc(err.message || err)}</div>`; } finally { state.sending = false; recompute(); loadSched(); }
+  }
+
   function wire() {
+    $('schedAt').value = localInput(defaultSchedAt());
+    $('schedBtn').onclick = schedule;
+    loadSched();
     $('testSearch').oninput = renderTestList;
     $('previewBtn').onclick = preview;
     $('testBtn').onclick = testSend;

@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS st_snapshots (
   data TEXT NOT NULL,
   made_at INTEGER NOT NULL,
   made_by TEXT,
+  brief TEXT,
   PRIMARY KEY (school_id, year, student_id)
 );
 CREATE INDEX IF NOT EXISTS st_snapshots_adm ON st_snapshots (school_id, year, adm);
