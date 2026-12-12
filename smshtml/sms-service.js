@@ -244,9 +244,9 @@
       // Taarifa ya malipo (statement): links and the saved finance.html snapshots.
       createStatementLinks: (schoolId, { year, preview, families }) => api('POST', '/s/links', { schoolId, year, preview: preview === true, families }),
       // Ratiba (scheduled automatic sends): prepared jobs, sent by the Worker's cron when allowed.
-      ratibaCreate: (schoolId, body) => api('POST', '/ratiba/create', { schoolId, ...body }),
-      ratibaMessages: (schoolId, id, messages, done) => api('POST', '/ratiba/messages', { schoolId, id, messages, done: done === true }),
       ratibaList: (schoolId) => api('GET', '/ratiba?' + q(schoolId)),
+      ratibaSettings: (schoolId, body) => api('POST', '/ratiba/settings', { schoolId, ...body }),
+      ratibaDecide: (schoolId, body) => api('POST', '/ratiba/decide', { schoolId, ...body }),
       statementSnapshots: (schoolId, year) => api('GET', '/s/snapshots?' + q(schoolId) + '&year=' + encodeURIComponent(year)),
       listCerts: (schoolId, batch) => api('GET', '/certs/list?' + q(schoolId) + (batch ? '&batch=' + encodeURIComponent(batch) : '')),
       vyetiSettings: (schoolId) => api('GET', '/vyeti/settings?' + q(schoolId)),

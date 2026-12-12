@@ -37,6 +37,7 @@
         ${sum ? `<div class="sum"><div><b>${tsh(sum.fee)}</b><span>Ada ya mwaka${sum.carry ? ' + deni' : ''}</span></div><div><b>${tsh(sum.paid)}</b><span>Umelipa hadi sasa</span></div><div><b>${tsh(sum.balance)}</b><span>Salio</span></div></div>` : ''}
         <div style="text-align:center;margin-top:16px"><span class="stamp">IMEIDHINISHWA</span></div>
         <button class="btn" id="pdfBtn" type="button" style="margin-top:16px">Pakua PDF</button>
+        ${d.stKey ? `<a class="btn ghost" href="../s/?k=${encodeURIComponent(d.stKey)}${d.studentId ? '&m=' + encodeURIComponent(d.studentId) : ''}#maoni">Una swali au maoni? Andika hapa</a>` : ''}
       </div></section>
       <footer>Risiti hii imetolewa na SoMAp kwa niaba ya ${esc(s.name)}.</footer>`;
     $('pdfBtn').onclick = pdf;

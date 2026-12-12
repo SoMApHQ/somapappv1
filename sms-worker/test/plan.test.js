@@ -173,7 +173,7 @@ test('rejected: the parent is told the child stays on the class default, and may
   assert.equal(r.data.status, 'rejected');
   const sms = w.env.DB.rows("SELECT text FROM messages WHERE ref LIKE 'mpango:%'");
   assert.equal(sms.length, 1);
-  assert.equal(sms[0].text, 'Socrates School: Mpango wa mara 2 wa Shabani (ada 2027) haukukubaliwa. Anabaki kwenye mpango wa kawaida: mikupuo 6. Unaweza kuchagua tena.');
+  assert.equal(sms[0].text, `Socrates School: Mpango wa mara 2 wa Shabani (ada 2027) haukukubaliwa. Anabaki: mikupuo 6. Chagua tena/maoni: somapv2i.com/mp/?k=${k}`);
   assert.equal(smsCore.countSmsParts(sms[0].text).parts, 1);
   const again = await pub(w, 'POST', '/plan/choose', { k, studentId: '-OaUxBeVSWOTDLy8LHPf', choice: 'monthly' });
   assert.equal(again.data.children[0].choice.status, 'pending');

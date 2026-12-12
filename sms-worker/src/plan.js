@@ -321,8 +321,8 @@ async function rejectSms(env, schoolId, year, row) {
   const def = o && o.options[0] ? o.options[0].short : 'mpango wa kawaida';
   const open = table ? planChoice.isOpen(table, Date.now()) : false;
   const variants = [
-    `${smsName}: Mpango wa ${title} wa ${row.name} (ada ${year}) haukukubaliwa. Anabaki kwenye mpango wa kawaida: ${def}.${open ? ' Unaweza kuchagua tena.' : ''}`,
-    `${smsName}: Mpango wa ${title} wa ${row.name} (ada ${year}) haukukubaliwa. Anabaki kwenye mpango wa kawaida: ${def}.`,
+    `${smsName}: Mpango wa ${title} wa ${row.name} (ada ${year}) haukukubaliwa. Anabaki kwenye mpango wa kawaida: ${def}.${open ? ' Chagua tena/maoni' : ' Maoni'}: somapv2i.com/mp/?k=${row.link_key}`,
+    `${smsName}: Mpango wa ${title} wa ${row.name} (ada ${year}) haukukubaliwa. Anabaki: ${def}.${open ? ' Chagua tena/maoni' : ' Maoni'}: somapv2i.com/mp/?k=${row.link_key}`,
   ];
   const text = variants.find((v) => smsCore.countSmsParts(v).parts === 1) || variants[1];
   const r = await sendOneSms(env, { schoolId, msisdn: link.phone, text, ref: `mpango:${row.student_id}`, seed: `somap-mpango-no:${schoolId}:${year}:${row.student_id}:${row.version}`, actor: 'auto:mpango', purpose: 'mpango', name: `Mpango ${year} • halikukubaliwa`, refPrefix: 'mpango', perPhoneDay: 10 });
@@ -346,8 +346,8 @@ async function confirmSms(env, schoolId, year, row) {
   const smsName = (fomuCore.schoolConfig(schoolId) || {}).smsName || 'Socrates School';
   const title = { monthly: 'kila mwezi', twice: 'mara 2 (Januari na Julai)', inst: 'mikupuo', early: 'lipa yote mapema' }[row.choice] || row.choice;
   const variants = [
-    `${smsName}: Mpango wa ada ${year} wa ${row.name} umethibitishwa: ${title}. Lipa kwa tarehe zake; ukikosa, mtoto anarudi kwenye mpango wa kawaida.`,
-    `${smsName}: Mpango wa ada ${year} wa ${row.name} umethibitishwa: ${title}. Lipa kwa tarehe zake.`,
+    `${smsName}: Mpango wa ada ${year} wa ${row.name} umethibitishwa: ${title}. Lipa kwa tarehe zake. Maoni: somapv2i.com/mp/?k=${row.link_key}`,
+    `${smsName}: Mpango wa ada ${year} wa ${row.name}: ${title}. Lipa kwa tarehe zake. Maoni: somapv2i.com/mp/?k=${row.link_key}`,
   ];
   const text = variants.find((v) => smsCore.countSmsParts(v).parts === 1) || variants[1];
   await env.DB.prepare('UPDATE plan_choices SET sms_status = ?4 WHERE school_id = ?1 AND year = ?2 AND student_id = ?3').bind(schoolId, year, row.student_id, 'sending').run();

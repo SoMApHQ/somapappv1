@@ -445,6 +445,8 @@ CREATE TABLE IF NOT EXISTS rt_settings (
   enabled INTEGER NOT NULL DEFAULT 0,
   daily_cap INTEGER NOT NULL DEFAULT 400,
   alert_phone TEXT,
+  next_at INTEGER,
+  year INTEGER,
   updated_by TEXT,
   updated_at INTEGER,
   PRIMARY KEY (school_id, kind)

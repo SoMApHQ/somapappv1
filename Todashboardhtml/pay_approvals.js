@@ -126,9 +126,64 @@
     return record.paymentReferenceCode || p.referenceCode || p.reference || p.ref || '';
   }
 
-  /** After any payment decision (never blocks or undoes it). */
+  // ------------------------------------------------------------------ statement refresh queue
+  // After an approval, finance.html (hidden frame) recomputes the affected learners and uploads their statements.
+  // Several approvals close together are combined: one child, a few children, or the whole year when many
+  // learners (e.g. a class fee change) are affected. Runs one at a time, a few seconds after the last approval.
+  const queue = { years: new Map(), timer: null, running: false };
+  function refreshLater(year, studentId) {
+    if (!window.SomapFinanceBridge || !year) return;
+    const y = Number(year);
+    const q = queue.years.get(y) || { all: false, ids: new Set() };
+    if (!studentId) q.all = true; else q.ids.add(studentId);
+    queue.years.set(y, q);
+    clearTimeout(queue.timer);
+    queue.timer = setTimeout(runQueue, 4000);
+  }
+  async function runQueue() {
+    if (queue.running) { queue.timer = setTimeout(runQueue, 5000); return; }
+    queue.running = true;
+    try {
+      while (queue.years.size) {
+        const [y, q] = queue.years.entries().next().value;
+        queue.years.delete(y);
+        if (q.all || q.ids.size > 3) {
+          await window.SomapFinanceBridge.refresh({ year: y, timeoutMs: 240000 });
+          localStorage.setItem(`somap.stmtFull.${schoolId()}.${y}`, String(Date.now()));
+        } else for (const id of q.ids) await window.SomapFinanceBridge.refresh({ year: y, only: id, timeoutMs: 120000 });
+      }
+    } finally { queue.running = false; }
+  }
+  // Opening approvals.html refreshes the statement year in the background (at most every 6 hours).
+  // The fee year statements are about: from 1 December the next year when Finance already holds it.
+  async function statementYear() {
+    const sid = schoolId();
+    const n = new Date(Date.now() + 3 * 3600 * 1000);
+    let y = n.getUTCFullYear();
+    if (n.getUTCMonth() === 11) {
+      const next = await db().ref(`${prefixFor(sid)}feesStructure/${y + 1}`).once('value').then((s) => s.exists()).catch(() => false);
+      if (next) y += 1;
+    }
+    return y;
+  }
+  async function backgroundRefresh() {
+    const sid = schoolId(); if (!sid) return;
+    const y = await statementYear();
+    if (Date.now() - Number(localStorage.getItem(`somap.stmtFull.${sid}.${y}`) || 0) > 6 * 3600 * 1000) refreshLater(y, null);
+  }
+
+  /** After any decision (never blocks or undoes it). */
   async function decided(record, decision, reason) {
     const mod = String(record.sourceModule || '').toLowerCase();
+    if (mod === 'financeconfig' || mod === 'debttransfer' || (record.modulePayload && record.modulePayload.compliance)) {
+      // Plan choices, lipa yote, per-child fees and debt transfers change one learner; class changes change many.
+      if (decision === 'approved') {
+        const y = Number(record.forYear || record.academicYear);
+        const sid = (record.modulePayload && record.modulePayload.studentId) || record.studentId || '';
+        refreshLater(y, sid || null);
+      }
+      return null;
+    }
     if (!['finance', 'transport', 'graduation'].includes(mod) || !record.approvalId) return null;
     const sid = schoolId();
     const p = (record.modulePayload && record.modulePayload.payment) || {};
@@ -147,6 +202,8 @@
       out.receipt = receipt;
       // finance.html recomputes the child (hidden frame) so the statement and the receipt's year summary are current.
       if (window.SomapFinanceBridge && mod === 'finance' && studentKey) out.snapshot = await window.SomapFinanceBridge.refresh({ year, only: studentKey, timeoutMs: 90000 });
+      // Transport: the statement shows transport debt too; refresh the child for the statement year.
+      if (mod === 'transport' && studentKey) statementYear().then((y) => refreshLater(y, studentKey)).catch(() => {});
     }
     if (record.modulePayload && record.modulePayload.parentSubmission) {
       out.parent = await api('POST', '/s/decided', { schoolId: sid, approvalId: record.approvalId, decision, reason: reason || '', receiptKey: receipt && receipt.key, receiptNo: receipt && receipt.receiptNo }).catch((e) => ({ error: e.message }));
@@ -170,7 +227,7 @@
   window.SomapPayApprovals = { sync, verify, decided, REASONS };
   function start() {
     const auth = firebase.auth();
-    const go = (u) => { if (u) sync(); };
+    const go = (u) => { if (u) { sync(); setTimeout(() => backgroundRefresh().catch(() => {}), 8000); } };
     if (auth.currentUser) go(auth.currentUser); else auth.onAuthStateChanged(go);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();

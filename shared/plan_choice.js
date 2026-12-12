@@ -165,5 +165,19 @@
     return { send: true, day, sentToday };
   }
 
-  return { CHOICES, CLOSE, ALERT, dayOf, closeOf, earlyOf, isOpen, planOf, optionsFor, check, financeTarget, overrideRecord, alertGate };
+  /** The plan-choice SMS for a family (one SMS; always says the link also takes Maoni). countParts(text) -> parts. */
+  function smsFor({ school, year, names, link, countParts }) {
+    const S = school || 'Socrates School';
+    const list = (names || []).filter(Boolean);
+    const joined = list.length <= 1 ? (list[0] || 'mwanao') : list.slice(0, -1).join(', ') + ' na ' + list[list.length - 1];
+    const variants = [];
+    for (const n of [joined, list.length > 1 ? 'watoto wako' : 'mwanao']) {
+      variants.push(`${S}: Ndugu mzazi, chagua jinsi utakavyolipa ada ${year} ya ${n}. Chagua/maoni: ${link}`);
+      variants.push(`${S}: Chagua jinsi ya kulipa ada ${year} ya ${n}. Chagua/maoni: ${link}`);
+    }
+    for (const text of variants) if (countParts(text) === 1) return { text, parts: 1 };
+    return { text: variants[variants.length - 1], parts: countParts(variants[variants.length - 1]) };
+  }
+
+  return { smsFor, CHOICES, CLOSE, ALERT, dayOf, closeOf, earlyOf, isOpen, planOf, optionsFor, check, financeTarget, overrideRecord, alertGate };
 });

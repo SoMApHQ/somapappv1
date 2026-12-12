@@ -97,6 +97,8 @@
     })).sort((a, b) => a.ms - b.ms);
     return {
       name: firstName(s.fullName), fullName: s.fullName, adm: s.admissionNumber, cls: s.classLevel, plan: st.paymentPlan || '',
+      // Parent contact exactly as finance.html holds it; the Worker builds families (one SMS per phone) from it.
+      phone: String(s.parentContact || '').slice(0, 120),
       fee: Math.round(s.due), paid: Math.round(s.paid), balance: Math.round(s.balance), credit: Math.round(s.credit || 0),
       carry: s.carry > 0 ? { amount: Math.round(s.carry), fromYear: Number(year) - 1 } : null,
       debt: { value: Math.round(s.periodDebtValue), overdue: Boolean(s.isOverdueDebt), label: s.periodDebtLabel, throughMs: Number(s.overdueThroughTs) || 0,

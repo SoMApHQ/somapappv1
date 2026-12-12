@@ -173,6 +173,13 @@
     if (!got.ok) { fail((got.data && got.data.message) || 'Kiungo hiki hakipatikani au muda wake umekwisha.'); return; }
     S.data = got.data;
     render();
+    // From a receipt or SMS: open the Maoni sheet straight away (somapv2i.com/s/?k=…#maoni).
+    if (location.hash === '#maoni' && !S.data.preview && S.data.children && S.data.children.length) {
+      const want = new URLSearchParams(location.search).get('m');
+      const c = S.data.children.find((x) => x.studentId === want) || S.data.children[0];
+      try { history.replaceState(null, '', location.pathname + location.search); } catch (_) { /* old browser */ }
+      openNote(c.studentId);
+    }
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
 })();

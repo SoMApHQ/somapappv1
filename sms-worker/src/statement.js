@@ -125,7 +125,9 @@ export async function saveSnapshots(env, staff, body) {
     if (data.length > 40000) continue;
     // A short summary, worked out now with the same rule as the parent page, so scheduled sends need no heavy work.
     const st = stCore.statusOf(full, t);
-    const brief = JSON.stringify({ kind: st.kind, debt: st.debt, carryLeft: st.carryLeft, next: st.next, paid: Math.round(Number(full.paid) || 0), balance: Math.round(Number(full.balance) || 0), carryFrom: full.carry ? full.carry.fromYear : null });
+    // What scheduled sends need: the exact statusOf input (re-computed at send time), names, class, carry and phones.
+    const phones = [...new Set(String(full.phone || '').split(/[,;/|]|\bna\b|\bor\b/i).map((p) => smsCore.normalizeTzPhone(p)).filter((p) => p.status === 'VALID').map((p) => p.msisdn))].slice(0, 3);
+    const brief = JSON.stringify({ si: stCore.statusInputOf(full), name: full.name, fullName: full.fullName, cls: full.cls, carry: full.carry || null, phones, kind: st.kind });
     stmts.push(env.DB.prepare(`INSERT INTO st_snapshots (school_id, year, student_id, adm, data, made_at, made_by, brief) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
       ON CONFLICT(school_id, year, student_id) DO UPDATE SET adm = excluded.adm, data = excluded.data, made_at = excluded.made_at, made_by = excluded.made_by, brief = excluded.brief`)
       .bind(staff.schoolId, year, sid, s(it.adm, 40), data, t, staff.email, brief));
@@ -419,8 +421,8 @@ export async function submissionDecided(env, staff, body, ctx) {
   if (decision === 'approved') {
     const rk = s(body.receiptKey, 20);
     const linkTo = KEY_RE.test(rk) ? `somapv2i.com/rc/?k=${rk}` : `somapv2i.com/s/?k=${link.key}`;
-    variants = [`${S}: Hongera, malipo yako ya ${what} ${stCore.fmt(sub.amount)} ya ${sub.name} yameidhinishwa. Pokea risiti: ${linkTo}`,
-      `${S}: Hongera, malipo ya ${stCore.fmt(sub.amount)} ya ${sub.name} yameidhinishwa. Risiti: ${linkTo}`];
+    variants = [`${S}: Hongera, malipo yako ya ${what} ${stCore.fmt(sub.amount)} ya ${sub.name} yameidhinishwa. Risiti/maoni: ${linkTo}`,
+      `${S}: Hongera, malipo ya ${stCore.fmt(sub.amount)} ya ${sub.name} yameidhinishwa. Risiti/maoni: ${linkTo}`];
   } else {
     variants = [`${S}: Malipo ya ${what} ${stCore.fmt(sub.amount)} ya ${sub.name} hayakuidhinishwa: ${reason}. Maoni: somapv2i.com/s/?k=${link.key}`,
       `${S}: Malipo ya ${stCore.fmt(sub.amount)} ya ${sub.name} hayakuidhinishwa: ${reason.slice(0, 30)}. somapv2i.com/s/?k=${link.key}`];
@@ -437,7 +439,7 @@ export async function getReceipt(request, env, ctx) {
   const url = new URL(request.url);
   const key = s(url.searchParams.get('k'), 20);
   const p = s(url.searchParams.get('p'), 64);
-  let rec = null; let schoolId = ''; let year = 0; let studentId = '';
+  let rec = null; let schoolId = ''; let year = 0; let studentId = ''; let stKey = '';
   if (!p) {
     const t = Date.now();
     const windowStart = Math.floor(t / FAIL_WINDOW_MS) * FAIL_WINDOW_MS;
@@ -451,7 +453,7 @@ export async function getReceipt(request, env, ctx) {
     rec = { no: row.receipt_no, paymentId: row.approval_id, name: row.name, adm: row.adm, cls: row.cls, module: row.module, amount: row.amount, ref: row.ref, method: row.method, paidDate: row.paid_date, paidBy: row.paid_by, approvedAt: row.approved_at, approvedBy: row.approved_by };
   } else {
     const link = await guardedLink(request, env, ctx, key);
-    schoolId = link.school_id; year = Number(link.year);
+    schoolId = link.school_id; year = Number(link.year); stKey = link.key;
     const ids = JSON.parse(link.children || '[]').map((c) => c.studentId);
     const { results } = await env.DB.prepare('SELECT student_id, data FROM st_snapshots WHERE school_id = ?1 AND year = ?2 AND student_id IN (SELECT value FROM json_each(?3))').bind(schoolId, year, JSON.stringify(ids)).all();
     for (const r of results || []) {
@@ -466,7 +468,12 @@ export async function getReceipt(request, env, ctx) {
   }
   const snapRow = await env.DB.prepare('SELECT data FROM st_snapshots WHERE school_id = ?1 AND year = ?2 AND student_id = ?3').bind(schoolId, year, studentId).first();
   const snap = snapRow ? JSON.parse(snapRow.data) : null;
-  return json({ ok: true, year, school: schoolView(schoolId, year), receipt: { ...rec, words: stCore.wordsEn(rec.amount), wordsSw: stCore.wordsSw(rec.amount) },
+  // Maoni from the receipt go through the family's statement page (same Head of Finance inbox).
+  if (!stKey && studentId) {
+    const l = await env.DB.prepare("SELECT st_links.key AS key FROM st_links, json_each(st_links.children) j WHERE st_links.school_id = ?1 AND st_links.year = ?2 AND st_links.preview = 0 AND json_extract(j.value, '$.studentId') = ?3 ORDER BY st_links.updated_at DESC LIMIT 1").bind(schoolId, year, studentId).first().catch(() => null);
+    if (l && l.key) stKey = l.key;
+  }
+  return json({ ok: true, year, stKey: stKey || null, studentId: studentId || null, school: schoolView(schoolId, year), receipt: { ...rec, words: stCore.wordsEn(rec.amount), wordsSw: stCore.wordsSw(rec.amount) },
     summary: snap ? { fee: snap.fee, paid: snap.paid, balance: snap.balance, carry: snap.carry || null, plan: snap.plan, madeAt: snap.madeAt, name: snap.fullName || snap.name } : null }, 200, PUBLIC_HEADERS);
 }
 

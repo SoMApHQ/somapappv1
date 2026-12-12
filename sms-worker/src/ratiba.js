@@ -1,146 +1,158 @@
-// Ratiba — scheduled automatic sends (the Worker's cron sends them; nothing starts unless switched on).
-//
-// Kinds:
-//   plan_choice  "Chagua jinsi ya kulipa ada": messages prepared in a logged-in office browser (smshtml/mpango.html)
-//                and stored here with their send time.
-//   statement    "Taarifa ya malipo": messages are built AT SEND TIME from the statement links and the finance.html
-//                snapshots' stored summaries; a family is included only if it owes (filter 'balance' = anything
-//                unpaid, 'overdue' = something due now). Snapshots older than max_age refuse the whole send.
-// Weekly: every Friday the cron creates a 'statement' job for 10:00 (filter 'overdue', snapshots <= 24 h) when the
-// school's 'statement_weekly' switch is on.
-//
-// Safety for EVERY job: the per-kind switch (HQ page), an OK when the job asks for one, extra conditions (e.g. the
-// director's Phase 2 test passed before a time), fresh snapshots, a daily cap per kind, and the wallet balance for
-// the whole job checked and reserved before the first SMS (never partial). Any refusal holds the job and SMSes the
-// school's alert number once, saying why. The SMS themselves go through the same machinery as /campaigns.
+// Ratiba — scheduled automatic sends. Fully automatic once a send's switch is on (no OK per send, no holds for
+// logins or snapshot age). The Worker builds everything itself at send time:
+//   families  = the learners finance.html itself lists (its uploaded snapshots: names, class, carry, parent phones),
+//               one SMS per parent phone; new learners are included as soon as finance.html has listed them;
+//   links     = the family's plan link (/mp/) or statement link (/s/); an existing link keeps its key;
+//   statuses  = shared/statement_core.js statusOf re-computed WITH THE SEND TIME from each child's exact status input
+//               (the same function and data proven equal to finance.html for every 2027 learner).
+// Sends (per school switch, Mawasiliano "Ratiba" card / HQ page):
+//   plan_choice       one time, at its set time: "Chagua jinsi ya kulipa ada" to every family.
+//   statement         one time, at its set time: "Taarifa ya malipo" to every family that owes anything.
+//   statement_weekly  every Friday 15:00: "Taarifa ya malipo" to every family with something due now.
+// Safety (every send): daily cap per send, school daily limit, the WHOLE send's SMS checked and reserved from the
+// wallet before the first one (too low = nothing sent + SMS with the shortfall), summary SMS after each send.
 import core from '../../shared/sms_core.js';
 import adaCore from '../../shared/ada_core.js';
 import stCore from '../../shared/statement_core.js';
+import planChoice from '../../shared/plan_choice.js';
 import fomuCore from '../../shared/fomu_core.js';
 import { HttpError } from './http.js';
 import { bucketForMode, credit, debit, getBalance, getConfig, getSchoolSettings } from './db.js';
 import { MAX_CHUNK, dispatchChunk, loadChunk, prefixRuleFor, resolveSender, schoolPrefixes, unitsUsedToday, validateItems } from './send.js';
+import { newKey } from './reports.js';
 import { sendOneSms } from './one_sms.js';
 import { normalizeRole, sha256Hex, uuidFromString } from './util.js';
 
 const EAT = 3 * 3600 * 1000;
 const DAY = 24 * 3600 * 1000;
 const CHUNKS_PER_RUN = 2;
+const WEEKLY = { dow: 5, hour: 15 }; // Friday 15:00 (Tanzania time)
 export const KINDS = {
-  plan_choice: { label: 'Mpango wa ada (wazazi wote)', purpose: 'mpango', switchKey: 'plan_choice' },
-  statement: { label: 'Taarifa ya malipo', purpose: 'fee_reminder', switchKey: 'statement' },
-  statement_weekly: { label: 'Taarifa ya malipo (kila Ijumaa 10:00)', purpose: 'fee_reminder', switchKey: 'statement_weekly' },
+  plan_choice: { label: 'Mpango wa ada (wazazi wote)', purpose: 'mpango', oneOff: true },
+  statement: { label: 'Taarifa ya malipo (wote wenye salio)', purpose: 'fee_reminder', oneOff: true, filter: 'balance' },
+  statement_weekly: { label: 'Taarifa ya malipo (kila Ijumaa 15:00, wanaodaiwa sasa)', purpose: 'fee_reminder', oneOff: false, filter: 'overdue' },
 };
-export const SWITCHES = ['plan_choice', 'statement', 'statement_weekly'];
-const REASON_SW = {
-  SWITCHED_OFF: 'swichi yake imezimwa kwenye ukurasa wa HQ',
-  NO_OK: 'hakuna OK yako',
-  OK_LATE: 'OK ilikuja baada ya muda wa kutuma (bonyeza "Tuma sasa" kwenye HQ ukitaka itumwe)',
-  TEST_NOT_PASSED: 'jaribio la Shabani (kuidhinisha + risiti) halijakamilika kwa wakati',
-  STALE: 'hesabu za finance.html ni za zamani (fungua finance.html)',
-  NO_LINKS: 'hakuna viungo vya familia (andaa kwanza)',
-  LOW_BALANCE: 'salio la SMS halitoshi',
-  OVER_CAP: 'ni zaidi ya kikomo cha siku',
-  DAILY_LIMIT: 'kikomo cha SMS cha leo kimefika',
-  LIVE_LOCKED: 'SMS halisi zimezimwa',
-  NO_SENDER: 'hakuna jina la mtumaji',
-};
+export const SWITCHES = Object.keys(KINDS);
+const REASON_SW = { LOW_BALANCE: 'salio la SMS halitoshi', OVER_CAP: 'ni zaidi ya kikomo cha siku', DAILY_LIMIT: 'kikomo cha SMS cha leo kimefika', LIVE_LOCKED: 'SMS halisi zimezimwa', NO_SENDER: 'hakuna jina la mtumaji', NO_FAMILIES: 'hakuna familia (fungua finance.html mara moja)' };
 const s = (v, max) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, max);
 const eatParts = (ms) => { const d = new Date(ms + EAT); return { y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, d: d.getUTCDate(), h: d.getUTCHours(), dow: d.getUTCDay() }; };
 const eatAt = (y, m, d, h, min = 0) => Date.UTC(y, m - 1, d, h, min) - EAT;
 const hhmm = (ms) => { const d = new Date(ms + EAT); return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`; };
 const nowOf = (env) => Number(env && env.RATIBA_NOW) || Date.now();
 
-// ------------------------------------------------------------------ settings (switches)
-async function settingFor(db, schoolId, key) {
-  const r = await db.prepare('SELECT * FROM rt_settings WHERE school_id = ?1 AND kind = ?2').bind(schoolId, key).first();
-  return { enabled: Number(r?.enabled || 0) === 1, dailyCap: Number(r?.daily_cap || 400), alertPhone: r?.alert_phone || '' };
+/** The Friday 15:00 of this week if not yet past by more than 30 minutes, else next week's (Tanzania time). */
+export function nextWeekly(now) {
+  const p = eatParts(now);
+  let t = eatAt(p.y, p.m, p.d, WEEKLY.hour) + ((WEEKLY.dow - p.dow + 7) % 7) * DAY;
+  if (t < now - 30 * 60 * 1000) t += 7 * DAY;
+  return t;
+}
+
+// ------------------------------------------------------------------ settings
+async function settingsOf(db, schoolId) {
+  const { results } = await db.prepare('SELECT * FROM rt_settings WHERE school_id = ?1').bind(schoolId).all();
+  return Object.fromEntries((results || []).map((r) => [r.kind, r]));
 }
 async function alertPhoneOf(db, schoolId) {
   const r = await db.prepare("SELECT alert_phone FROM rt_settings WHERE school_id = ?1 AND alert_phone IS NOT NULL AND alert_phone != '' LIMIT 1").bind(schoolId).first();
   return r ? r.alert_phone : '';
 }
+function assertAdmin(staff, schoolId) {
+  if (staff.isHq) return;
+  if (!(staff.belongs && staff.schoolId === schoolId && normalizeRole(staff.role) === 'admin')) throw new HttpError(403, 'ADMIN_ONLY', 'Ratiba ni ya admin wa shule pekee.', 'Admin only.');
+}
 export async function saveSettings(env, staff, body) {
   const key = s(body.kind, 30);
+  const sid = s(body.schoolId || staff.schoolId, 80);
+  assertAdmin(staff, sid);
   if (!SWITCHES.includes(key)) throw new HttpError(400, 'BAD_KIND', 'Aina si sahihi.', 'Bad kind.');
-  const sid = s(body.schoolId, 80);
-  const cap = Math.max(1, Math.min(5000, Math.round(Number(body.dailyCap) || 400)));
+  const cap = Math.max(1, Math.min(5000, Math.round(Number(body.dailyCap) || 450)));
   let phone = '';
   if (body.alertPhone) { const p = core.normalizeTzPhone(body.alertPhone); if (p.status !== 'VALID') throw new HttpError(400, 'BAD_PHONE', 'Namba ya tahadhari si sahihi.', 'Bad alert phone.'); phone = p.msisdn; }
-  await env.DB.prepare(`INSERT INTO rt_settings (school_id, kind, enabled, daily_cap, alert_phone, updated_by, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-    ON CONFLICT(school_id, kind) DO UPDATE SET enabled = excluded.enabled, daily_cap = excluded.daily_cap, alert_phone = COALESCE(NULLIF(excluded.alert_phone, ''), rt_settings.alert_phone), updated_by = excluded.updated_by, updated_at = excluded.updated_at`)
-    .bind(sid, key, body.enabled ? 1 : 0, cap, phone, staff.email, Date.now()).run();
+  const setTime = body.nextAt !== undefined && KINDS[key].oneOff;
+  const nextAt = setTime ? (Number(body.nextAt) || null) : null;
+  if (nextAt && (nextAt < Date.now() - 60000 || nextAt > Date.now() + 90 * DAY)) throw new HttpError(400, 'BAD_TIME', 'Muda si sahihi.', 'Bad time.');
+  await env.DB.prepare(`INSERT INTO rt_settings (school_id, kind, enabled, daily_cap, alert_phone, next_at, year, updated_by, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+    ON CONFLICT(school_id, kind) DO UPDATE SET enabled = excluded.enabled, daily_cap = excluded.daily_cap, alert_phone = COALESCE(NULLIF(excluded.alert_phone, ''), rt_settings.alert_phone),
+      next_at = CASE WHEN ?10 = 1 THEN excluded.next_at ELSE rt_settings.next_at END, year = COALESCE(excluded.year, rt_settings.year), updated_by = excluded.updated_by, updated_at = excluded.updated_at`)
+    .bind(sid, key, body.enabled ? 1 : 0, cap, phone, nextAt, Number(body.year) || null, staff.email, Date.now(), setTime ? 1 : 0).run();
   return { ok: true };
 }
 
-// ------------------------------------------------------------------ jobs
-const publicJob = (j) => ({ ...j, cond: j.cond ? JSON.parse(j.cond) : null, alerted: j.alerted ? JSON.parse(j.alerted) : {}, needs_ok: Number(j.needs_ok) === 1 });
-export async function listJobs(env, schoolId) {
-  const db = env.DB;
-  const [{ results: jobs }, { results: settings }] = await Promise.all([
-    db.prepare('SELECT * FROM rt_jobs WHERE school_id = ?1 ORDER BY send_at DESC LIMIT 30').bind(schoolId).all(),
-    db.prepare('SELECT * FROM rt_settings WHERE school_id = ?1').bind(schoolId).all(),
-  ]);
-  return { ok: true, kinds: KINDS, switches: SWITCHES, jobs: (jobs || []).map(publicJob), settings: settings || [] };
+// ------------------------------------------------------------------ families from finance.html's snapshots
+async function feeYearOf(db, schoolId, now, wanted) {
+  if (wanted) return Number(wanted);
+  // The newest fee year finance.html uploaded recently (December: next year's statement).
+  const r = await db.prepare('SELECT MAX(year) AS y FROM st_snapshots WHERE school_id = ?1 AND brief IS NOT NULL AND made_at > ?2').bind(schoolId, now - 45 * DAY).first();
+  return r && r.y ? Number(r.y) : eatParts(now).y;
 }
-
-/**
- * Office browser: create a job. plan_choice: { messages:[{phone, text, ref}] } prepared already.
- * statement: { year, filter: 'balance'|'overdue', maxAgeMs, cond:{ testPassedBefore } } (built at send time).
- */
-export async function createJob(env, staff, body) {
-  if (!staff.isHq && !(staff.belongs && normalizeRole(staff.role) === 'admin')) throw new HttpError(403, 'ADMIN_ONLY', 'Ratiba zinapangwa na admin wa shule.', 'Admin only.');
-  const kind = body.kind === 'plan_choice' ? 'plan_choice' : body.kind === 'statement' ? 'statement' : '';
-  if (!kind) throw new HttpError(400, 'BAD_KIND', 'Aina si sahihi.', 'Bad kind.');
-  const t = Date.now();
-  const sendAt = Number(body.sendAt);
-  if (!Number.isFinite(sendAt) || sendAt < t - 60000 || sendAt > t + 60 * DAY) throw new HttpError(400, 'BAD_TIME', 'Muda wa kutuma si sahihi.', 'Bad time.');
-  const db = env.DB;
-  const id = crypto.randomUUID();
-  const cond = body.cond && typeof body.cond === 'object' ? JSON.stringify({ testPassedBefore: Number(body.cond.testPassedBefore) || null }) : null;
-  const filter = body.filter === 'overdue' ? 'overdue' : 'balance';
-  const maxAge = Math.max(30 * 60 * 1000, Math.min(48 * 3600 * 1000, Number(body.maxAgeMs) || DAY));
-  await db.prepare(`INSERT INTO rt_jobs (id, school_id, kind, switch_key, title, year, send_at, status, needs_ok, cond, filter, max_age_ms, created_by, created_at, updated_at)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14)`)
-    .bind(id, staff.schoolId, kind, KINDS[kind].switchKey, s(body.title, 120) || KINDS[kind].label, Number(body.year) || null, sendAt, kind === 'plan_choice' ? 'preparing' : 'scheduled',
-      body.needsOk === false ? 0 : 1, cond, filter, maxAge, staff.email, t).run();
-  return { ok: true, id };
-}
-export async function addJobMessages(env, staff, body) {
-  const db = env.DB;
-  const job = await db.prepare('SELECT * FROM rt_jobs WHERE id = ?1 AND school_id = ?2').bind(s(body.id, 64), staff.schoolId).first();
-  if (!job || job.kind !== 'plan_choice' || job.status !== 'preparing') throw new HttpError(409, 'NOT_PREPARING', 'Ratiba hii haipokei ujumbe.', 'Job not preparing.');
-  const list = Array.isArray(body.messages) ? body.messages.slice(0, 1000) : [];
-  const start = Number((await db.prepare('SELECT COUNT(*) AS n FROM rt_messages WHERE job_id = ?1').bind(job.id).first())?.n || 0);
-  const rows = list.map((m, i) => { const c = core.countSmsParts(String(m.text || '')); return { idx: start + i, phone: s(m.phone, 20), text: String(m.text || '').slice(0, 480), ref: s(m.ref, 80), parts: c.parts }; });
-  if (rows.some((r) => r.parts !== 1)) throw new HttpError(400, 'NOT_ONE_PART', 'Kila ujumbe lazima uwe SMS 1.', 'Every message must be one part.');
-  await db.prepare(`INSERT INTO rt_messages (job_id, idx, msisdn, text, ref, parts, removed) SELECT ?1, json_extract(value, '$.idx'), json_extract(value, '$.phone'), json_extract(value, '$.text'), json_extract(value, '$.ref'), json_extract(value, '$.parts'), 0 FROM json_each(?2)`)
-    .bind(job.id, JSON.stringify(rows)).run();
-  if (body.done) {
-    const n = Number((await db.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(parts), 0) AS u FROM rt_messages WHERE job_id = ?1').bind(job.id).first())?.n || 0);
-    await db.prepare("UPDATE rt_jobs SET status = 'scheduled', messages_total = ?2, est_units = ?2, updated_at = ?3 WHERE id = ?1").bind(job.id, n, Date.now()).run();
+async function familiesOf(db, schoolId, year) {
+  const { results } = await db.prepare('SELECT student_id, adm, brief FROM st_snapshots WHERE school_id = ?1 AND year = ?2 AND brief IS NOT NULL').bind(schoolId, year).all();
+  const fam = new Map();
+  for (const r of results || []) {
+    const b = JSON.parse(r.brief);
+    if (!b.si || !Array.isArray(b.phones)) continue;
+    const child = { studentId: r.student_id, adm: r.adm, name: b.name || adaCore.firstNameOf(b.fullName), fullName: b.fullName, cls: b.cls, carry: b.carry, si: b.si };
+    for (const p of b.phones) { if (!fam.has(p)) fam.set(p, []); fam.get(p).push(child); }
   }
-  return { ok: true, added: rows.length };
+  return fam;
 }
-export async function decideJob(env, staff, body) {
-  const db = env.DB;
-  const id = s(body.id, 64);
-  const job = await db.prepare('SELECT * FROM rt_jobs WHERE id = ?1').bind(id).first();
-  if (!job) throw new HttpError(404, 'NO_JOB', 'Ratiba haipo.', 'No job.');
-  const t = Date.now();
-  if (body.action === 'ok') {
-    await db.prepare("UPDATE rt_jobs SET ok_at = ?2, ok_by = ?3, status = CASE WHEN status = 'held' AND hold_reason = 'NO_OK' THEN 'scheduled' ELSE status END, hold_reason = CASE WHEN hold_reason = 'NO_OK' THEN NULL ELSE hold_reason END, updated_at = ?2 WHERE id = ?1 AND status IN ('preparing', 'scheduled', 'held')").bind(id, t, staff.email).run();
-  } else if (body.action === 'cancel') {
-    await db.prepare("UPDATE rt_jobs SET status = 'cancelled', updated_at = ?2 WHERE id = ?1 AND status IN ('preparing', 'scheduled', 'held')").bind(id, t).run();
-  } else if (body.action === 'send_now') {
-    await db.prepare("UPDATE rt_jobs SET force_send = 1, ok_at = COALESCE(ok_at, ?2), ok_by = COALESCE(ok_by, ?3), status = 'scheduled', hold_reason = NULL, send_at = MIN(send_at, ?2), updated_at = ?2 WHERE id = ?1 AND status IN ('scheduled', 'held')").bind(id, t, staff.email).run();
-  } else if (body.action === 'retry') {
-    await db.prepare("UPDATE rt_jobs SET status = 'scheduled', hold_reason = NULL, alerted = NULL, updated_at = ?2 WHERE id = ?1 AND status = 'held'").bind(id, t).run();
-  } else throw new HttpError(400, 'BAD_ACTION', 'Kitendo si sahihi.', 'Bad action.');
-  return { ok: true, job: publicJob(await db.prepare('SELECT * FROM rt_jobs WHERE id = ?1').bind(id).first()) };
+async function upsertLinks(db, table, schoolId, year, prefix, fam, now) {
+  const expiresAt = table === 'st_links' ? Date.UTC(year + 1, 0, 31, 20, 59, 59, 999) : adaCore.expiryMs(year);
+  const rows = [];
+  for (const [msisdn, children] of fam) {
+    const hash = (await sha256Hex(`${prefix}|${schoolId}|${year}|${msisdn}`)).slice(0, 32);
+    const kids = table === 'st_links'
+      ? children.map((c) => ({ studentId: c.studentId, adm: c.adm || '', name: c.name, cls: c.cls }))
+      : children.map((c) => { const st = stCore.statusOf(c.si, now); return { studentId: c.studentId, name: c.name, cls: c.cls, ...(st.carryLeft > 0 && c.carry ? { carry: { amount: st.carryLeft, fromYear: c.carry.fromYear, asOf: now } } : {}) }; });
+    rows.push({ key: newKey(), ref: hash, phone: msisdn, children: JSON.stringify(kids) });
+  }
+  const keyOf = new Map();
+  for (let i = 0; i < rows.length; i += 200) {
+    const part = rows.slice(i, i + 200);
+    const { results } = await db.prepare(`INSERT INTO ${table} (key, school_id, year, ref_hash, phone, children, preview, created_by, created_at, updated_at, expires_at, views)
+      SELECT json_extract(value, '$.key'), ?1, ?2, json_extract(value, '$.ref'), json_extract(value, '$.phone'), json_extract(value, '$.children'), 0, 'auto:ratiba', ?3, ?3, ?4, 0
+      FROM json_each(?5) WHERE true
+      ON CONFLICT(school_id, year, ref_hash) DO UPDATE SET children = excluded.children, phone = excluded.phone, updated_at = excluded.updated_at, expires_at = MAX(${table}.expires_at, excluded.expires_at)
+      RETURNING key, phone`).bind(schoolId, year, now, expiresAt, JSON.stringify(part)).all();
+    (results || []).forEach((r) => keyOf.set(r.phone, r.key));
+  }
+  return keyOf;
 }
 
-// ------------------------------------------------------------------ alerts to the director / alert number
+/** Builds a job's messages (families, links, texts) at send time. -> { messages, families, owing } */
+export async function buildMessages(env, job, now) {
+  const db = env.DB;
+  const year = Number(job.year);
+  const fam = await familiesOf(db, job.school_id, year);
+  if (!fam.size) return { messages: [], families: 0, owing: 0 };
+  const parts = (t) => core.countSmsParts(t).parts;
+  const msgs = [];
+  if (job.kind === 'plan_choice') {
+    const keyOf = await upsertLinks(db, 'plan_links', job.school_id, year, 'plan', fam, now);
+    for (const [msisdn, children] of fam) {
+      const sms = planChoice.smsFor({ school: adaCore.SMS_SCHOOL, year, names: children.map((c) => c.name), link: `somapv2i.com/mp/?k=${keyOf.get(msisdn)}`, countParts: parts });
+      if (sms.parts === 1) msgs.push({ phone: msisdn, text: sms.text, ref: `mpango-${year}` });
+    }
+    return { messages: msgs, families: fam.size, owing: fam.size };
+  }
+  const filter = job.filter === 'overdue' ? 'overdue' : 'balance';
+  const owingFam = new Map();
+  for (const [msisdn, children] of fam) {
+    const owing = children.map((c) => ({ c, st: stCore.statusOf(c.si, now) })).filter((x) => (filter === 'overdue' ? x.st.kind === 'overdue' : x.st.kind !== 'cleared'));
+    if (owing.length) owingFam.set(msisdn, owing);
+  }
+  const keyOf = await upsertLinks(db, 'st_links', job.school_id, year, 'stmt', fam, now);
+  const cal = eatParts(now).y;
+  for (const [msisdn, owing] of owingFam) {
+    const sms = stCore.smsFor({ school: adaCore.SMS_SCHOOL, year, now, december: year > cal, link: `somapv2i.com/s/?k=${keyOf.get(msisdn)}`,
+      children: owing.map((x) => ({ name: x.c.name, snapshot: { paid: x.c.si.paid, carry: x.c.carry }, status: x.st })) });
+    if (sms.parts === 1) msgs.push({ phone: msisdn, text: sms.text, ref: `taarifa-${year}-auto` });
+  }
+  return { messages: msgs, families: fam.size, owing: owingFam.size };
+}
+
+// ------------------------------------------------------------------ messages to the director (alert number)
 async function alertOnce(env, job, key, text) {
   const db = env.DB;
   const alerted = job.alerted ? JSON.parse(job.alerted) : {};
@@ -151,50 +163,14 @@ async function alertOnce(env, job, key, text) {
   const phone = await alertPhoneOf(db, job.school_id);
   if (!phone) return { skipped: 'NO_ALERT_PHONE' };
   const S = (fomuCore.schoolConfig(job.school_id) || {}).smsName || 'SoMAp';
-  const full = `${S}: ${text}`;
-  const msg = core.countSmsParts(full).parts === 1 ? full : full.slice(0, 150);
-  return sendOneSms(env, { schoolId: job.school_id, msisdn: phone, text: msg, ref: `ratiba:${job.id}`, seed: `somap-ratiba:${job.id}:${key}`, actor: 'auto:ratiba', purpose: 'other', name: 'Ratiba • tahadhari', refPrefix: 'ratiba', perPhoneDay: 20 }).catch((err) => ({ held: 'ERROR', message: String(err && err.message || err) }));
+  let msg = `${S}: ${text}`;
+  if (core.countSmsParts(msg).parts > 1) msg = msg.slice(0, 150);
+  return sendOneSms(env, { schoolId: job.school_id, msisdn: phone, text: msg, ref: `ratiba:${job.id}`, seed: `somap-ratiba:${job.id}:${key}`, actor: 'auto:ratiba', purpose: 'other', name: 'Ratiba • taarifa kwa mkurugenzi', refPrefix: 'ratiba', perPhoneDay: 20 }).catch((err) => ({ held: 'ERROR', message: String(err && err.message || err) }));
 }
 async function hold(env, job, reason, extra) {
-  await env.DB.prepare("UPDATE rt_jobs SET status = 'held', hold_reason = ?2, updated_at = ?3 WHERE id = ?1 AND status IN ('scheduled', 'held')").bind(job.id, reason, Date.now()).run();
-  await alertOnce(env, job, 'hold:' + reason, `"${job.title}" (saa ${hhmm(job.send_at)}) HAIJATUMWA: ${REASON_SW[reason] || reason}${extra ? '. ' + extra : ''}. HQ: somapv2i.com/somapappv1multischool/hq-sms.html`);
+  await env.DB.prepare("UPDATE rt_jobs SET status = 'held', hold_reason = ?2, updated_at = ?3 WHERE id = ?1").bind(job.id, reason, Date.now()).run();
+  await alertOnce(env, job, 'hold:' + reason, `"${job.title}" HAIJATUMWA: ${REASON_SW[reason] || reason}${extra ? '. ' + extra : ''}.`);
   return { id: job.id, held: reason };
-}
-
-// ------------------------------------------------------------------ statement jobs: build at send time
-async function testPassed(db, schoolId, before) {
-  const r = await db.prepare(`SELECT COUNT(*) AS n FROM pay_submissions s JOIN st_links l ON l.key = s.link_key
-    WHERE s.school_id = ?1 AND l.is_test = 1 AND s.status = 'approved' AND s.receipt_no IS NOT NULL AND s.decided_at < ?2`).bind(schoolId, before).first();
-  return Number(r?.n || 0) > 0;
-}
-/** -> { ok, stale, families, messages } */
-async function buildStatement(env, job, now) {
-  const db = env.DB;
-  const year = Number(job.year);
-  const { results: links } = await db.prepare(`SELECT key, phone, children FROM st_links WHERE school_id = ?1 AND year = ?2 AND preview = 0 AND is_test = 0 AND expires_at > ?3 AND phone IS NOT NULL`).bind(job.school_id, year, now).all();
-  if (!(links || []).length) return { ok: false, reason: 'NO_LINKS' };
-  const { results: briefs } = await db.prepare('SELECT student_id, made_at, brief FROM st_snapshots WHERE school_id = ?1 AND year = ?2').bind(job.school_id, year).all();
-  const byId = new Map((briefs || []).map((b) => [b.student_id, b]));
-  let stale = 0; let missing = 0;
-  const msgs = [];
-  const cal = new Date(now + EAT).getUTCFullYear();
-  for (const l of links) {
-    const children = JSON.parse(l.children || '[]');
-    const list = [];
-    for (const c of children) {
-      const b = byId.get(c.studentId);
-      if (!b) { missing++; continue; } // no figures at all (e.g. a brand-new learner): left out, counted
-      if (!b.brief || now - Number(b.made_at) > Number(job.max_age_ms)) { stale++; continue; }
-      const br = JSON.parse(b.brief);
-      list.push({ name: c.name, snapshot: { paid: br.paid, carry: br.carryFrom ? { fromYear: br.carryFrom } : null }, status: { kind: br.kind, debt: br.debt, next: br.next, carryLeft: br.carryLeft }, br });
-    }
-    const owing = list.filter((x) => (job.filter === 'overdue' ? x.br.kind === 'overdue' : x.br.balance > 0 || x.br.carryLeft > 0));
-    if (!owing.length) continue; // owes nothing: no SMS
-    const sms = stCore.smsFor({ school: adaCore.SMS_SCHOOL, year, children: owing, link: `somapv2i.com/s/?k=${l.key}`, now, december: year > cal });
-    if (sms.parts === 1) msgs.push({ phone: l.phone, text: sms.text, ref: `taarifa-${year}-auto` });
-  }
-  if (stale) return { ok: false, reason: 'STALE', extra: `Watoto ${stale} wana hesabu zilizozidi saa ${Math.round(Number(job.max_age_ms) / 3600000)}` };
-  return { ok: true, messages: msgs, missing };
 }
 
 // ------------------------------------------------------------------ sending (same steps as Vyeti batches)
@@ -209,25 +185,27 @@ async function startJob(env, job, t) {
   const units = Number(row?.units || 0);
   if (!Number(row?.n || 0)) {
     await db.prepare("UPDATE rt_jobs SET status = 'sent', hold_reason = 'EMPTY', sent_at = ?2, updated_at = ?2 WHERE id = ?1").bind(job.id, t).run();
+    await alertOnce(env, job, 'done', `"${job.title}": hakuna familia ya kutumiwa (wote wamelipa au hakuna anayedaiwa sasa).`);
     return { id: job.id, sent: 0, empty: true };
   }
   const bucket = bucketForMode(mode);
-  const [settings, used, balance, sw] = await Promise.all([getSchoolSettings(db, job.school_id), unitsUsedToday(db, job.school_id, bucket), getBalance(db, job.school_id, bucket), settingFor(db, job.school_id, job.switch_key)]);
-  if (units > sw.dailyCap) return hold(env, job, 'OVER_CAP', `SMS ${units}, kikomo ${sw.dailyCap}`);
-  if (used + units > settings.dailyLimit) return hold(env, job, 'DAILY_LIMIT', `zimetumika ${used}, zinahitajika ${units}`);
-  if (balance < units) return hold(env, job, 'LOW_BALANCE', `zinahitajika ${units}, salio ${balance}`);
-  const claim = await db.prepare("UPDATE rt_jobs SET status = 'sending', hold_reason = NULL, updated_at = ?2 WHERE id = ?1 AND status = 'scheduled'").bind(job.id, t).run();
-  if (Number(claim.meta?.changes || 0) !== 1) return { id: job.id, skipped: 'not scheduled' };
+  const [settings, used, balance, set] = await Promise.all([getSchoolSettings(db, job.school_id), unitsUsedToday(db, job.school_id, bucket), getBalance(db, job.school_id, bucket), settingsOf(db, job.school_id)]);
+  const cap = Number((set[job.switch_key] || {}).daily_cap || 450);
+  if (units > cap) return hold(env, job, 'OVER_CAP', `SMS ${units}, kikomo ${cap}`);
+  if (used + units > settings.dailyLimit) return hold(env, job, 'DAILY_LIMIT', `zimetumika ${used}, zinahitajika ${units}, kikomo ${settings.dailyLimit}`);
+  if (balance < units) return hold(env, job, 'LOW_BALANCE', `zinahitajika ${units}, salio ${balance}, pungufu ${units - balance}`);
+  const claim = await db.prepare("UPDATE rt_jobs SET status = 'sending', hold_reason = NULL, updated_at = ?2 WHERE id = ?1 AND status IN ('scheduled', 'held')").bind(job.id, t).run();
+  if (Number(claim.meta?.changes || 0) !== 1) return { id: job.id, skipped: 'busy' };
   const d = await debit(db, { schoolId: job.school_id, bucket, units, kind: 'reserve', ref: `ratiba:${job.id}`, note: `Ratiba: ${job.title}`, actor: 'auto:ratiba' });
   if (!d.ok) {
     await db.prepare("UPDATE rt_jobs SET status = 'held', hold_reason = 'LOW_BALANCE', updated_at = ?2 WHERE id = ?1").bind(job.id, t).run();
-    await alertOnce(env, job, 'hold:LOW_BALANCE', `"${job.title}" HAIJATUMWA: salio la SMS halitoshi (zinahitajika ${units}).`);
+    await alertOnce(env, job, 'hold:LOW_BALANCE', `"${job.title}" HAIJATUMWA: salio la SMS halitoshi (zinahitajika ${units}, salio ${d.balance}).`);
     return { id: job.id, held: 'LOW_BALANCE' };
   }
   const campaignId = await uuidFromString(`somap-ratiba:${job.id}`);
   await db.batch([
     db.prepare(`INSERT INTO campaigns (id, school_id, bucket, mode, purpose, name, sender_id, created_by, created_role, status, est_recipients, est_units, created_at, updated_at)
-      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'auto:ratiba', 'ratiba', 'open', ?8, ?9, ?10, ?10)`).bind(campaignId, job.school_id, bucket, mode, KINDS[job.kind].purpose, `Ratiba • ${job.title}`.slice(0, 120), sender.senderId, Number(row.n), units, t),
+      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'auto:ratiba', 'ratiba', 'open', ?8, ?9, ?10, ?10)`).bind(campaignId, job.school_id, bucket, mode, KINDS[job.switch_key].purpose, `Ratiba • ${job.title}`.slice(0, 120), sender.senderId, Number(row.n), units, t),
     db.prepare('UPDATE rt_jobs SET campaign_id = ?2, reserved_units = ?3, est_units = ?3, messages_total = ?4, updated_at = ?5 WHERE id = ?1').bind(job.id, campaignId, units, Number(row.n), t),
   ]);
   return { id: job.id, started: true, units };
@@ -279,41 +257,6 @@ async function sendChunk(env, job, campaign, chunkIndex) {
   return { chunkIndex, status: r.status, sent: r.sent || 0, retry: Boolean(r.retry) };
 }
 
-async function advance(env, job, now) {
-  const db = env.DB;
-  const sw = await settingFor(db, job.school_id, job.switch_key);
-  // Before the time: reminders only.
-  if (now < Number(job.send_at)) {
-    if (Number(job.needs_ok) === 1 && !job.ok_at && Number(job.send_at) - now <= 30 * 60 * 1000) {
-      await alertOnce(env, job, 'remind:ok', `"${job.title}" itatumwa saa ${hhmm(job.send_at)} LAKINI inasubiri OK yako. Bila OK haitatumwa. HQ: somapv2i.com/somapappv1multischool/hq-sms.html`);
-    }
-    if (job.kind === 'statement' && Number(job.send_at) - now <= 2 * 3600 * 1000) {
-      const st = await db.prepare('SELECT MIN(made_at) AS oldest FROM st_snapshots WHERE school_id = ?1 AND year = ?2').bind(job.school_id, Number(job.year)).first();
-      if (!st || !st.oldest || Number(job.send_at) - Number(st.oldest) > Number(job.max_age_ms)) {
-        await alertOnce(env, job, 'remind:fresh', `"${job.title}" saa ${hhmm(job.send_at)}: fungua finance.html (mwaka ${job.year}) kwanza ili hesabu ziwe mpya, la sivyo haitatumwa.`);
-      }
-    }
-    return { id: job.id, waiting: true };
-  }
-  if (!sw.enabled) return hold(env, job, 'SWITCHED_OFF');
-  if (Number(job.needs_ok) === 1 && !job.ok_at) return hold(env, job, 'NO_OK');
-  // "Only if OK before the time": a late OK does not send by itself; HQ presses "Tuma sasa" (force_send).
-  if (Number(job.needs_ok) === 1 && Number(job.ok_at) > Number(job.send_at) && !Number(job.force_send)) return hold(env, job, 'OK_LATE');
-  const cond = job.cond ? JSON.parse(job.cond) : {};
-  if (cond.testPassedBefore && !(await testPassed(db, job.school_id, cond.testPassedBefore))) return hold(env, job, 'TEST_NOT_PASSED', `kabla ya ${hhmm(cond.testPassedBefore)}`);
-  if (job.kind === 'statement' && !Number(job.built)) {
-    const b = await buildStatement(env, job, now);
-    if (!b.ok) return hold(env, job, b.reason, b.extra);
-    await db.prepare('DELETE FROM rt_messages WHERE job_id = ?1').bind(job.id).run();
-    if (b.messages.length) {
-      await db.prepare(`INSERT INTO rt_messages (job_id, idx, msisdn, text, ref, parts, removed) SELECT ?1, key, json_extract(value, '$.phone'), json_extract(value, '$.text'), json_extract(value, '$.ref'), 1, 0 FROM json_each(?2)`)
-        .bind(job.id, JSON.stringify(b.messages)).run();
-    }
-    await db.prepare('UPDATE rt_jobs SET built = 1, messages_total = ?2, updated_at = ?3 WHERE id = ?1').bind(job.id, b.messages.length, now).run();
-  }
-  return startJob(env, { ...job, status: 'scheduled' }, now);
-}
-
 async function runSending(env, job) {
   const db = env.DB;
   const campaign = await db.prepare('SELECT * FROM campaigns WHERE id = ?1').bind(job.campaign_id).first();
@@ -335,48 +278,96 @@ async function runSending(env, job) {
       db.prepare("UPDATE campaigns SET status = 'closed', updated_at = ?2 WHERE id = ?1").bind(campaign.id, t),
       db.prepare("UPDATE rt_jobs SET status = 'sent', sent_count = ?2, failed_count = ?3, units_used = ?4, sent_at = ?5, updated_at = ?5 WHERE id = ?1").bind(job.id, Number(c2?.sent_count || 0), Number(c2?.failed_count || 0), Number(c2?.units_used || 0), t),
     ]);
-    await alertOnce(env, { ...job }, 'done', `"${job.title}" imetumwa: SMS ${Number(c2?.sent_count || 0)} zimefika, ${Number(c2?.failed_count || 0)} zimeshindwa.`);
+    const bal = await getBalance(db, job.school_id, campaign.bucket).catch(() => null);
+    await alertOnce(env, { ...job }, 'done', `"${job.title}" imetumwa: SMS ${Number(c2?.sent_count || 0)} zimefika, ${Number(c2?.failed_count || 0)} zimeshindwa. Salio sasa ${bal == null ? '?' : bal}.`);
   } else {
     await db.prepare('UPDATE rt_jobs SET sent_count = ?2, failed_count = ?3, units_used = ?4, updated_at = ?5 WHERE id = ?1').bind(job.id, Number(c2?.sent_count || 0), Number(c2?.failed_count || 0), Number(c2?.units_used || 0), t).run();
   }
   return { id: job.id, finished, chunks: out };
 }
 
-/** Weekly Friday statement: created at 07:00 (so the 08:00 freshness reminder can go), sent at 10:00. */
-async function ensureWeekly(env, now) {
+// ------------------------------------------------------------------ the cron
+async function createJob(db, schoolId, key, sendAt, slot, year) {
+  const title = `${KINDS[key].label.split(' (')[0]} ${year} (${new Date(sendAt + EAT).toISOString().slice(0, 10)} ${hhmm(sendAt)})`;
+  const ins = await db.prepare(`INSERT INTO rt_jobs (id, school_id, kind, switch_key, title, year, send_at, status, needs_ok, filter, week_key, created_by, created_at, updated_at)
+    SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, 'scheduled', 0, ?8, ?9, 'auto:ratiba', ?10, ?10 WHERE NOT EXISTS (SELECT 1 FROM rt_jobs WHERE school_id = ?2 AND week_key = ?9)`)
+    .bind(crypto.randomUUID(), schoolId, key === 'plan_choice' ? 'plan_choice' : 'statement', key, title, year, sendAt, KINDS[key].filter || null, slot, Date.now()).run();
+  return Number(ins.meta?.changes || 0) > 0;
+}
+async function ensureJobs(env, now) {
   const db = env.DB;
-  const p = eatParts(now);
-  if (p.dow !== 5 || p.h < 7) return [];
-  const key = `${p.y}-${String(p.m).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`;
-  const { results } = await db.prepare("SELECT school_id, daily_cap FROM rt_settings WHERE kind = 'statement_weekly' AND enabled = 1").all();
+  const { results } = await db.prepare('SELECT * FROM rt_settings WHERE enabled = 1').all();
   const out = [];
   for (const r of results || []) {
-    const yr = await db.prepare('SELECT MAX(year) AS y FROM st_links WHERE school_id = ?1 AND preview = 0').bind(r.school_id).first();
-    if (!yr || !yr.y) continue;
-    const ins = await db.prepare(`INSERT INTO rt_jobs (id, school_id, kind, switch_key, title, year, send_at, status, needs_ok, filter, max_age_ms, week_key, created_by, created_at, updated_at)
-      SELECT ?1, ?2, 'statement', 'statement_weekly', ?3, ?4, ?5, 'scheduled', 0, 'overdue', ?6, ?7, 'auto:ratiba', ?8, ?8
-      WHERE NOT EXISTS (SELECT 1 FROM rt_jobs WHERE school_id = ?2 AND week_key = ?7)`)
-      .bind(crypto.randomUUID(), r.school_id, `Taarifa ya malipo (Ijumaa ${key})`, Number(yr.y), eatAt(p.y, p.m, p.d, 10), DAY, key, now).run();
-    if (Number(ins.meta?.changes || 0)) out.push({ school: r.school_id, weekly: key });
+    if (!KINDS[r.kind]) continue;
+    let at = 0; let slot = '';
+    if (KINDS[r.kind].oneOff) { if (!r.next_at || Number(r.next_at) > now) continue; at = Number(r.next_at); slot = `${r.kind}:${at}`; }
+    else { at = nextWeekly(now); if (at > now) continue; slot = `${r.kind}:${new Date(at + EAT).toISOString().slice(0, 10)}`; }
+    const year = await feeYearOf(db, r.school_id, now, r.kind === 'plan_choice' ? r.year : null);
+    if (await createJob(db, r.school_id, r.kind, at, slot, year)) out.push({ school: r.school_id, created: slot });
+    if (KINDS[r.kind].oneOff) await db.prepare('UPDATE rt_settings SET next_at = NULL WHERE school_id = ?1 AND kind = ?2 AND next_at = ?3').bind(r.school_id, r.kind, at).run();
   }
   return out;
 }
 
 export async function runRatiba(env, now = nowOf(env)) {
   const db = env.DB;
-  const out = await ensureWeekly(env, now).catch((err) => [{ error: String(err && err.message || err) }]);
-  const { results } = await db.prepare(`SELECT * FROM rt_jobs WHERE status = 'sending' OR (status IN ('scheduled', 'held') AND send_at <= ?1 + 2 * 3600 * 1000)
-    ORDER BY CASE status WHEN 'sending' THEN 0 ELSE 1 END, send_at LIMIT 5`).bind(now).all();
+  const out = await ensureJobs(env, now).catch((err) => [{ error: String(err && err.message || err) }]);
+  const { results } = await db.prepare(`SELECT * FROM rt_jobs WHERE status = 'sending' OR (status = 'scheduled' AND send_at <= ?1) ORDER BY CASE status WHEN 'sending' THEN 0 ELSE 1 END, send_at LIMIT 4`).bind(now).all();
   for (const job of results || []) {
     try {
-      if (job.status === 'sending') out.push(await runSending(env, job));
-      else if (job.status === 'held' && !['NO_OK', 'OK_LATE', 'STALE', 'TEST_NOT_PASSED', 'SWITCHED_OFF', 'LOW_BALANCE', 'DAILY_LIMIT'].includes(job.hold_reason)) out.push({ id: job.id, held: job.hold_reason });
-      else {
-        const r = await advance(env, job.status === 'held' ? { ...job } : job, now);
-        out.push(r);
-        if (r && r.started) out.push(await runSending(env, await db.prepare('SELECT * FROM rt_jobs WHERE id = ?1').bind(job.id).first()));
+      if (job.status === 'sending') { out.push(await runSending(env, job)); continue; }
+      const set = (await settingsOf(db, job.school_id))[job.switch_key] || {};
+      if (Number(set.enabled) !== 1) { await db.prepare("UPDATE rt_jobs SET status = 'cancelled', hold_reason = 'SWITCHED_OFF', updated_at = ?2 WHERE id = ?1").bind(job.id, now).run(); out.push({ id: job.id, cancelled: 'SWITCHED_OFF' }); continue; }
+      if (!Number(job.built)) {
+        const b = await buildMessages(env, job, now);
+        if (!b.families) { out.push(await hold(env, job, 'NO_FAMILIES')); continue; }
+        await db.prepare('DELETE FROM rt_messages WHERE job_id = ?1').bind(job.id).run();
+        if (b.messages.length) {
+          await db.prepare(`INSERT INTO rt_messages (job_id, idx, msisdn, text, ref, parts, removed) SELECT ?1, key, json_extract(value, '$.phone'), json_extract(value, '$.text'), json_extract(value, '$.ref'), 1, 0 FROM json_each(?2)`).bind(job.id, JSON.stringify(b.messages)).run();
+        }
+        await db.prepare('UPDATE rt_jobs SET built = 1, messages_total = ?2, updated_at = ?3 WHERE id = ?1').bind(job.id, b.messages.length, now).run();
       }
+      const started = await startJob(env, job, now);
+      out.push(started);
+      if (started && started.started) out.push(await runSending(env, await db.prepare('SELECT * FROM rt_jobs WHERE id = ?1').bind(job.id).first()));
     } catch (err) { out.push({ id: job.id, error: String(err && err.message || err) }); }
   }
   return out;
+}
+
+// ------------------------------------------------------------------ the Mawasiliano "Ratiba" card / HQ page
+const publicJob = (j) => ({ id: j.id, kind: j.kind, switch_key: j.switch_key, title: j.title, year: j.year, send_at: j.send_at, status: j.status, hold_reason: j.hold_reason, messages_total: j.messages_total, sent_count: j.sent_count, failed_count: j.failed_count, units_used: j.units_used, sent_at: j.sent_at });
+export async function listJobs(env, schoolId, now = Date.now()) {
+  const db = env.DB;
+  const [{ results: jobs }, set] = await Promise.all([db.prepare('SELECT * FROM rt_jobs WHERE school_id = ?1 ORDER BY send_at DESC LIMIT 20').bind(schoolId).all(), settingsOf(db, schoolId)]);
+  const year = await feeYearOf(db, schoolId, now, null);
+  const fam = await familiesOf(db, schoolId, year);
+  let owingAny = 0; let owingNow = 0;
+  for (const children of fam.values()) {
+    const sts = children.map((c) => stCore.statusOf(c.si, now));
+    if (sts.some((x) => x.kind !== 'cleared')) owingAny++;
+    if (sts.some((x) => x.kind === 'overdue')) owingNow++;
+  }
+  const ages = await db.prepare('SELECT MIN(made_at) AS o, MAX(made_at) AS n, COUNT(*) AS c FROM st_snapshots WHERE school_id = ?1 AND year = ?2 AND brief IS NOT NULL').bind(schoolId, year).first();
+  const items = SWITCHES.map((k) => {
+    const r = set[k] || {};
+    const next = KINDS[k].oneOff ? (r.next_at ? Number(r.next_at) : null) : nextWeekly(now);
+    const last = (jobs || []).find((j) => j.switch_key === k) || null;
+    return { kind: k, label: KINDS[k].label, enabled: Number(r.enabled) === 1, dailyCap: Number(r.daily_cap || 450), nextAt: next, oneOff: KINDS[k].oneOff,
+      estimate: k === 'plan_choice' ? fam.size : k === 'statement' ? owingAny : owingNow, last: last ? publicJob(last) : null };
+  });
+  return { ok: true, year, families: fam.size, learners: Number(ages?.c || 0), figures: { oldest: Number(ages?.o || 0), newest: Number(ages?.n || 0) }, alertPhone: await alertPhoneOf(db, schoolId), items, jobs: (jobs || []).map(publicJob) };
+}
+export async function decideJob(env, staff, body) {
+  const db = env.DB;
+  const id = s(body.id, 64);
+  const job = await db.prepare('SELECT * FROM rt_jobs WHERE id = ?1').bind(id).first();
+  if (!job) throw new HttpError(404, 'NO_JOB', 'Ratiba haipo.', 'No job.');
+  assertAdmin(staff, job.school_id);
+  const t = Date.now();
+  if (body.action === 'cancel') await db.prepare("UPDATE rt_jobs SET status = 'cancelled', updated_at = ?2 WHERE id = ?1 AND status IN ('scheduled', 'held')").bind(id, t).run();
+  else if (body.action === 'retry') await db.prepare("UPDATE rt_jobs SET status = 'scheduled', hold_reason = NULL, built = 0, alerted = NULL, send_at = MIN(send_at, ?2), updated_at = ?2 WHERE id = ?1 AND status = 'held'").bind(id, t).run();
+  else throw new HttpError(400, 'BAD_ACTION', 'Kitendo si sahihi.', 'Bad action.');
+  return { ok: true };
 }

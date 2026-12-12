@@ -91,20 +91,28 @@
     const carry = st.reduce((t, x) => t + x.s.carryLeft, 0);
     const fromYear = (children.find((c) => c.snapshot.carry && c.snapshot.carry.fromYear) || { snapshot: { carry: { fromYear: year - 1 } } }).snapshot.carry.fromYear;
     const variants = [];
-    for (const names of [namesOf(children.map((c) => c.name)), children.length > 1 ? 'watoto wako' : null].filter(Boolean)) {
+    const nameOpts = [namesOf(children.map((c) => c.name)), children.length > 1 ? 'watoto wako' : 'mwanao'];
+    for (const names of nameOpts) {
       for (const short of [false, true]) {
-        const head = `${S}: Taarifa ya malipo ya ada ya ${names}:`;
-        let body;
+        const head = `${S}: Taarifa ya ada ya ${names}:`;
+        const due = (ms) => dateSw(ms, year, short);
+        let bodies;
         if (december && carry > 0 && nexts.length) {
-          body = ` deni la ${fromYear} ni ${fmt(carry)} (lipa kabla ya 31 ${short ? 'Des' : 'Desemba'}). Ada ${year} ${nexts[0].label ? 'malipo ya kwanza' : ''}: ${fmt(dueSum)} kabla ya ${dateSw(firstDue, year, short)}.`.replace(' :', ':');
-          variants.push(`${head}${body} Lipa: ${link}`);
-          continue;
+          bodies = [
+            [` deni la ${fromYear} ni ${fmt(carry)} (lipa kabla ya 31 ${short ? 'Des' : 'Desemba'}). Ada ${year} malipo ya kwanza: ${fmt(dueSum)} kabla ya ${due(firstDue)}.`, 'Lipa/maoni'],
+            [` deni ${fromYear}: ${fmt(carry)} (kabla ya 31 Des). Ada ${year}: ${fmt(dueSum)} kabla ya ${due(firstDue)}.`, 'Lipa/maoni'],
+            [` deni ${fromYear}: ${fmt(carry)} sasa. Ada ${year}: ${fmt(dueSum)} kabla ya ${due(firstDue)}.`, 'Lipa/maoni'],
+          ];
+        } else if (worst === 'cleared') {
+          bodies = [[` umelipa ${fmt(paid)}. Hongera, umemaliza.`, 'Ona/maoni'], [` Hongera, umemaliza.`, 'Maoni']];
+        } else if (worst === 'overdue') {
+          bodies = [[` umelipa ${fmt(paid)}. Umepita muda: lipa ${fmt(debt)} sasa, mwanao atarudishwa.`, 'Lipa/maoni'],
+            [` lipa ${fmt(debt)} sasa (umepita muda), mwanao atarudishwa.`, 'Lipa/maoni'], [` lipa ${fmt(debt)} sasa (umepita muda).`, 'Lipa/maoni']];
+        } else {
+          bodies = [[` umelipa ${fmt(paid)}. Uko kwenye mpango.${nexts.length ? ` Kinachofuata: ${fmt(dueSum)} kabla ya ${due(firstDue)}.` : ''}`, 'Ona/lipa/maoni'],
+            [` umelipa ${fmt(paid)}.${nexts.length ? ` Kinachofuata: ${fmt(dueSum)} kabla ya ${due(firstDue)}.` : ''}`, 'Lipa/maoni']];
         }
-        if (worst === 'cleared') body = ` umelipa ${fmt(paid)}. Hongera, umemaliza.`;
-        else if (worst === 'overdue') body = ` umelipa ${fmt(paid)}. Umepita muda: lipa ${fmt(debt)} sasa, mwanao atarudishwa.`;
-        else body = ` umelipa ${fmt(paid)}. Uko kwenye mpango.${nexts.length ? ` Kinachofuata: ${fmt(dueSum)} kabla ya ${dateSw(firstDue, year, short)}.` : ''}`;
-        variants.push(`${head}${body} ${worst === 'cleared' ? 'Ona' : worst === 'overdue' ? 'Lipa' : 'Ona/lipa'}: ${link}`);
-        variants.push(`${head}${body} ${link}`);
+        for (const [body, label] of bodies) variants.push(`${head}${body} ${label}: ${link}`);
       }
     }
     for (const text of variants) { const c = smsCore.countSmsParts(text); if (c.parts === 1 && c.encoding === 'GSM-7') return { text, parts: 1, kind: worst, debt, paid }; }
@@ -149,5 +157,12 @@
     return 'Shilingi ' + parts.join(' na ') + ' tu';
   }
 
-  return { MONTHS, FRESH_MS, dateSw, yearEndMs, statementYear, statusOf, smsFor, namesOf, wordsEn, wordsSw, fmt };
+  /** The parts of a snapshot statusOf reads: re-computing from this gives exactly statusOf(snapshot). */
+  function statusInputOf(snap) {
+    return { balance: num(snap.balance), paid: num(snap.paid), madeAt: num(snap.madeAt), carry: snap.carry || null,
+      debt: snap.debt ? { value: num(snap.debt.value), ext: snap.debt.ext || null } : { value: 0 },
+      items: (snap.items || []).map((it) => ({ label: it.label, amount: num(it.amount), carry: num(it.carry), dueMs: num(it.dueMs), paid: num(it.paid) })) };
+  }
+
+  return { statusInputOf, MONTHS, FRESH_MS, dateSw, yearEndMs, statementYear, statusOf, smsFor, namesOf, wordsEn, wordsSw, fmt };
 });

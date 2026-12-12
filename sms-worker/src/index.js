@@ -44,7 +44,7 @@ import { createBatch, getBatch, listBatches, runDueBatches, saveBatchMessages, u
 import { eatDayStart } from './util.js';
 import { cleanupAda, createAdaLinks, getAda } from './ada.js';
 import { handleFomu, runFomu } from './fomu.js';
-import { addJobMessages, createJob, decideJob, listJobs, runRatiba, saveSettings as saveRatibaSettings } from './ratiba.js';
+import { decideJob, listJobs, runRatiba, saveSettings as saveRatibaSettings } from './ratiba.js';
 import { listSnapshots, assignReceipt, cleanupStatement, createStatementLinks, getReceipt, getStatement, noteStatement, pendingSubmissions, refStatus, reserveRef, runStatement, saveSnapshots, submissionDecided, submissionsQueued, submitPayment } from './statement.js';
 import { choosePlan, cleanupPlan, createPlanLinks, getPlan, notePlan, planAdmin, planDecided, planQueued, runPlan } from './plan.js';
 
@@ -176,9 +176,13 @@ export async function handle(request, env, ctx) {
   if (method === 'POST' && path === '/ada/links') return json(await createAdaLinks(env, staff, body));
   if (method === 'POST' && path === '/plan/links') return json(await createPlanLinks(env, staff, body));
   if (method === 'POST' && path === '/s/links') return json(await createStatementLinks(env, staff, body));
-  if (method === 'POST' && path === '/ratiba/create') return json(await createJob(env, staff, body));
-  if (method === 'POST' && path === '/ratiba/messages') return json(await addJobMessages(env, staff, body));
-  if (method === 'GET' && path === '/ratiba') { if (!staff.belongs && !staff.isHq) throw new HttpError(403, 'NOT_ALLOWED', 'Huna ruhusa.', 'Not allowed.'); return json(await listJobs(env, staff.schoolId)); }
+  // Ratiba (automatic sends): the Mawasiliano card, school admin or HQ only.
+  if (path === '/ratiba' || path.startsWith('/ratiba/')) {
+    if (!staff.isHq && !(staff.belongs && staff.role === 'admin')) throw new HttpError(403, 'ADMIN_ONLY', 'Ratiba ni ya admin wa shule pekee.', 'Admin only.');
+    if (method === 'GET' && path === '/ratiba') return json(await listJobs(env, staff.schoolId));
+    if (method === 'POST' && path === '/ratiba/settings') return json(await saveRatibaSettings(env, staff, body));
+    if (method === 'POST' && path === '/ratiba/decide') return json(await decideJob(env, staff, body));
+  }
   if (method === 'POST' && path === '/s/snapshots') return json(await saveSnapshots(env, staff, body));
   if (method === 'GET' && path === '/s/snapshots') return json(await listSnapshots(env, staff, url));
   if (method === 'GET' && path === '/s/pending') return json(await pendingSubmissions(env, staff, url));

@@ -112,8 +112,9 @@ test('approval: receipt number SOC-2027-000001, parent SMS with the receipt link
   assert.equal(d.data.status, 'approved', JSON.stringify(d.data));
   const sms = w.env.DB.rows("SELECT msisdn, text FROM messages WHERE ref LIKE 'malipo:%'");
   assert.equal(sms.length, 1);
-  assert.equal(sms[0].text, `Socrates School: Hongera, malipo yako ya ada 227,000 ya Shabani yameidhinishwa. Pokea risiti: somapv2i.com/rc/?k=${rc.data.key}`);
+  assert.equal(sms[0].text, `Socrates School: Hongera, malipo yako ya ada 227,000 ya Shabani yameidhinishwa. Risiti/maoni: somapv2i.com/rc/?k=${rc.data.key}`);
   const r = await pub(w, 'GET', `/rc?k=${rc.data.key}`);
+  assert.ok(r.data.stKey, 'receipt carries the statement key for Maoni');
   assert.equal(r.data.receipt.no, 'SOC-2027-000001');
   assert.equal(r.data.receipt.words, 'Two hundred and twenty-seven thousand shillings only');
   assert.equal(r.data.summary.fee, 854000);

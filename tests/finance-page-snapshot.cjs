@@ -253,7 +253,12 @@ async function snapshot() {
     if (out) fs.writeFileSync(out, JSON.stringify(result, null, 1));
     console.log(JSON.stringify({ evalResult, kpis: result.kpis, rows: result.rows.length, classes: Object.keys(byClass).length, blockedWrites: result.blockedWrites.map((w) => w.op + ' ' + w.path), data: fetched, errors: logs.filter((l) => l.startsWith('EXC')).slice(0, 5) }, null, 1));
     await call('Browser.close').catch(() => {});
-  } finally { socket?.close(); child.kill(); server.close(); }
+  } finally {
+    socket?.close(); child.kill(); server.close();
+    // Remove this run's temporary Chrome profile (they are large; never leave them behind).
+    await new Promise((r) => setTimeout(r, 800));
+    try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }); } catch (_) { /* ignore */ }
+  }
 }
 
 if (args.includes('--compare')) { const i = args.indexOf('--compare'); process.exitCode = compare(args[i + 1], args[i + 2]) ? 0 : 1; }

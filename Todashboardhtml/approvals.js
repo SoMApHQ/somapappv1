@@ -1861,6 +1861,8 @@
   async function processApprovalUnchecked(record) {
     if (record.modulePayload?.compliance) {
       await window.SomapSpecialPlans.decide(record, 'approved', actorEmail());
+      // The child returns to the class default: refresh their statement.
+      window.SomapPayApprovals?.decided(record, 'approved').catch(() => {});
       removePendingLocally(record);
       hideDetailModal();
       toast('Approved successfully. Class defaults restored; payments preserved.', 'success');
