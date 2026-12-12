@@ -1031,8 +1031,10 @@
     // 2) Class default edited installments (paymentedits) if present.
     // Use class installments for ALL students in the class unless: custom schedule, or plan override to Monthly/Full Year.
     // "4 INSTALLMENT" vs "Dirisha la Malipo (4)" are same-type plans; class installments are the source of truth.
+    // From 2027 the child's own plan wins over class instalments (shared/finance_math.js SomapPlanOverrideRule).
+    const planOverrideWins = Boolean(window.SomapPlanOverrideRule && window.SomapPlanOverrideRule.wins(financeYear, hasExplicitPlanOverride, hasPlanSchedule));
     if (student._classInstallments && typeof student._classInstallments === 'object' &&
-        (!hasExplicitPlanOverride || !isDifferentPlanType)) {
+        (!hasExplicitPlanOverride || !isDifferentPlanType) && !planOverrideWins) {
       const rawRows = Array.isArray(student._classInstallments)
         ? student._classInstallments
         : Object.values(student._classInstallments || {});

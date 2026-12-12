@@ -52,9 +52,38 @@
     if (status && !['approved', 'completed', 'paid'].includes(status)) return false;
     return status === 'approved' || Number(p.approvedAt) > 0 || p.approved === true;
   }
+  // From 2027 (shared/finance_math.js SomapPlanOverrideRule) a child on a plan other than the class default
+  // (a parent's choice: monthly, mara 2, lipa yote...) is held to that plan's own dates and amounts, exactly as
+  // Finance schedules them. Miss one cumulative payment by its date -> review to return to the class default.
+  // 2026 and earlier: unchanged (only explicit custom-schedule agreements are reviewed).
+  const localIso = ts => { const d = new Date(ts); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  function planBased(input) {
+    const rule = global.SomapPlanOverrideRule;
+    const { student, planId, defaultPlanId } = input;
+    return Boolean(rule && Number(input.year) >= rule.fromYear && student && !student.isGraduated && planId && planId !== defaultPlanId && !student._customSchedule?.length);
+  }
+  function evaluatePlan(input, now) {
+    const { student } = input;
+    if (input.uncertainPayments) return { status: 'skipped', reason: 'Payment dates or approval evidence need verification.' };
+    const items = math().computeStudentFinancials({ ...student, payments: {} }, input.year).scheduleItems || [];
+    const ordered = items.map(it => ({ label: it.label, deadlineTs: Number(it.toTS), amount: Math.round(Number(it.amount)) }))
+      .filter(r => r.deadlineTs > 0 && r.amount > 0).sort((a, b) => a.deadlineTs - b.deadlineTs);
+    if (!ordered.length) return { status: 'skipped', reason: 'The chosen plan has no dated payments in Finance.' };
+    let required = 0;
+    const breaches = [];
+    for (const row of ordered) {
+      required += row.amount;
+      if (now <= row.deadlineTs) continue;
+      const payments = Object.fromEntries(Object.entries(student.payments || {}).filter(([, p]) => validPayment(p) && paymentTime(p) <= row.deadlineTs));
+      const paid = math().computeStudentFinancials({ ...student, payments }, input.year).paidAmount;
+      if (paid < required) breaches.push({ label: String(row.label || 'Payment'), deadline: localIso(row.deadlineTs), deadlineTs: row.deadlineTs, required, paid, shortfall: required - paid });
+    }
+    return { status: breaches.length ? 'breached' : 'compliant', breaches };
+  }
   // Input comes from the existing Finance student builder; raw agreement rows remain explicit.
   function evaluate(input, now = Date.now()) {
     yearValue(input.year);
+    if (planBased(input)) return evaluatePlan(input, now);
     const { student, rows, defaultPlanId, planId } = input;
     if (!student || student.isGraduated || !planId || planId === defaultPlanId || !Array.isArray(rows) || !rows.length || !student._customSchedule?.length) return { status: 'skipped', reason: 'No distinct student agreement with an active explicit custom schedule.' };
     if (input.uncertainPayments) return { status: 'skipped', reason: 'Payment dates or approval evidence need verification.' };

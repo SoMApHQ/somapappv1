@@ -236,6 +236,11 @@
         + (until ? '&until=' + encodeURIComponent(Math.floor(until)) : ''), pdfBytes, 'application/pdf'),
       // Ada (fee marketing, Socrates admin): one fee-page link per family -> { keys:[{ref, key}], expiresAt }.
       createAdaLinks: (schoolId, { year, preview, families }) => api('POST', '/ada/links', { schoolId, year, preview: preview === true, families }),
+      // Mpango wa ada (parents choose a payment plan): links, the office list, approvals hand-over.
+      createPlanLinks: (schoolId, { year, preview, families }) => api('POST', '/plan/links', { schoolId, year, preview: preview === true, families }),
+      planAdmin: (schoolId, year) => api('GET', '/plan/admin?' + q(schoolId) + '&year=' + encodeURIComponent(year)),
+      planQueued: (schoolId, year, items) => api('POST', '/plan/queued', { schoolId, year, items }),
+      planDecided: (schoolId, body) => api('POST', '/plan/decided', { schoolId, ...body }),
       listCerts: (schoolId, batch) => api('GET', '/certs/list?' + q(schoolId) + (batch ? '&batch=' + encodeURIComponent(batch) : '')),
       vyetiSettings: (schoolId) => api('GET', '/vyeti/settings?' + q(schoolId)),
       saveVyetiSettings: (schoolId, settings) => api('POST', '/vyeti/settings', { schoolId, settings }),

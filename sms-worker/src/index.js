@@ -44,8 +44,9 @@ import { createBatch, getBatch, listBatches, runDueBatches, saveBatchMessages, u
 import { eatDayStart } from './util.js';
 import { cleanupAda, createAdaLinks, getAda } from './ada.js';
 import { handleFomu, runFomu } from './fomu.js';
+import { choosePlan, cleanupPlan, createPlanLinks, getPlan, notePlan, planAdmin, planDecided, planQueued, runPlan } from './plan.js';
 
-export const VERSION = 'fomu-2026-12-08';
+export const VERSION = 'mpango-2026-12-13';
 
 // /me only DISPLAYS the mode, so it may reuse the settings read in the last 15 s (one database trip less,
 // ~0.4 s from Dar es Salaam). Sending always reads them fresh (send.js).
@@ -121,6 +122,10 @@ export async function handle(request, env, ctx) {
   if (method === 'GET' && path === '/ada') return getAda(request, env, ctx); // public: one family's fee page, no login
   // Fomu ya Kujiunga: public parent pages (personal key) and office calls (Google sign-in or worker desk).
   if (path === '/fj' || path.startsWith('/fj/')) return handleFomu(request, env, ctx, createFirebaseReader(env), url, path, method);
+  // Chagua jinsi ya kulipa ada: public parent page (personal key). Stored in D1 only.
+  if (method === 'GET' && path === '/plan') return getPlan(request, env, ctx, createFirebaseReader(env));
+  if (method === 'POST' && path === '/plan/choose') return choosePlan(request, env, ctx, createFirebaseReader(env), await readJson(request));
+  if (method === 'POST' && path === '/plan/note') return notePlan(request, env, ctx, createFirebaseReader(env), await readJson(request));
   if (method === 'GET' && path === '/r') return getReport(request, env, (key, t) => findCertForView(env, key, t)); // public: one PDF per key, no login
 
   const claims = await verifyIdToken(bearerToken(request), env);
@@ -158,6 +163,10 @@ export async function handle(request, env, ctx) {
   if (method === 'POST' && path === '/templates/delete') return json(await deleteTemplate(env, staff, body));
   if (method === 'POST' && path === '/reports/create') return json(await createReport(env, staff, request));
   if (method === 'POST' && path === '/ada/links') return json(await createAdaLinks(env, staff, body));
+  if (method === 'POST' && path === '/plan/links') return json(await createPlanLinks(env, staff, body));
+  if (method === 'GET' && path === '/plan/admin') return json(await planAdmin(env, staff, url));
+  if (method === 'POST' && path === '/plan/queued') return json(await planQueued(env, staff, body));
+  if (method === 'POST' && path === '/plan/decided') return json(await planDecided(env, staff, body, ctx));
   if (method === 'POST' && path === '/certs/create') return json(await createCert(env, staff, request));
   if (method === 'GET' && path === '/certs/list') return json(await listCerts(env, staff, url.searchParams.get('batch') || ''));
   if (method === 'GET' && path === '/vyeti/settings') return json(await getVyetiSettings(env, staff));
@@ -177,8 +186,9 @@ export default {
   // Daily Cron Trigger (wrangler.toml [triggers]): delete expired report PDFs so storage never fills up.
   async scheduled(event, env, ctx) {
     // Daily (01:00): clean expired PDFs. Every 10 minutes: send Vyeti batches that are due.
-    if (event && event.cron === '0 1 * * *') ctx.waitUntil(Promise.all([cleanupReports(env), cleanupCerts(env), cleanupAda(env)]).then((r) => console.log('report cleanup', JSON.stringify(r))));
+    if (event && event.cron === '0 1 * * *') ctx.waitUntil(Promise.all([cleanupReports(env), cleanupCerts(env), cleanupAda(env), cleanupPlan(env)]).then((r) => console.log('report cleanup', JSON.stringify(r))));
     ctx.waitUntil(runFomu(env, Date.now(), createFirebaseReader(env)).then((r) => { if (r.retried || r.reminders || r.expired || r.financeAlerts) console.log('fomu', JSON.stringify(r)); }).catch((err) => console.log('fomu error', String(err && err.message || err))));
+    ctx.waitUntil(runPlan(env, createFirebaseReader(env)).then((r) => { if (r.length) console.log('mpango', JSON.stringify(r)); }).catch((err) => console.log('mpango error', String(err && err.message || err))));
     ctx.waitUntil(runDueBatches(env).then((r) => { if (r.length) console.log('vyeti', JSON.stringify(r)); }).catch((err) => console.log('vyeti error', String(err && err.message || err))));
   },
   async fetch(request, env, ctx) {

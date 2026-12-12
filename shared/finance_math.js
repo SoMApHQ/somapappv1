@@ -473,6 +473,14 @@
     return null;
   }
   global.SomapFeeRules = { configFor: feeRuleConfig, EXAM_FEE_RULES };
+  // From 2027 a child's own plan (a per-student plan override that differs from the class default,
+  // e.g. "mara 2", "lipa yote", monthly) beats the class instalment rows. Before 2027 the old rule stays:
+  // only monthly / full-year overrides beat class instalments (2026 books never change).
+  const PLAN_OVERRIDE_WINS_FROM = 2027;
+  global.SomapPlanOverrideRule = {
+    fromYear: PLAN_OVERRIDE_WINS_FROM,
+    wins: (year, hasExplicitPlanOverride, hasPlanSchedule) => Number(year) >= PLAN_OVERRIDE_WINS_FROM && Boolean(hasExplicitPlanOverride) && hasPlanSchedule !== false,
+  };
 
   function getConfig(student, year){
     const ruled = feeRuleConfig(student, year);

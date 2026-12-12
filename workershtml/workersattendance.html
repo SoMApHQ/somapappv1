@@ -5123,8 +5123,10 @@
       const planName = String(student.paymentPlan || '').toLowerCase();
       const isDifferentPlanType = planName.includes('monthly') || planName.includes('mwezi') || planName.includes('full');
 
+      // From 2027 the child's own plan wins over class instalments (shared/finance_math.js SomapPlanOverrideRule).
+      const planOverrideWins = Boolean(window.SomapPlanOverrideRule && window.SomapPlanOverrideRule.wins(academicYear, hasExplicitPlanOverride, hasPlanSchedule));
       if (student._classInstallments && typeof student._classInstallments === 'object' &&
-          (!hasExplicitPlanOverride || !isDifferentPlanType)) {
+          (!hasExplicitPlanOverride || !isDifferentPlanType) && !planOverrideWins) {
         const rawRows = Array.isArray(student._classInstallments)
           ? student._classInstallments
           : Object.values(student._classInstallments || {});

@@ -1823,6 +1823,9 @@
           }
         }
         await moveApprovalToHistory(record, 'rejected', lockedSchoolId);
+        if (record.modulePayload?.planChoice) {
+          window.SomapPlanApprovals?.decided(record, 'rejected').catch((err) => console.warn('Approvals: plan-choice update skipped', err));
+        }
         removePendingLocally(record);
         hideDetailModal();
         toast(isConfigChange ? 'Rejected successfully. Change was not applied.' : 'Rejected successfully. Record archived for audit.', 'success');
@@ -1897,6 +1900,11 @@
           return;
         }
       }
+      if (record.modulePayload?.planChoice) {
+        // A parent's plan choice (somapv2i.com/mp/): it must still be the parent's latest choice.
+        if (!window.SomapPlanApprovals) throw new Error('Plan choices module not loaded. Refresh the page.');
+        await window.SomapPlanApprovals.verify(record);
+      }
       if (record.source === 'Finance Reclassifier') {
         await commitReclassifiedFinancePayment(record, targetYear);
       } else {
@@ -1933,6 +1941,10 @@
         }
       }
       await moveApprovalToHistory(record, 'approved', lockedSchoolId);
+      if (record.modulePayload?.planChoice) {
+        // Tell the Worker (the parent gets "Mpango wako umethibitishwa"). Never undoes the approval.
+        window.SomapPlanApprovals?.decided(record, 'approved').catch((err) => console.warn('Approvals: plan-choice SMS skipped', err));
+      }
       if (record.sourceModule === 'finance' && record.source !== 'Finance Reclassifier') {
         // Never blocks or undoes the approval: it only queues a proposal for the Head of Finance.
         proposeEarlyOverrideAfterPayment(record, targetYear, lockedSchoolId)

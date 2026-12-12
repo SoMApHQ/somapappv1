@@ -535,7 +535,11 @@
         const hasCustomSchedule = !hasMonthlyPlanOverride && override && Array.isArray(override.customSchedule) && override.customSchedule.length > 0;
         const isDifferentPlanType = hasMonthlyPlanOverride ||
           planCheckStr.includes('full year') || planCheckStr.includes('full-year');
-        const hasStudentOverride = hasCustomSchedule || (Boolean(overridePlanId) && isDifferentPlanType);
+        // From 2027 a child's own plan (different from the class default) wins over class instalments
+        // (shared/finance_math.js SomapPlanOverrideRule); 2026 and earlier keep the rule above.
+        const classDefaultPlanKey = String(classDefaults?.defaultPlanId || classDefaults?.defaultPlan || '').trim().toLowerCase();
+        const planOverrideWins = Boolean(window.SomapPlanOverrideRule && window.SomapPlanOverrideRule.wins(targetYear, Boolean(overridePlanId) && overridePlanId !== classDefaultPlanKey));
+        const hasStudentOverride = hasCustomSchedule || (Boolean(overridePlanId) && isDifferentPlanType) || planOverrideWins;
         
         if (!hasStudentOverride && classDefaults && classDefaults.installments && typeof classDefaults.installments === 'object') {
           const installmentsObj = classDefaults.installments;

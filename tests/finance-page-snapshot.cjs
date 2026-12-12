@@ -136,6 +136,18 @@ function startServer(root, cacheDir) {
         const file = path.join(cacheDir, (p ? encodeURIComponent(p) : '__root__') + '.json');
         if (!fs.existsSync(file)) {
           if (!p) throw new Error('refusing to read the whole database');
+          // A path inside a branch that is already in the copy is read from the copy (keeps what-if edits).
+          const parts = p.split('/');
+          for (let i = parts.length - 1; i > 0; i--) {
+            const anc = path.join(cacheDir, encodeURIComponent(parts.slice(0, i).join('/')) + '.json');
+            if (!fs.existsSync(anc)) continue;
+            let v = JSON.parse(fs.readFileSync(anc, 'utf8'));
+            for (const k of parts.slice(i)) v = v && typeof v === 'object' ? v[k] : undefined;
+            fetched.cached++;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify(v === undefined ? null : v));
+            return;
+          }
           const r = await fetch(`${DB_URL}/${p.split('/').map(encodeURIComponent).join('/')}.json`);
           if (!r.ok) throw new Error('GET ' + p + ' ' + r.status);
           fs.writeFileSync(file, await r.text());
@@ -204,7 +216,7 @@ async function snapshot() {
       localStorage.setItem('somap.currentSchool', JSON.stringify({ id: ${JSON.stringify(school)}, name: 'Socrates School' }));
       localStorage.setItem('role', 'admin'); sessionStorage.setItem('role', 'admin'); sessionStorage.setItem('somap_role', 'admin');
       sessionStorage.setItem('somap_selected_year', ${JSON.stringify(year)}); localStorage.setItem('somap_selected_year', ${JSON.stringify(year)}); true`);
-    await call('Page.navigate', { url: `${base}/${page}?year=${year}` });
+    await call('Page.navigate', { url: `${base}/${page}${page.includes('?') ? '&' : '?'}year=${year}` });
     // Wait until the table is rendered and nothing has changed for 6 seconds.
     const read = `(() => {
       const rows = [...document.querySelectorAll('#financeTable tbody tr')].filter((tr) => tr.children.length >= 10).map((tr) => {
