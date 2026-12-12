@@ -1771,9 +1771,13 @@
     // active-school context drifts while the dialog is open.
     const lockedSchoolId = resolveSchoolId();
     const isConfigChange = CONFIG_STYLE_MODULES.has(record.sourceModule);
+    // A parent's own payment: the parent is told why, so a reason must be chosen.
+    const fromParent = Boolean(record.modulePayload?.parentSubmission);
+    const reasons = (window.SomapPayApprovals && window.SomapPayApprovals.REASONS) || [];
     Swal.fire({
       icon: 'warning',
       title: isConfigChange ? 'Reject this change?' : 'Reject this payment?',
+      ...(fromParent ? { input: 'select', inputOptions: Object.fromEntries(reasons.map((r) => [r, r])), inputPlaceholder: 'Sababu (mzazi ataiona kwa SMS)', inputValidator: (v) => (v ? undefined : 'Chagua sababu') } : {}),
       html: isConfigChange
         ? `<p class="text-slate-600">This will remove the pending change and log it as rejected. Nothing will be applied.</p>`
         : `<p class="text-slate-600">This will remove the pending item and log it as rejected. The payment will <strong>NOT</strong> be written to any module.</p>`,
@@ -1823,6 +1827,7 @@
           }
         }
         await moveApprovalToHistory(record, 'rejected', lockedSchoolId);
+        window.SomapPayApprovals?.decided(record, 'rejected', fromParent ? String(result.value || '') : '').catch((err) => console.warn('Approvals: after-rejection work skipped', err));
         if (record.modulePayload?.planChoice) {
           window.SomapPlanApprovals?.decided(record, 'rejected').catch((err) => console.warn('Approvals: plan-choice update skipped', err));
         }
@@ -1900,6 +1905,11 @@
           return;
         }
       }
+      if (record.modulePayload?.parentSubmission) {
+        // A parent's own payment (somapv2i.com/s/ Lipa sasa): it must still be waiting (never approved twice).
+        if (!window.SomapPayApprovals) throw new Error('Parent payments module not loaded. Refresh the page.');
+        await window.SomapPayApprovals.verify(record);
+      }
       if (record.modulePayload?.planChoice) {
         // A parent's plan choice (somapv2i.com/mp/): it must still be the parent's latest choice.
         if (!window.SomapPlanApprovals) throw new Error('Plan choices module not loaded. Refresh the page.');
@@ -1941,6 +1951,8 @@
         }
       }
       await moveApprovalToHistory(record, 'approved', lockedSchoolId);
+      // Receipt number, reference index, fresh statement and (for a parent's own payment) the parent's SMS.
+      window.SomapPayApprovals?.decided(record, 'approved').catch((err) => console.warn('Approvals: after-approval work skipped', err));
       if (record.modulePayload?.planChoice) {
         // Tell the Worker (the parent gets "Mpango wako umethibitishwa"). Never undoes the approval.
         window.SomapPlanApprovals?.decided(record, 'approved').catch((err) => console.warn('Approvals: plan-choice SMS skipped', err));

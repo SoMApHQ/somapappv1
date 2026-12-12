@@ -241,6 +241,9 @@
       planAdmin: (schoolId, year) => api('GET', '/plan/admin?' + q(schoolId) + '&year=' + encodeURIComponent(year)),
       planQueued: (schoolId, year, items) => api('POST', '/plan/queued', { schoolId, year, items }),
       planDecided: (schoolId, body) => api('POST', '/plan/decided', { schoolId, ...body }),
+      // Taarifa ya malipo (statement): links and the saved finance.html snapshots.
+      createStatementLinks: (schoolId, { year, preview, families }) => api('POST', '/s/links', { schoolId, year, preview: preview === true, families }),
+      statementSnapshots: (schoolId, year) => api('GET', '/s/snapshots?' + q(schoolId) + '&year=' + encodeURIComponent(year)),
       listCerts: (schoolId, batch) => api('GET', '/certs/list?' + q(schoolId) + (batch ? '&batch=' + encodeURIComponent(batch) : '')),
       vyetiSettings: (schoolId) => api('GET', '/vyeti/settings?' + q(schoolId)),
       saveVyetiSettings: (schoolId, settings) => api('POST', '/vyeti/settings', { schoolId, settings }),

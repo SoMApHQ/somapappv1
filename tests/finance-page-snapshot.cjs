@@ -171,6 +171,8 @@ function startServer(root, cacheDir) {
         let html = body.toString('utf8');
         // Real Firebase SDK -> the read-only fake. Other Firebase modules are dropped.
         html = html.replace(/<script[^>]+src="https:\/\/www\.gstatic\.com\/firebasejs\/[^"]*app-compat\.js"[^>]*><\/script>/g, '<script src="/__fakefb.js"></script>');
+        // Never let a test page reach the live SMS Worker.
+        html = html.replace('<head>', '<head><script>window.SOMAP_SMS_WORKER_URL = "http://127.0.0.1:9";</script>');
         html = html.replace(/<script[^>]+src="https:\/\/www\.gstatic\.com\/firebasejs\/[^"]*"[^>]*><\/script>/g, '');
         body = Buffer.from(html, 'utf8');
       }

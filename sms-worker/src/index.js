@@ -44,9 +44,10 @@ import { createBatch, getBatch, listBatches, runDueBatches, saveBatchMessages, u
 import { eatDayStart } from './util.js';
 import { cleanupAda, createAdaLinks, getAda } from './ada.js';
 import { handleFomu, runFomu } from './fomu.js';
+import { listSnapshots, assignReceipt, cleanupStatement, createStatementLinks, getReceipt, getStatement, noteStatement, pendingSubmissions, refStatus, reserveRef, runStatement, saveSnapshots, submissionDecided, submissionsQueued, submitPayment } from './statement.js';
 import { choosePlan, cleanupPlan, createPlanLinks, getPlan, notePlan, planAdmin, planDecided, planQueued, runPlan } from './plan.js';
 
-export const VERSION = 'mpango-2026-12-13';
+export const VERSION = 'taarifa-2026-12-13';
 
 // /me only DISPLAYS the mode, so it may reuse the settings read in the last 15 s (one database trip less,
 // ~0.4 s from Dar es Salaam). Sending always reads them fresh (send.js).
@@ -126,6 +127,11 @@ export async function handle(request, env, ctx) {
   if (method === 'GET' && path === '/plan') return getPlan(request, env, ctx, createFirebaseReader(env));
   if (method === 'POST' && path === '/plan/choose') return choosePlan(request, env, ctx, createFirebaseReader(env), await readJson(request));
   if (method === 'POST' && path === '/plan/note') return notePlan(request, env, ctx, createFirebaseReader(env), await readJson(request));
+  // Taarifa ya malipo / Lipa sasa / risiti: public parent pages (personal key). D1 only.
+  if (method === 'GET' && path === '/s') return getStatement(request, env, ctx);
+  if (method === 'POST' && path === '/s/pay') return submitPayment(request, env, ctx, createFirebaseReader(env), await readJson(request));
+  if (method === 'POST' && path === '/s/note') return noteStatement(request, env, ctx, createFirebaseReader(env), await readJson(request));
+  if (method === 'GET' && path === '/rc') return getReceipt(request, env, ctx);
   if (method === 'GET' && path === '/r') return getReport(request, env, (key, t) => findCertForView(env, key, t)); // public: one PDF per key, no login
 
   const claims = await verifyIdToken(bearerToken(request), env);
@@ -164,6 +170,15 @@ export async function handle(request, env, ctx) {
   if (method === 'POST' && path === '/reports/create') return json(await createReport(env, staff, request));
   if (method === 'POST' && path === '/ada/links') return json(await createAdaLinks(env, staff, body));
   if (method === 'POST' && path === '/plan/links') return json(await createPlanLinks(env, staff, body));
+  if (method === 'POST' && path === '/s/links') return json(await createStatementLinks(env, staff, body));
+  if (method === 'POST' && path === '/s/snapshots') return json(await saveSnapshots(env, staff, body));
+  if (method === 'GET' && path === '/s/snapshots') return json(await listSnapshots(env, staff, url));
+  if (method === 'GET' && path === '/s/pending') return json(await pendingSubmissions(env, staff, url));
+  if (method === 'POST' && path === '/s/queued') return json(await submissionsQueued(env, staff, body));
+  if (method === 'POST' && path === '/s/decided') return json(await submissionDecided(env, staff, body, ctx));
+  if (method === 'POST' && path === '/receipts/assign') return json(await assignReceipt(env, staff, body));
+  if (method === 'POST' && path === '/refs/reserve') return json(await reserveRef(env, staff, body, fb));
+  if (method === 'POST' && path === '/refs/status') return json(await refStatus(env, staff, body));
   if (method === 'GET' && path === '/plan/admin') return json(await planAdmin(env, staff, url));
   if (method === 'POST' && path === '/plan/queued') return json(await planQueued(env, staff, body));
   if (method === 'POST' && path === '/plan/decided') return json(await planDecided(env, staff, body, ctx));
@@ -186,8 +201,9 @@ export default {
   // Daily Cron Trigger (wrangler.toml [triggers]): delete expired report PDFs so storage never fills up.
   async scheduled(event, env, ctx) {
     // Daily (01:00): clean expired PDFs. Every 10 minutes: send Vyeti batches that are due.
-    if (event && event.cron === '0 1 * * *') ctx.waitUntil(Promise.all([cleanupReports(env), cleanupCerts(env), cleanupAda(env), cleanupPlan(env)]).then((r) => console.log('report cleanup', JSON.stringify(r))));
+    if (event && event.cron === '0 1 * * *') ctx.waitUntil(Promise.all([cleanupReports(env), cleanupCerts(env), cleanupAda(env), cleanupPlan(env), cleanupStatement(env)]).then((r) => console.log('report cleanup', JSON.stringify(r))));
     ctx.waitUntil(runFomu(env, Date.now(), createFirebaseReader(env)).then((r) => { if (r.retried || r.reminders || r.expired || r.financeAlerts) console.log('fomu', JSON.stringify(r)); }).catch((err) => console.log('fomu error', String(err && err.message || err))));
+    ctx.waitUntil(runStatement(env, createFirebaseReader(env)).then((r) => { if (r.some((x) => x.status && x.status !== 'NOTHING')) console.log('taarifa', JSON.stringify(r)); }).catch((err) => console.log('taarifa error', String(err && err.message || err))));
     ctx.waitUntil(runPlan(env, createFirebaseReader(env)).then((r) => { if (r.length) console.log('mpango', JSON.stringify(r)); }).catch((err) => console.log('mpango error', String(err && err.message || err))));
     ctx.waitUntil(runDueBatches(env).then((r) => { if (r.length) console.log('vyeti', JSON.stringify(r)); }).catch((err) => console.log('vyeti error', String(err && err.message || err))));
   },

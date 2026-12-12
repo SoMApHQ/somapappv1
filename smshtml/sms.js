@@ -130,6 +130,7 @@
       if (window.SomapVitambulishoCore) $('vitTileTitle').textContent = 'Vitambulisho ' + window.SomapVitambulishoCore.defaultCardYear();
     }
     // Ada {mwaka}: Socrates School admin only.
+    if ((me.isHq || ['admin', 'accountant', 'head_finance'].includes(me.role)) && $('taarifaTile')) $('taarifaTile').hidden = false;
     if (state.schoolId === 'socrates-school' && (me.isHq || ['admin', 'accountant', 'head_finance'].includes(me.role)) && $('mpangoTile')) {
       $('mpangoTile').hidden = false;
       if (window.SomapAdaFees) $('mpangoTileTitle').textContent = 'Mpango wa ada ' + window.SomapAdaFees.latestYear();

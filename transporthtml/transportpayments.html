@@ -15,6 +15,7 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.31/jspdf.plugin.autotable.min.js"></script>
     <script src="../Todashboardhtml/yearContext.js"></script>
     <script src="../shared/payment_ref.js"></script>
+    <script src="../js/ref_guard.js"></script>
     <style>
       /* ---- Bright theme for this page (overrides transport_dark.css tokens) ---- */
       :root {
@@ -2112,6 +2113,13 @@
           // Convert payment date to timestamp (local timezone - Africa/Nairobi)
           const paidAt = new Date(paymentDate + 'T12:00:00').getTime();
           const timestamp = Date.now();
+          // Every reference ever used (fees, transport, graduation; approved or pending): refuse a reused one.
+          const guard = window.SomapRefGuard
+            ? await window.SomapRefGuard.reserve({ studentKey: studentId, studentAdm: student.admissionNumber || '', ref: reference, module: 'transport', amount: Math.round(amount), year: Number(state.year) })
+            : { ok: null, unchecked: true };
+          if (guard.ok === false) { showToast(guard.message, 'bad'); return; }
+          if (guard.unchecked && !confirm((window.SomapRefGuard && window.SomapRefGuard.UNCHECKED_CONFIRM) || 'Reference not checked. Save anyway?')) return;
+          const refFlag = guard.unchecked ? ((window.SomapRefGuard && window.SomapRefGuard.UNCHECKED_NOTE) || '[REF NOT CHECKED] ') : '';
           const pendingRef = schoolRef('approvalsPending').push();
           const monthName = MONTH_NAMES[month] || `Month ${month}`;
           const fullName = `${student.firstName || ''} ${student.middleName || ''} ${student.lastName || ''}`.replace(/\s+/g, ' ').trim();
@@ -2184,7 +2192,8 @@
             datePaid: paidAt,
             recordedBy: recorder,
             status: 'pending',
-            notes,
+            notes: refFlag + (notes || ''),
+            refCheck: guard.unchecked ? 'not_checked' : 'checked',
             totalRequired,
             totalPaidBefore,
             newBalanceAfterThis: newBalance,

@@ -1,0 +1,163 @@
+// Taarifa ya malipo / Lipa sasa / receipts / reference index.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import worker from '../src/index.js';
+import { syncPendingRefs } from '../src/statement.js';
+import { createFirebaseReader } from '../src/firebase.js';
+import { call, makeWorld } from './helpers.js';
+import smsCore from '../../shared/sms_core.js';
+
+const SOC = 'socrates-school';
+const ADMIN = 'admin.socrates@example.com';
+const HQ = 'hq@example.com';
+const EAT = 3 * 3600 * 1000;
+const at = (iso) => Date.parse(iso + '+03:00');
+const Y = new Date(Date.now() + EAT).getUTCFullYear();
+const SHABANI = { studentId: '-OaUxBeVSWOTDLy8LHPf', adm: 'AUTO-1759324840539', name: 'SHABANI JUMA MFUNDO', cls: 'Class 5' };
+const SISTER = { studentId: '-OsisterXYZ123', adm: 'AUTO-1759324840540', name: 'AMINA JUMA', cls: 'Class 2' };
+const SNAP = (o = {}) => ({ name: 'Shabani', fullName: 'SHABANI JUMA MFUNDO', adm: SHABANI.adm, cls: 'Class 5', plan: 'Mikupuo 6 (2027)', fee: 854000, paid: 0, balance: 854000, carry: null,
+  debt: { value: 0, overdue: false, label: '-' }, items: [{ label: 'Mkupuo 1', amount: 227000, carry: 0, dueMs: at('2027-01-10T23:59:59'), paid: 0 }], payments: [], transport: { uses: true, monthly: 33000, debt: 0 }, ...o });
+
+async function world() {
+  const w = await makeWorld();
+  w.rtdb.users = { 'admin_socrates@example_com': { role: 'admin', schoolId: '' } };
+  const hf = { profile: { role: 'head_finance', fullNameUpper: 'REHEMA TEST', phone: '0755444555', active: true } };
+  for (const yy of [Y, Y + 1]) w.rtdb[`years/${yy}/workers`] = { '-HF': hf };
+  const r = await call(worker, w, 'POST', '/hq/wallet/adjust', { email: HQ, body: { schoolId: SOC, bucket: 'test', units: 40, note: 'test' } });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  return w;
+}
+async function pub(w, method, path, body) {
+  const later = [];
+  const res = await worker.fetch(new Request('https://w.test' + path, { method, headers: { 'CF-Connecting-IP': '10.3.3.3', ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined }), w.env, { waitUntil(p) { later.push(p); } });
+  await Promise.all(later);
+  return { status: res.status, data: await res.json() };
+}
+async function setup(w, { test = false, children = [SHABANI, SISTER] } = {}) {
+  const l = await call(worker, w, 'POST', '/s/links', { email: ADMIN, body: { schoolId: SOC, year: 2027, families: [{ ref: (test ? 'test:' : '') + '0686828732', children }] } });
+  assert.equal(l.status, 200, JSON.stringify(l.data));
+  const sn = await call(worker, w, 'POST', '/s/snapshots', { email: ADMIN, body: { schoolId: SOC, year: 2027, items: [{ studentId: SHABANI.studentId, adm: SHABANI.adm, data: SNAP() }, { studentId: SISTER.studentId, adm: SISTER.adm, data: SNAP({ name: 'Amina', adm: SISTER.adm, cls: 'Class 2', transport: null }) }] } });
+  assert.equal(sn.data.saved, 2);
+  return l.data.keys[0].key;
+}
+const PAY = (k, o = {}) => ({ k, studentId: SHABANI.studentId, module: 'fees', amount: 227000, paidDate: '2026-12-12', method: 'Benki (NMB)', ref: '101AGD226347XYZ1', paidBy: 'Juma Mfundo', payerContact: '0686828732', ...o });
+
+test('statement: the family sees its children with finance.html snapshots; no phone in the answer', async () => {
+  const w = await world();
+  const k = await setup(w);
+  const v = await pub(w, 'GET', `/s?k=${k}`);
+  assert.equal(v.status, 200, JSON.stringify(v.data));
+  assert.equal(v.data.children.length, 2);
+  assert.equal(v.data.children[0].snapshot.fee, 854000);
+  assert.equal(v.data.school.tin, '135-547-565');
+  assert.equal(v.data.school.bank.accountNumber, '42810009574');
+  assert.equal(JSON.stringify(v.data).includes('0686828732'), false);
+});
+
+test('Lipa sasa: bad refs refused; a used ref refused for the same child and for a stranger; a sibling on the same phone may share it', async () => {
+  const w = await world();
+  w.env.STATEMENT_NOW = at('2026-12-13T10:00:00');
+  const k = await setup(w);
+  for (const ref of ['N/A', '10032026', 'REHEMACONFIRM']) assert.equal((await pub(w, 'POST', '/s/pay', PAY(k, { ref }))).data.code, 'BAD_REF', ref);
+  const ok = await pub(w, 'POST', '/s/pay', PAY(k));
+  assert.equal(ok.status, 200, JSON.stringify(ok.data));
+  const again = await pub(w, 'POST', '/s/pay', PAY(k));
+  assert.equal(again.data.code, 'USED_SAME_CHILD');
+  assert.equal(again.data.message, 'Namba hii ya kumbukumbu imeshatumika kwa mtoto huyu.');
+  const sister = await pub(w, 'POST', '/s/pay', PAY(k, { studentId: SISTER.studentId, amount: 100000 }));
+  assert.equal(sister.status, 200, 'sibling on the same parent phone may share one slip');
+  // A stranger (another family) with the same ref is refused.
+  w.env.DB.sqlite.exec("INSERT INTO pay_refs (school_id, ref, source_id, module, student_key, student_adm, amount, year, status, source, updated_at) VALUES ('socrates-school', '101AGD2260001ABC', 'h1', 'finance', '-Stranger1', 'AUTO-1', 1000, 2026, 'approved', 'history', 1)");
+  const stranger = await pub(w, 'POST', '/s/pay', PAY(k, { ref: '101agd 2260001abc' }));
+  assert.equal(stranger.data.code, 'USED');
+  assert.equal(stranger.data.message, 'Namba hii ya kumbukumbu imeshatumika.');
+  const transport = await pub(w, 'POST', '/s/pay', PAY(k, { studentId: SISTER.studentId, module: 'transport', month: 1, ref: '101AGD226347QQQ2' }));
+  assert.equal(transport.data.code, 'NO_TRANSPORT');
+});
+
+test('test link: the Head of Finance alert goes to the tester, marked JARIBIO; real link: to the Head of Finance (batched)', async () => {
+  const w = await world();
+  w.env.STATEMENT_NOW = at('2026-12-13T10:00:00');
+  const kt = await setup(w, { test: true });
+  await pub(w, 'POST', '/s/pay', PAY(kt));
+  const t = w.env.DB.rows("SELECT msisdn, text FROM messages WHERE ref LIKE 'malipotest:%'");
+  assert.equal(t.length, 1);
+  assert.equal(t[0].msisdn, '255686828732');
+  assert.equal(t[0].text, 'Socrates School: JARIBIO - Malipo ya wazazi: 1 yanasubiri idhini. Fungua: somapv2i.com/Todashboardhtml/approvals.html');
+  assert.equal(w.env.DB.rows("SELECT * FROM messages WHERE ref LIKE 'malipofin:%'").length, 0);
+  const w2 = await world();
+  w2.env.STATEMENT_NOW = at('2026-12-13T10:00:00');
+  const k = await setup(w2);
+  await pub(w2, 'POST', '/s/pay', PAY(k));
+  const f = w2.env.DB.rows("SELECT msisdn, text FROM messages WHERE ref LIKE 'malipofin:%'");
+  assert.equal(f.length, 1);
+  assert.equal(f[0].msisdn, '255755444555');
+  assert.equal(f[0].text, 'Socrates School: Malipo ya wazazi: 1 yanasubiri idhini. Fungua: somapv2i.com/Todashboardhtml/approvals.html');
+});
+
+test('approval: receipt number SOC-2027-000001, parent SMS with the receipt link; receipt page shows words and the year summary', async () => {
+  const w = await world();
+  w.env.STATEMENT_NOW = at('2026-12-13T10:00:00');
+  const k = await setup(w);
+  const sub = await pub(w, 'POST', '/s/pay', PAY(k));
+  const pend = await call(worker, w, 'GET', `/s/pending?school=${SOC}`, { email: ADMIN });
+  assert.equal(pend.data.items.length, 1);
+  assert.ok(pend.data.reasons.includes('Slip haisomeki') && pend.data.reasons.includes('Malipo yamerudiwa'));
+  await call(worker, w, 'POST', '/s/queued', { email: ADMIN, body: { schoolId: SOC, items: [{ id: sub.data.id, approvalId: '-P9appr1' }] } });
+  const rc = await call(worker, w, 'POST', '/receipts/assign', { email: ADMIN, body: { schoolId: SOC, year: 2027, approvalId: '-P9appr1', studentId: SHABANI.studentId, adm: SHABANI.adm, name: SHABANI.name, cls: 'Class 5', module: 'finance', amount: 227000, ref: '101AGD226347XYZ1', method: 'Benki (NMB)', paidDate: '2026-12-12', paidBy: 'Juma Mfundo', approvedBy: 'rehema@school' } });
+  assert.equal(rc.data.receiptNo, 'SOC-2027-000001');
+  const again = await call(worker, w, 'POST', '/receipts/assign', { email: ADMIN, body: { schoolId: SOC, year: 2027, approvalId: '-P9appr1' } });
+  assert.equal(again.data.receiptNo, 'SOC-2027-000001', 'idempotent');
+  const d = await call(worker, w, 'POST', '/s/decided', { email: ADMIN, body: { schoolId: SOC, approvalId: '-P9appr1', decision: 'approved', receiptKey: rc.data.key, receiptNo: rc.data.receiptNo } });
+  assert.equal(d.data.status, 'approved', JSON.stringify(d.data));
+  const sms = w.env.DB.rows("SELECT msisdn, text FROM messages WHERE ref LIKE 'malipo:%'");
+  assert.equal(sms.length, 1);
+  assert.equal(sms[0].text, `Socrates School: Hongera, malipo yako ya ada 227,000 ya Shabani yameidhinishwa. Pokea risiti: somapv2i.com/rc/?k=${rc.data.key}`);
+  const r = await pub(w, 'GET', `/rc?k=${rc.data.key}`);
+  assert.equal(r.data.receipt.no, 'SOC-2027-000001');
+  assert.equal(r.data.receipt.words, 'Two hundred and twenty-seven thousand shillings only');
+  assert.equal(r.data.summary.fee, 854000);
+  const ref = w.env.DB.rows("SELECT status FROM pay_refs WHERE ref = '101AGD226347XYZ1'");
+  assert.deepEqual(ref.map((x) => x.status), ['approved']);
+});
+
+test('rejection: the parent gets the reason; the ref is freed for a corrected payment', async () => {
+  const w = await world();
+  w.env.STATEMENT_NOW = at('2026-12-13T10:00:00');
+  const k = await setup(w);
+  const sub = await pub(w, 'POST', '/s/pay', PAY(k));
+  await call(worker, w, 'POST', '/s/queued', { email: ADMIN, body: { schoolId: SOC, items: [{ id: sub.data.id, approvalId: '-P9rej1' }] } });
+  const d = await call(worker, w, 'POST', '/s/decided', { email: ADMIN, body: { schoolId: SOC, approvalId: '-P9rej1', decision: 'rejected', reason: 'Slip haisomeki' } });
+  assert.equal(d.data.status, 'rejected');
+  const sms = w.env.DB.rows("SELECT text FROM messages WHERE ref LIKE 'malipo:%'")[0].text;
+  assert.equal(sms, `Socrates School: Malipo ya ada 227,000 ya Shabani hayakuidhinishwa: Slip haisomeki. Maoni: somapv2i.com/s/?k=${k}`);
+  assert.equal(smsCore.countSmsParts(sms).parts, 1);
+  const retry = await pub(w, 'POST', '/s/pay', PAY(k));
+  assert.equal(retry.status, 200, 'a rejected ref no longer blocks');
+});
+
+test('staff reserve: same child refused; another child allowed only with the same parent phone; approvals status replaces the reservation', async () => {
+  const w = await world();
+  w.rtdb[`students/${SHABANI.studentId}`] = { primaryParentContact: '0686828732' };
+  w.rtdb['students/-Brother1'] = { primaryParentContact: '+255 686 828 732' };
+  w.rtdb['students/-Other1'] = { primaryParentContact: '0712000000' };
+  const res = (studentKey, ref) => call(worker, w, 'POST', '/refs/reserve', { email: ADMIN, body: { schoolId: SOC, year: 2027, ref, studentKey, studentAdm: '', module: 'finance', amount: 1000 } });
+  assert.equal((await res(SHABANI.studentId, '421AAD13X9')).data.ok, true);
+  assert.equal((await res(SHABANI.studentId, '421AAD13X9')).data.code, 'USED_SAME_CHILD', 'the 5-copies case');
+  assert.equal((await res('-Brother1', '421AAD13X9')).data.ok, true, 'sibling, same phone');
+  assert.equal((await res('-Other1', '421AAD13X9')).data.code, 'USED');
+  const st = await call(worker, w, 'POST', '/refs/status', { email: ADMIN, body: { schoolId: SOC, items: [{ ref: '421AAD13X9', approvalId: '-P9x', studentKey: SHABANI.studentId, module: 'finance', amount: 1000, year: 2027, status: 'approved' }] } });
+  assert.equal(st.data.updated, 1);
+  const rows = w.env.DB.rows("SELECT source, status, student_key FROM pay_refs WHERE ref = '421AAD13X9' ORDER BY source");
+  assert.deepEqual(rows.map((r) => [r.source, r.status, r.student_key]), [['approvals', 'approved', SHABANI.studentId], ['staff', 'pending', '-Brother1']]);
+});
+
+test('cron: refs waiting in approvalsPending (flat or under a year) reach the index', async () => {
+  const w = await world();
+  w.env.DB.sqlite.exec("INSERT INTO pay_refs (school_id, ref, source_id, status, updated_at) VALUES ('socrates-school', 'SEED00001', 'seed', 'approved', 1)");
+  w.rtdb.approvalsPending = { a1: { status: 'pending', sourceModule: 'finance', paymentReferenceCode: '427PD26110400578', studentAdm: 'AUTO-9', modulePayload: { studentKey: '-K9' }, amountPaidNow: 704000, forYear: 2027 },
+    a2: { status: 'pending', sourceModule: 'finance', paymentReferenceCode: 'N/A' }, 2026: { g1: { status: 'pending', sourceModule: 'graduation', modulePayload: { admission: 'AUTO-8', payment: { reference: '19FEA139FC0C0980', amount: 25000 } } } } };
+  await syncPendingRefs(w.env, createFirebaseReader(w.env));
+  const refs = w.env.DB.rows("SELECT ref, module FROM pay_refs WHERE source = 'pending' ORDER BY ref").map((r) => r.ref + ':' + r.module);
+  assert.deepEqual(refs, ['19FEA139FC0C0980:graduation', '427PD26110400578:finance']);
+});
