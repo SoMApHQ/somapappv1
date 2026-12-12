@@ -4,6 +4,7 @@ import worker from '../src/index.js';
 import { call, makeWorld } from './helpers.js';
 import { KEY_RE, MAX_FAILS_PER_WINDOW } from '../src/reports.js';
 import adaCore from '../../shared/ada_core.js';
+import { _resetFinanceFeesCache } from '../src/finance_fees.js';
 
 const SOC = 'socrates-school';
 const MAP = 'mnyore-academy-dampo-map';
@@ -31,7 +32,7 @@ test('Socrates admin creates one link per family; the public page gets only name
   assert.deepEqual(r.data.keys.map((k) => k.ref), ['255712345678', '255755000111']);
   const a = await view(w, r.data.keys[0].key, '10.0.0.1', 'https://somapv2i.com');
   assert.equal(a.status, 200);
-  assert.deepEqual(a.data, { ok: true, year: 2027, schoolId: SOC, children: [{ name: 'Amina', cls: 'Class 5' }, { name: 'Juma', cls: 'Baby Class' }], pdfAllowed: true, preview: false, expiresAt: adaCore.expiryMs(2027) });
+  assert.deepEqual(a.data, { ok: true, year: 2027, schoolId: SOC, children: [{ name: 'Amina', cls: 'Class 5' }, { name: 'Juma', cls: 'Baby Class' }], pdfAllowed: true, preview: false, expiresAt: adaCore.expiryMs(2027), finance: { year: 2027, classes: {} } });
   assert.equal(a.headers.get('access-control-allow-origin'), 'https://somapv2i.com');
   assert.equal(a.headers.get('cache-control'), 'no-store');
   const b = await view(w, r.data.keys[1].key);
@@ -109,4 +110,17 @@ test('the "ada" purpose is accepted for campaigns and templates', async () => {
   const t = await call(worker, w, 'POST', '/templates/save', { email: ADMIN, body: { schoolId: SOC, name: 'Ada', purpose: 'ada', body: adaCore.DEFAULT_TEMPLATE } });
   assert.equal(t.status, 200);
   assert.equal(w.env.DB.one('SELECT purpose FROM templates').purpose, 'ada');
+});
+
+test('the public page gets the year fees from Finance (feesStructure), never more than fees', async () => {
+  const w = await makeWorld();
+  _resetFinanceFeesCache();
+  w.rtdb['feesStructure/2027'] = {
+    'Class 2': { feePerYear: 719000, planOptions: { early: { total: 619000 } }, installments: { a: { amount: 719000, active: true, window: { from: [12, 1], to: [1, 10] }, createdBy: 'x@y' }, old: { amount: 5, active: false } }, updatedBy: 'secret@school' },
+    'Class 9': { active: false, feePerYear: 1 },
+  };
+  const r = await links(w, ADMIN, { families: FAM });
+  const a = await view(w, r.data.keys[0].key);
+  assert.deepEqual(a.data.finance, { year: 2027, classes: { 'Class 2': { feePerYear: 719000, planOptions: { early: { total: 619000 } }, installments: { a: { amount: 719000, active: true, window: { from: [12, 1], to: [1, 10] } } } } } });
+  _resetFinanceFeesCache();
 });

@@ -1933,6 +1933,11 @@
         }
       }
       await moveApprovalToHistory(record, 'approved', lockedSchoolId);
+      if (record.sourceModule === 'finance' && record.source !== 'Finance Reclassifier') {
+        // Never blocks or undoes the approval: it only queues a proposal for the Head of Finance.
+        proposeEarlyOverrideAfterPayment(record, targetYear, lockedSchoolId)
+          .catch((err) => console.warn('Approvals: early-plan proposal skipped', err));
+      }
       removePendingLocally(record);
       hideDetailModal();
       toast(
@@ -2121,6 +2126,44 @@
       removals.push(db.ref(lockedScopedPath(draftPath)).remove());
     }
     await Promise.all(removals);
+  }
+
+  // Ada "lipa yote mapema": when an approved payment brings what the child paid by the early
+  // deadline up to the early amount, queue the early-plan override (fee + plan) for approval.
+  // Paths use the school this approval started on (lockedSchoolId), never the ambient school.
+  async function proposeEarlyOverrideAfterPayment(record, targetYear, schoolId) {
+    const AF = window.SomapAdaFinance;
+    const year = Number(targetYear);
+    const ada = window.SomapAdaFees && window.SomapAdaFees.forYear(year);
+    const studentId = record.modulePayload?.studentKey;
+    if (!AF || !ada || !studentId || !Number.isFinite(year)) return;
+    const prefix = (!schoolId || schoolId === 'socrates-school') ? '' : `schools/${schoolId}/`;
+    const read = (path) => db.ref(prefix + path).once('value').then((snap) => snap.val());
+    const fin = await window.SomapFinance?.loadStudentFinance?.(year, studentId).catch(() => null);
+    const classLevel = fin?.classLevel || '';
+    if (!classLevel) return;
+    const [classNode, ledger, override, pending] = await Promise.all([
+      read(`feesStructure/${year}/${classLevel}`),
+      read(`financeLedgers/${year}/${studentId}/payments`),
+      read(`studentOverrides/${year}/${studentId}`),
+      read('approvalsPending'),
+    ]);
+    const payments = Object.values(ledger || {}).map((p) => ({ amount: Number(p?.amount || 0), ts: Number(p?.timestamp || 0) }));
+    const proposal = AF.earlyProposal({ ada, classLevel, classNode, payments, override });
+    if (!proposal) return;
+    const waiting = Object.values(pending || {}).some((r) => r && r.status === 'pending'
+      && r.modulePayload?.configAction === 'ada:early-override'
+      && r.modulePayload?.studentId === studentId && Number(r.forYear) === year);
+    if (waiting) return;
+    const ref = db.ref(prefix + 'approvalsPending').push();
+    await ref.set(AF.earlyOverrideRecord(proposal, {
+      year, schoolId: schoolId || '', studentId, approvalId: ref.key,
+      studentName: record.studentName || fin?.fullName || studentId,
+      studentAdm: record.studentAdm || fin?.admissionNumber || studentId,
+      className: classLevel, now: Date.now(), recordedBy: actorEmail(), before: override || null,
+    }));
+    toast(`Lipa yote mapema: ${record.studentName || studentId} - pendekezo la ada ${proposal.fee.toLocaleString('en-US')} linasubiri idhini.`, 'info', 7000);
+    loadAllData().catch(() => {});
   }
 
   async function commitFinancePayment(record, targetYear) {

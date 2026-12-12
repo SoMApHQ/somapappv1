@@ -167,10 +167,15 @@
 
   const years = { 2027: Y2027 };
   const yearList = () => Object.keys(years).map(Number).sort((a, b) => a - b);
+  // Finance is the source of the figures: a page that received the year's Finance fees installs the
+  // table rebuilt from them (shared/ada_finance.js). Without it, the table above is the fallback.
+  const live = {};
   return {
     years,
     yearList,
     latestYear: () => yearList().slice(-1)[0],
-    forYear: (y) => years[Number(y)] || null,
+    forYear: (y) => live[Number(y)] || years[Number(y)] || null,
+    staticYear: (y) => years[Number(y)] || null,
+    setLive: (y, table) => { if (table && Number(table.year) === Number(y) && years[Number(y)]) live[Number(y)] = table; },
   };
 });

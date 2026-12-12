@@ -15,6 +15,7 @@
   <script src="firebase.js"></script>
   <script src="js/finance_core.js"></script>
   <script src="js/finance_dedupe.js"></script>
+  <script src="shared/payment_ref.js"></script>
   <script src="shared/finance_math.js" data-compliance-only></script>
   <script src="js/special_plan_compliance.js"></script>
   <script src="js/finance_cashbook.js"></script>
@@ -304,7 +305,7 @@
           </div>
           <div>
             <label class="text-sm text-gray-600">Reference Code (MPesa / Receipt / Bank)</label>
-            <input id="paymentReference" type="text" class="w-full p-2 border rounded" placeholder="e.g. MPESA1ABC23" />
+            <input id="paymentReference" type="text" class="w-full p-2 border rounded" placeholder="e.g. 101AGD226012G58E" required />
           </div>
           <div>
             <label class="text-sm text-gray-600">Paid By (Name)</label>
@@ -3776,8 +3777,11 @@ function buildFinanceStudents(
     return 'unknown';
   }
 
+  let paymentSaving = false;
   paymentForm.addEventListener('submit', async (e) => {
     e.preventDefault();
+    // One save at a time: a second click while saving must not queue the same payment again.
+    if (paymentSaving) return;
     const studentId = studentSelect.value;
     const amount = Number(document.getElementById('paymentAmount').value || 0);
     const paymentDateInput = document.getElementById('paymentDate').value;
@@ -3791,6 +3795,12 @@ function buildFinanceStudents(
     if (!paymentDateInput) return alert('Please select payment date');
     if (!paidBy) return alert('Please enter who made the payment');
     if (!payerContact) return alert('Please enter contact of payer');
+    // No payment without a real bank reference (not empty, N/A, a date or a name).
+    const refCheck = window.SomapPaymentRef ? window.SomapPaymentRef.check(reference) : { ok: !!reference, message: 'Enter the bank reference' };
+    if (!refCheck.ok) return alert(refCheck.message);
+    paymentSaving = true;
+    const saveBtn = paymentForm.querySelector('button[type="submit"]');
+    if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'Saving...'; }
     try {
       const studentRef = schoolRef(`students/${studentId}`);
       const snap = await studentRef.once('value');
@@ -3859,6 +3869,9 @@ function buildFinanceStudents(
     } catch (err) {
       console.error('Error recording payment', err);
       alert('Error recording payment: ' + err.message);
+    } finally {
+      paymentSaving = false;
+      if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'Save Payment'; }
     }
   });
 

@@ -1,0 +1,103 @@
+// Ada <-> Finance (shared/ada_finance.js) and the payment reference check (shared/payment_ref.js).
+const test = require('node:test');
+const assert = require('node:assert');
+const FEES = require('../shared/ada_fees.js');
+const AF = require('../shared/ada_finance.js');
+const REF = require('../shared/payment_ref.js');
+
+const sum = (a) => a.reduce((s, n) => s + n, 0);
+const ada = FEES.staticYear(2027);
+const target = AF.financeConfigFromAda(ada);
+
+test('every class gets the Ada fee, and instalments add up to it', () => {
+  const want = { 'Baby Class': 408000, 'Middle Class': 408000, 'Pre Unit Class': 456000, 'Class 1': 564000, 'Class 2': 719000, 'Class 3': 719000, 'Class 4': 884000, 'Class 5': 854000, 'Class 6': 929000, 'Class 7': 929000 };
+  for (const [cls, fee] of Object.entries(want)) {
+    const node = target.classes[cls];
+    assert.strictEqual(node.feePerYear, fee, cls);
+    if (node.installments) assert.strictEqual(sum(Object.values(node.installments).map((r) => r.amount)), fee, cls);
+  }
+});
+
+test('Class 1 and Chekechea default to monthly; Class 6 has 4 mikupuo; mkupuo 6 ends 15 September', () => {
+  assert.strictEqual(target.classes['Class 1'].installments, undefined);
+  assert.strictEqual(target.classes['Class 1'].defaultPlanId, 'monthly-47k-2027');
+  assert.strictEqual(target.classes['Baby Class'].defaultPlanId, 'monthly-34k-2027');
+  assert.strictEqual(Object.keys(target.classes['Class 6'].installments).length, 4);
+  const six = Object.values(target.classes['Class 5'].installments);
+  assert.deepStrictEqual(six[5].window.to, [9, 15]);
+  assert.deepStrictEqual(six[0].window.from, [12, 1]);
+});
+
+test('monthly plans: double January and July, nothing in November and December', () => {
+  const p = target.financePlans['monthly-34k-2027'];
+  assert.strictEqual(sum(p.schedule.map((r) => r.amount)), 408000);
+  assert.deepStrictEqual(p.schedule.map((r) => r.label.slice(-3)), ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct']);
+  assert.strictEqual(p.schedule[0].amount, 68000);
+  assert.strictEqual(p.schedule[6].amount, 68000);
+});
+
+test('approval records stay inside the target year and use the financeconfig shape', () => {
+  let n = 0;
+  const recs = AF.approvalRecords(target, { schoolId: 'socrates-school', recordedBy: 't', now: 1, pushKey: () => 'k' + (n++), existing: {} });
+  assert.strictEqual(recs.length, 11);
+  for (const r of recs) {
+    assert.strictEqual(r.sourceModule, 'financeconfig');
+    assert.strictEqual(r.status, 'pending');
+    for (const op of r.modulePayload.operations) assert.match(op.path, /^(feesStructure|installmentPlans|finance)\/2027\//);
+  }
+  const bad = { ...target, year: 2026, classes: { 'Class 1': { ...target.classes['Class 1'] } } };
+  // A 2026 target can only ever produce 2026 paths, and the page refuses years already started.
+  assert.ok(!AF.queueYearAllowed(2026, 2026));
+  assert.ok(AF.queueYearAllowed(2027, 2026));
+  assert.ok(!AF.queueYearAllowed(2027, 2027));
+  assert.ok(AF.approvalRecords(bad, { now: 1, pushKey: () => 'x', existing: {}, skipPlans: true }).every((r) => r.modulePayload.operations.every((op) => op.path.startsWith('feesStructure/2026/'))));
+});
+
+test('diff is empty once Finance holds the Ada configuration', () => {
+  const current = { classes: target.classes, installmentPlans: target.installmentPlans, financePlans: target.financePlans };
+  assert.deepStrictEqual(AF.diff(target, current), []);
+  const old = { classes: { 'Class 2': { feePerYear: 645000, defaultPlanId: '6-instalments', installments: {} } } };
+  assert.ok(AF.diff(target, old).some((d) => d.key === 'Class 2' && d.notes.some((x) => x.includes('645,000 -> 719,000'))));
+});
+
+test('overlay: Finance wins only for classes set through this flow; old Finance rows never reach parents', () => {
+  const finance = { classes: JSON.parse(JSON.stringify(target.classes)) };
+  finance.classes['Class 2'].feePerYear = 730000;
+  finance.classes['Class 2'].installments.mkupuo6.amount = 108000;
+  finance.classes['Class 4'] = { feePerYear: 820000, installments: { a: { amount: 820000, window: { from: [12, 1], to: [1, 10] } } } }; // old row: no planOptions
+  const out = AF.adaOverlayFromFinance(ada, finance);
+  assert.strictEqual(out.plans.c23.yearFee, 730000);
+  assert.strictEqual(out.plans.c23.instalments.amounts[5], 108000);
+  assert.strictEqual(out.plans.c4.yearFee, 884000);
+  assert.strictEqual(AF.adaOverlayFromFinance(ada, null).plans.c6.yearFee, 929000);
+  assert.strictEqual(FEES.staticYear(2027).plans.c23.yearFee, 719000, 'the built-in table is never changed');
+});
+
+test('ada_fees: setLive installs the Finance table, forYear falls back to the built-in one', () => {
+  assert.strictEqual(FEES.forYear(2027).plans.c23.yearFee, 719000);
+  const live = JSON.parse(JSON.stringify(ada)); live.plans.c23.yearFee = 1;
+  FEES.setLive(2027, live);
+  assert.strictEqual(FEES.forYear(2027).plans.c23.yearFee, 1);
+  assert.strictEqual(FEES.staticYear(2027).plans.c23.yearFee, 719000);
+  FEES.setLive(2027, ada);
+});
+
+test('lipa yote mapema: proposed only when the full early amount was paid by 15 December', () => {
+  const dl = AF.earlyDeadlineMs(ada);
+  assert.strictEqual(new Date(dl).toISOString(), '2026-12-15T20:59:59.999Z');
+  const node = target.classes['Class 4'];
+  const base = { ada, classLevel: 'Class 4', classNode: node };
+  assert.strictEqual(AF.earlyProposal({ ...base, payments: [{ amount: 794000, ts: dl - 1000 }] }).fee, 794000);
+  assert.strictEqual(AF.earlyProposal({ ...base, payments: [{ amount: 500000, ts: dl - 1000 }, { amount: 294000, ts: dl + 1000 }] }), null);
+  assert.strictEqual(AF.earlyProposal({ ...base, payments: [{ amount: 794000, ts: dl }], override: { planId: 'lipa-yote-2027' } }), null);
+  assert.strictEqual(AF.earlyProposal({ ada, classLevel: 'Class 1', classNode: target.classes['Class 1'], payments: [{ amount: 999999, ts: 1 }] }), null, 'Class 1 has no early price');
+  const rec = AF.earlyOverrideRecord({ fee: 794000, planId: 'lipa-yote-2027', planName: 'Lipa yote mapema (2027)', paidByDeadline: 794000 }, { year: 2027, studentId: 'abc', approvalId: 'p1', now: 1, recordedBy: 't' });
+  assert.deepStrictEqual(rec.modulePayload.operations.map((o) => o.path), ['finance/2027/studentFees/abc', 'finance/2027/studentPlans/abc', 'finance/2027/studentCustomSchedules/abc', 'studentOverrides/2027/abc']);
+  assert.throws(() => AF.earlyOverrideRecord({ fee: 1 }, { year: 2027, studentId: 'a/b' }));
+});
+
+test('payment reference: real bank and mobile-money refs pass; empty, N/A, dates and names fail', () => {
+  for (const ok of ['101AGD226012G58E', '427PD26110400578', 'P1167965', '421aad13', '19E00D2259366AF6', 'CFX98879', 'DAD5M9RSMPR', '101TPFT260134393']) assert.ok(REF.check(ok).ok, ok);
+  for (const bad of ['', '   ', 'N/A', 'na', 'Bank', 'NMB', '10032026', '2026-03-10', '10/3/26', '27/12/2025', 'REHEMACONFIRM', 'MNYORE', 'madam rehema has approved', 'Rehm998', 'refRHMA2', 'CHRISTIAN FROM SOMAP 2025', '000000', '12345']) assert.ok(!REF.check(bad).ok, bad);
+  assert.strictEqual(REF.check(' 101agd 2260-12g58e ').ref, '101AGD226012G58E');
+});

@@ -14,6 +14,7 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.31/jspdf.plugin.autotable.min.js"></script>
     <script src="../Todashboardhtml/yearContext.js"></script>
+    <script src="../shared/payment_ref.js"></script>
     <style>
       /* ---- Bright theme for this page (overrides transport_dark.css tokens) ---- */
       :root {
@@ -2074,7 +2075,10 @@
       }
 
       // Save payment (enhanced: also write to canonical year path)
+      let transportPaymentSaving = false;
       async function savePayment() {
+        // One save at a time: a second click while saving must not queue the same payment again.
+        if (transportPaymentSaving) return;
         const studentId = state.currentPaymentStudentId;
         const month = parseInt(document.getElementById('paymentMonth').value);
         const amount = parseFloat(document.getElementById('paymentAmount').value);
@@ -2089,7 +2093,13 @@
           showToast('Please fill in ALL required fields (Month, Amount, Method, Reference, Payer Name, Payment Date)', 'bad');
           return;
         }
-        
+        // No payment without a real bank reference (not N/A, a date or a name).
+        const refCheck = window.SomapPaymentRef ? window.SomapPaymentRef.check(reference) : { ok: true };
+        if (!refCheck.ok) {
+          showToast(refCheck.message, 'bad');
+          return;
+        }
+        transportPaymentSaving = true;
         try {
           const enrollment = state.transportEnrollments[studentId];
           const student = getStudentForTransport(studentId, enrollment);
@@ -2223,6 +2233,8 @@
         } catch (error) {
           console.error('Error saving payment:', error);
           showToast('Failed to save payment', 'bad');
+        } finally {
+          transportPaymentSaving = false;
         }
       }
 

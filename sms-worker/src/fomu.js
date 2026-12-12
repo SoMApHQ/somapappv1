@@ -29,6 +29,7 @@ import { HttpError, json, readJson } from './http.js';
 import { FAIL_WINDOW_MS, MAX_FAILS_PER_WINDOW, ipHash, newKey } from './reports.js';
 import { dispatchChunk, loadChunk, prefixRuleFor, resolveSender, schoolPrefixes, unitsUsedToday, validateItems } from './send.js';
 import { normalizeRole, sha256Hex, uuidFromString } from './util.js';
+import { financeFees } from './finance_fees.js';
 
 const HOUR = 3600 * 1000;
 const DAY = 24 * HOUR;
@@ -527,8 +528,9 @@ async function openShared(env, url, ctx, fb) {
   const bump1 = db(env).prepare('INSERT INTO fj_stats (school_id, year, opens) VALUES (?1, ?2, 1) ON CONFLICT(school_id, year) DO UPDATE SET opens = opens + 1').bind(schoolId, year).run();
   if (ctx && ctx.waitUntil) ctx.waitUntil(bump1.catch(() => {})); else await bump1.catch(() => {});
   const school = fomu.schoolConfig(schoolId);
+  const finance = await financeFees(env, schoolId, year, { fb }).catch(() => null);
   return json({ ok: true, schoolId, year, school: { name: school.name, smsName: school.smsName, code: school.code, fee: school.fee, bank: school.bank, phones: school.phones, place: school.place },
-    helper: helper ? { name: helper.name, phone: fomu.localPhone(helper.phone) } : null }, 200, { ...PUBLIC_HEADERS, 'cache-control': 'public, max-age=60' });
+    helper: helper ? { name: helper.name, phone: fomu.localPhone(helper.phone) } : null, finance }, 200, { ...PUBLIC_HEADERS, 'cache-control': 'public, max-age=60' });
 }
 
 async function startShared(env, request, body, fb, ctx) {
@@ -592,10 +594,13 @@ async function getForm(env, request, url, ctx) {
   const f = await formByKey(env, request, String(url.searchParams.get('k') || ''), ctx);
   const d = db(env);
   const t = Date.now();
-  const [{ results: files }] = await Promise.all([d.prepare('SELECT kind FROM fj_files WHERE form_id = ?1').bind(f.id).all()]);
+  const [{ results: files }, finance] = await Promise.all([
+    d.prepare('SELECT kind FROM fj_files WHERE form_id = ?1').bind(f.id).all(),
+    financeFees(env, f.school_id, Number(f.year)).catch(() => null),
+  ]);
   const p = d.prepare('UPDATE fj_forms SET views = views + 1, last_view_at = ?2 WHERE id = ?1').bind(f.id, t).run();
   if (ctx && ctx.waitUntil) ctx.waitUntil(p.catch(() => {})); else await p.catch(() => {});
-  return json({ ok: true, form: viewOf(f, files) }, 200, PUBLIC_HEADERS);
+  return json({ ok: true, form: viewOf(f, files), finance }, 200, PUBLIC_HEADERS);
 }
 
 function assertDraft(f) {

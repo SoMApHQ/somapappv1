@@ -6,12 +6,14 @@
 //  GET   /ada?k=KEY  public, no login -> { year, schoolId, children, pdfAllowed, expiresAt }
 //
 // Stored per key: school, year, children (first name + class in the fee year only) and
-// pdfAllowed. No phone, no surname, no debt, nothing read from Firebase at view time.
+// pdfAllowed. No phone, no surname, no debt. At view time the only Firebase read is the year's
+// class fees (finance_fees.js), so the page shows what Finance says (Ada table as fallback).
 // Same 14-character keys and wrong-key guard as /r. Links end on 31 January of the fee
 // year (Tanzania time); previews after 2 hours. Expired rows go in the daily cleanup.
 import adaCore from '../../shared/ada_core.js';
 import { SOCRATES_ID } from './auth.js';
 import { getSchoolSettings } from './db.js';
+import { financeFees } from './finance_fees.js';
 import { HttpError, json } from './http.js';
 import { FAIL_WINDOW_MS, KEY_RE, MAX_FAILS_PER_WINDOW, ipHash, newKey } from './reports.js';
 import { assertCanSend } from './send.js';
@@ -106,7 +108,8 @@ export async function getAda(request, env, ctx) {
   if (!row.preview) await later(db.prepare('UPDATE ada_links SET views = views + 1, last_view_at = ?2 WHERE key = ?1').bind(key, t).run());
   let children = [];
   try { children = cleanChildren(JSON.parse(row.payload).children); } catch (_) { children = []; }
-  return json({ ok: true, year: Number(row.year), schoolId: row.school_id, children, pdfAllowed: Number(row.pdf_allowed) === 1, preview: Number(row.preview) === 1, expiresAt: Number(row.expires_at) }, 200, PUBLIC_HEADERS);
+  const finance = await financeFees(env, row.school_id, Number(row.year)).catch(() => null);
+  return json({ ok: true, year: Number(row.year), schoolId: row.school_id, children, pdfAllowed: Number(row.pdf_allowed) === 1, preview: Number(row.preview) === 1, expiresAt: Number(row.expires_at), finance }, 200, PUBLIC_HEADERS);
 }
 
 export async function cleanupAda(env, now = Date.now()) {

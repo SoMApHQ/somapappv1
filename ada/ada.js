@@ -505,6 +505,10 @@
         render(fallback, null, data.code === 'TOO_MANY_TRIES' ? data.message : 'Kiungo chako kimeisha muda au si sahihi; hizi ni ada za jumla.');
         return;
       }
+      // The Worker sends the year's fees from Finance; Finance wins, the Ada table is the fallback.
+      if (data.finance && window.SomapAdaFinance && FEES.setLive) {
+        try { FEES.setLive(data.year, window.SomapAdaFinance.adaOverlayFromFinance(FEES.staticYear(data.year), data.finance)); } catch (_) { /* keep the Ada table */ }
+      }
       const fees = FEES.forYear(data.year) || fallback;
       letterhead(fees);
       state = { fees, data };

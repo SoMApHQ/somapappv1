@@ -449,9 +449,16 @@
   }
 
   // ------------------------------------------------------------------ boot
+  // The Worker sends the year's fees from Finance; Finance wins, the Ada table is the fallback.
+  function useFinance(d) {
+    const fin = d && d.finance;
+    if (!fin || !window.SomapAdaFinance || !F.setLive) return;
+    try { F.setLive(fin.year, window.SomapAdaFinance.adaOverlayFromFinance(F.staticYear(fin.year), fin)); } catch (_) { /* keep the Ada table */ }
+  }
   async function reload() {
     const r = await api('GET', `/fj?k=${KEY}`);
     if (!r.ok) return fail(r);
+    useFinance(r.data);
     S.form = r.data.form; S.data = null; pdfReady = null; renderForm();
   }
   function fail(r) {
@@ -468,10 +475,12 @@
     if (KEY) {
       if (!got || !got.ok) { const r = await api('GET', `/fj?k=${KEY}`); got = { ok: r.ok, data: r.data, status: r.status }; }
       if (!got.ok || !got.data || !got.data.form) return fail({ status: got.status || (got.data && got.data.code === 'NOT_FOUND' ? 404 : 0), data: got.data || {} });
+      useFinance(got.data);
       S.form = got.data.form; renderForm();
     } else {
       if (!got || !got.ok) { const r = await api('GET', `/fj/open${CODE ? `?s=${CODE}` : ''}`); got = { ok: r.ok, data: r.data }; }
       if (!got.ok) return fail({ status: 0, data: got.data || {} });
+      useFinance(got.data);
       S.open = got.data; renderLanding(got.data);
     }
   }

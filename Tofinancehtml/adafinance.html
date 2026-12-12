@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="sw">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ada ↔ Finance · SoMAp</title>
+  <script src="https://www.gstatic.com/firebasejs/9.6.10/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.6.10/firebase-database-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.6.10/firebase-auth-compat.js"></script>
+  <script src="../firebase.js"></script>
+  <script src="../somapappv1multischool/js/context.js"></script>
+  <script src="../js/finance_dedupe.js"></script>
+  <script src="../shared/finance_math.js"></script>
+  <script src="../shared/ada_fees.js"></script>
+  <script src="../shared/ada_finance.js"></script>
+  <style>
+    :root { --navy: #0f2747; --gold: #c9a227; --ok: #15803d; --bad: #b91c1c; --muted: #64748b; --line: #e2e8f0; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 15px/1.45 system-ui, -apple-system, 'Segoe UI', sans-serif; color: #0f172a; background: #f8fafc; }
+    header { background: var(--navy); color: #fff; padding: 18px 20px; }
+    header h1 { margin: 0; font-size: 1.25rem; }
+    header p { margin: 4px 0 0; color: #cbd5e1; font-size: .9rem; }
+    main { max-width: 1100px; margin: 0 auto; padding: 16px; }
+    .card { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+    .card h2 { margin: 0 0 4px; font-size: 1.05rem; color: var(--navy); }
+    .card .sub { margin: 0 0 12px; color: var(--muted); font-size: .88rem; }
+    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    select, button { font: inherit; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line); background: #fff; }
+    button.primary { background: var(--navy); color: #fff; border-color: var(--navy); cursor: pointer; }
+    button.primary:disabled { opacity: .45; cursor: not-allowed; }
+    .scroll { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: .88rem; }
+    th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; white-space: nowrap; }
+    .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: .78rem; font-weight: 600; }
+    .ok { background: #dcfce7; color: var(--ok); } .diff { background: #fee2e2; color: var(--bad); } .wait { background: #fef3c7; color: #92400e; }
+    .note { color: var(--muted); font-size: .85rem; }
+    .msg { padding: 10px 12px; border-radius: 8px; background: #eff6ff; color: #1e3a8a; margin-top: 10px; display: none; }
+    .msg.show { display: block; }
+    small.d { display: block; color: var(--bad); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Ada ↔ Finance</h1>
+    <p>Finance ndiyo chanzo kimoja cha ada. Ukurasa huu unalinganisha Finance na jedwali la Ada, na kutuma mabadiliko kwa idhini (approvals.html). Hauandiki chochote kwenye Finance moja kwa moja.</p>
+  </header>
+  <main>
+    <div id="denied" class="card" style="display:none"><h2>Huna ruhusa</h2><p class="sub">Ukurasa huu ni wa admin, mhasibu na Mkuu wa Fedha tu.</p></div>
+    <div id="app" style="display:none">
+      <section class="card">
+        <div class="row">
+          <label>Mwaka wa ada <select id="year"></select></label>
+          <button id="reload">Pakia upya</button>
+          <span id="school" class="note"></span>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>1. Ada kwa darasa</h2>
+        <p class="sub">Kushoto: Ada (SMS/fomu). Kulia: Finance sasa. Kila darasa lenye tofauti linatumwa kama ombi moja la idhini.</p>
+        <div class="scroll"><table><thead><tr><th>Darasa</th><th>Ada</th><th>Finance sasa</th><th>Hali</th></tr></thead><tbody id="classRows"><tr><td colspan="4" class="note">Inapakia…</td></tr></tbody></table></div>
+        <div class="row" style="margin-top:12px">
+          <button id="queueClasses" class="primary" disabled>Tuma kwa idhini</button>
+          <span id="queueNote" class="note"></span>
+        </div>
+        <div id="classMsg" class="msg"></div>
+      </section>
+
+      <section class="card">
+        <h2>2. Lipa yote mapema</h2>
+        <p class="sub">Watoto waliolipa kiasi chote cha "lipa yote mapema" kabla ya tarehe ya mwisho (malipo yaliyoidhinishwa). Kila mmoja anapendekezwa kwa Mkuu wa Fedha (ada + mpango), bado kwa idhini. approvals.html pia hufanya hivi yenyewe kila malipo yanapoidhinishwa.</p>
+        <div class="scroll"><table><thead><tr><th>Mwanafunzi</th><th>Darasa</th><th class="num">Amelipa kabla ya tarehe</th><th class="num">Ada ya mapema</th><th>Hali</th></tr></thead><tbody id="earlyRows"><tr><td colspan="5" class="note">Inapakia…</td></tr></tbody></table></div>
+        <div class="row" style="margin-top:12px">
+          <button id="queueEarly" class="primary" disabled>Pendekeza kwa idhini</button>
+          <span id="earlyNote" class="note"></span>
+        </div>
+        <div id="earlyMsg" class="msg"></div>
+      </section>
+    </div>
+  </main>
+
+<script>
+(function () {
+  'use strict';
+  const ADA = window.SomapAdaFees;
+  const AF = window.SomapAdaFinance;
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const tsh = (n) => Number(n || 0).toLocaleString('en-US');
+  const ALLOWED = ['admin', 'accountant', 'head_finance', 'headfinance', 'head_of_finance', 'hq'];
+  const role = String(sessionStorage.getItem('role') || localStorage.getItem('role') || sessionStorage.getItem('somap_role') || '').toLowerCase().replace(/[\s-]+/g, '_');
+  const school = window.SOMAP && SOMAP.getSchool && SOMAP.getSchool();
+  if (!school || !school.id) { location.href = '../somapappv1multischool/multischool.html'; return; }
+  if (!ALLOWED.includes(role)) { $('denied').style.display = 'block'; return; }
+  $('app').style.display = 'block';
+  $('school').textContent = school.name || school.id;
+  const db = window.db || firebase.database();
+  const ref = (p) => db.ref(SOMAP.P(p));
+  const read = (p) => ref(p).once('value').then((s) => s.val());
+  const who = () => (firebase.auth && firebase.auth().currentUser && firebase.auth().currentUser.email) || sessionStorage.getItem('somapUserEmail') || localStorage.getItem('userEmail') || role;
+  const nowYear = new Date().getFullYear();
+  const state = { year: null, target: null, current: null, pending: [], queueClasses: [], early: [] };
+
+  const years = ADA.yearList();
+  $('year').innerHTML = years.map((y) => `<option value="${y}">${y}</option>`).join('');
+  $('year').value = String(years.find((y) => y > nowYear) || years[years.length - 1]);
+
+  function planText(node) {
+    if (!node) return '<span class="note">haipo</span>';
+    const rows = AF.classShape(node).instalments;
+    const plan = esc(node.defaultPlan || node.defaultPlanId || '');
+    return `<b class="num">${tsh(node.feePerYear)}</b> · ${plan}${rows.length ? `<br><span class="note num">${rows.map((r) => `${tsh(r.amount)} (hadi ${r.to[1]}/${r.to[0]})`).join(' · ')}</span>` : ''}`;
+  }
+  function optionsText(node) {
+    const o = (node && node.planOptions) || {};
+    const bits = [];
+    if (o.monthly) bits.push(`mwezi ${tsh(o.monthly.amount)}`);
+    if (o.twice) bits.push(`mara 2: ${tsh(o.twice.total)}`);
+    if (o.early) bits.push(`mapema: ${tsh(o.early.total)}`);
+    return bits.length ? `<br><span class="note">${bits.join(' · ')}</span>` : '';
+  }
+  const pendingFor = (action, key, field) => state.pending.filter((r) => r && r.status === 'pending' && Number(r.forYear) === state.year && r.modulePayload && r.modulePayload.configAction === action && (key == null || r.modulePayload[field] === key));
+
+  async function load() {
+    state.year = Number($('year').value);
+    const ada = ADA.staticYear ? ADA.staticYear(state.year) : ADA.forYear(state.year);
+    state.target = AF.financeConfigFromAda(ada);
+    const y = state.year;
+    const [classes, installmentPlans, financePlans, pending] = await Promise.all([
+      read(`feesStructure/${y}`), read(`installmentPlans/${y}`), read(`finance/${y}/plans`), read('approvalsPending'),
+    ]);
+    state.current = { classes: classes || {}, installmentPlans: installmentPlans || {}, financePlans: financePlans || {} };
+    state.pending = Object.values(pending || {});
+    renderClasses();
+    loadEarly().catch((err) => { $('earlyRows').innerHTML = `<tr><td colspan="5" class="note">Imeshindwa: ${esc(err.message)}</td></tr>`; });
+  }
+
+  function renderClasses() {
+    const diffs = AF.diff(state.target, state.current);
+    const byClass = Object.fromEntries(diffs.filter((d) => d.kind === 'class').map((d) => [d.key, d.notes]));
+    const planDiffs = diffs.filter((d) => d.kind === 'plan');
+    state.queueClasses = [];
+    $('classRows').innerHTML = AF.CLASS_ORDER.filter((c) => state.target.classes[c]).map((cls) => {
+      const notes = byClass[cls];
+      const waiting = pendingFor('ada:class-fee', cls, 'className').length > 0;
+      if (notes && !waiting) state.queueClasses.push(cls);
+      const status = !notes ? '<span class="pill ok">Sawa</span>' : waiting ? '<span class="pill wait">Inasubiri idhini</span>' : '<span class="pill diff">Tofauti</span>';
+      return `<tr><td><b>${esc(cls)}</b></td><td>${planText(state.target.classes[cls])}${optionsText(state.target.classes[cls])}</td><td>${planText(state.current.classes[cls])}${optionsText(state.current.classes[cls])}${notes ? notes.map((n) => `<small class="d">${esc(n)}</small>`).join('') : ''}</td><td>${status}</td></tr>`;
+    }).join('');
+    const plansWaiting = pendingFor('ada:plans').length > 0;
+    state.queuePlans = planDiffs.length > 0 && !plansWaiting;
+    const allowed = AF.queueYearAllowed(state.year, nowYear);
+    const n = state.queueClasses.length + (state.queuePlans ? 1 : 0);
+    $('queueClasses').disabled = !allowed || n === 0;
+    $('queueClasses').textContent = n ? `Tuma kwa idhini (${n})` : 'Tuma kwa idhini';
+    $('queueNote').textContent = !allowed ? `Mwaka ${state.year} umeshaanza: mabadiliko yafanywe kwenye paymentedits.html.`
+      : (planDiffs.length ? `Mipango ${planDiffs.length} (${plansWaiting ? 'inasubiri idhini' : 'itatumwa pamoja'}). ` : '') + (n ? '' : 'Hakuna cha kutuma.');
+  }
+
+  $('queueClasses').addEventListener('click', async () => {
+    if (!AF.queueYearAllowed(state.year, nowYear)) return;
+    const n = state.queueClasses.length + (state.queuePlans ? 1 : 0);
+    if (!n || !confirm(`Tuma maombi ${n} ya idhini kwa ada ${state.year}? Hakuna kinachobadilika mpaka Mkuu wa Fedha aidhinishe.`)) return;
+    $('queueClasses').disabled = true;
+    try {
+      const records = AF.approvalRecords(state.target, {
+        schoolId: school.id, recordedBy: who(), now: Date.now(), existing: state.current,
+        pushKey: () => ref('approvalsPending').push().key,
+        onlyClasses: state.queueClasses, skipPlans: !state.queuePlans,
+      });
+      const updates = {};
+      records.forEach((r) => { updates[SOMAP.P(`approvalsPending/${r.approvalId}`)] = r; });
+      await db.ref().update(updates);
+      $('classMsg').textContent = `Maombi ${records.length} yametumwa. Mkuu wa Fedha ayaidhinishe kwenye approvals.html (Finance Configuration).`;
+      $('classMsg').classList.add('show');
+      await load();
+    } catch (err) {
+      alert('Imeshindwa: ' + err.message);
+      $('queueClasses').disabled = false;
+    }
+  });
+
+  async function loadEarly() {
+    const y = state.year;
+    const ada = ADA.staticYear ? ADA.staticYear(y) : ADA.forYear(y);
+    const dataset = await window.SomapFinance.getYearDataset(y);
+    const students = dataset.students || {};
+    const overrides = dataset.mergedOverrides || dataset.overrides || {};
+    state.early = [];
+    const rows = [];
+    Object.entries(students).forEach(([id, st]) => {
+      if (!st || st.isGraduated) return;
+      const cls = st.classLevel;
+      const payments = Object.values(st.payments || {}).map((p) => ({ amount: Number(p.amount || 0), ts: Number(p.timestamp || 0) }));
+      const proposal = AF.earlyProposal({ ada, classLevel: cls, classNode: state.current.classes[cls], payments, override: overrides[id] });
+      if (!proposal) return;
+      const name = `${st.firstName || ''} ${st.middleName || ''} ${st.lastName || ''}`.replace(/\s+/g, ' ').trim();
+      const waiting = pendingFor('ada:early-override', id, 'studentId').length > 0;
+      if (!waiting) state.early.push({ id, st, name, cls, proposal, override: overrides[id] || null });
+      rows.push(`<tr><td>${esc(name)}<br><span class="note">${esc(st.admissionNumber || id)}</span></td><td>${esc(cls)}</td><td class="num">${tsh(proposal.paidByDeadline)}</td><td class="num">${tsh(proposal.fee)}</td><td>${waiting ? '<span class="pill wait">Inasubiri idhini</span>' : '<span class="pill diff">Bado kupendekezwa</span>'}</td></tr>`);
+    });
+    $('earlyRows').innerHTML = rows.join('') || '<tr><td colspan="5" class="note">Hakuna mtoto aliyelipa kiasi chote cha mapema (malipo yaliyoidhinishwa).</td></tr>';
+    $('queueEarly').disabled = state.early.length === 0 || y < nowYear;
+    $('queueEarly').textContent = state.early.length ? `Pendekeza kwa idhini (${state.early.length})` : 'Pendekeza kwa idhini';
+    $('earlyNote').textContent = `Tarehe ya mwisho: ${new Date(AF.earlyDeadlineMs(ada)).toLocaleDateString('en-GB', { timeZone: 'Africa/Dar_es_Salaam' })}. Malipo yanayosubiri idhini hayahesabiwi mpaka yaidhinishwe.`;
+  }
+
+  $('queueEarly').addEventListener('click', async () => {
+    if (!state.early.length || !confirm(`Pendekeza "lipa yote mapema" kwa watoto ${state.early.length}? Kila mmoja anasubiri idhini.`)) return;
+    $('queueEarly').disabled = true;
+    try {
+      const updates = {};
+      state.early.forEach((c) => {
+        const approvalId = ref('approvalsPending').push().key;
+        updates[SOMAP.P(`approvalsPending/${approvalId}`)] = AF.earlyOverrideRecord(c.proposal, {
+          year: state.year, schoolId: school.id, studentId: c.id, approvalId, studentName: c.name,
+          studentAdm: c.st.admissionNumber || c.id, className: c.cls, now: Date.now(), recordedBy: who(), before: c.override,
+        });
+      });
+      await db.ref().update(updates);
+      $('earlyMsg').textContent = `Mapendekezo ${state.early.length} yametumwa kwa idhini.`;
+      $('earlyMsg').classList.add('show');
+      await load();
+    } catch (err) {
+      alert('Imeshindwa: ' + err.message);
+      $('queueEarly').disabled = false;
+    }
+  });
+
+  $('year').addEventListener('change', () => load().catch((err) => alert(err.message)));
+  $('reload').addEventListener('click', () => load().catch((err) => alert(err.message)));
+  load().catch((err) => { $('classRows').innerHTML = `<tr><td colspan="4" class="note">Imeshindwa: ${esc(err.message)}</td></tr>`; });
+})();
+</script>
+</body>
+</html>

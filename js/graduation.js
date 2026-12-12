@@ -222,6 +222,9 @@
   // ---------- BUSINESS HELPERS ----------
   function computeExpectedFee(className, metaObj) {
     const meta = metaObj || state.meta || {};
+    // Per-year switch (graduation/{year}/meta/feeIncludedInSchoolFees): the graduation fee is
+    // already inside that year's school fee (Finance), so it must not be charged again here.
+    if (meta.feeIncludedInSchoolFees === true) return 0;
     const high = toNumberSafe(meta.feePreunitAnd7 || 45000);
     const low = toNumberSafe(meta.feeOthers || 10000);
     const cls = toStr(className).toLowerCase();
@@ -2199,6 +2202,9 @@
 
   function recordPayment({ admissionNo, amount, method, note, reference }) {
     const year = state.currentYear;
+    if (state.meta && state.meta.feeIncludedInSchoolFees === true) {
+      return Promise.reject(new Error(`Graduation ${year} is already inside the ${year} school fee. Record it as a school-fee payment in Finance. / Graduation ${year} imo ndani ya ada: lipa kupitia ada.`));
+    }
     const student = state.students?.[sanitizeKey(admissionNo)] || state.students?.[admissionNo];
     if (!student) {
       return Promise.reject(new Error('Student not found in graduation roster.'));
