@@ -7,6 +7,7 @@ import { runRatiba, nextWeekly } from '../src/ratiba.js';
 import { call, makeWorld } from './helpers.js';
 import { _resetFirebaseCachesForTests } from '../src/firebase.js';
 import smsCore from '../../shared/sms_core.js';
+import adaFees from '../../shared/ada_fees.js';
 
 const SOC = 'socrates-school';
 const ADMIN = 'admin.socrates@example.com';
@@ -15,9 +16,15 @@ const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 
+// Finance class fees equal to the Ada table (approved), so statements are not held by the class-fee gate.
+function approvedFees(year = 2027) {
+  const ada = adaFees.staticYear(year);
+  return Object.fromEntries(Object.entries(ada.classPlan).map(([cls, p]) => [cls, { feePerYear: ada.plans[p].yearFee }]));
+}
 async function world(balance = 40) {
   const w = await makeWorld();
   w.rtdb.users = { 'admin_socrates@example_com': { role: 'admin', schoolId: '' } };
+  w.rtdb['feesStructure/2027'] = approvedFees();
   if (balance) await call(worker, w, 'POST', '/hq/wallet/adjust', { email: HQ, body: { schoolId: SOC, bucket: 'test', units: balance, note: 'test' } });
   return w;
 }
@@ -154,4 +161,33 @@ test('daily cap: 1200 when none is saved; the card can change it and the send ti
   assert.equal(it.dailyCap, 900);
   assert.equal(it.enabled, true);
   assert.equal(it.nextAt, at);
+});
+
+test('class-fee gate: a statement waits while a 2027 class fee in Finance differs from Ada; SMS to the director', async () => {
+  const w = await world();
+  await family(w);
+  const fees = approvedFees();
+  fees['Class 4'] = { feePerYear: 820000 }; // still the old figure: not approved yet
+  fees['Class 7'] = { feePerYear: 820000 };
+  w.rtdb['feesStructure/2027'] = fees;
+  _resetFirebaseCachesForTests();
+  const at = Date.now() + HOUR;
+  await setSwitch(w, 'statement', true, { nextAt: at });
+  await runRatiba(w.env, at + MIN);
+  assert.equal(sent(w, 'fee_reminder').length, 0, 'nothing sent');
+  const job = w.env.DB.rows("SELECT status, hold_reason FROM rt_jobs WHERE switch_key = 'statement'")[0];
+  assert.deepEqual([job.status, job.hold_reason], ['held', 'FEES_PENDING']);
+  assert.ok(alerts(w).some((t) => /Taarifa imesubiri: ada za darasa 2 bado hazijaidhinishwa/.test(t)), alerts(w).join(' | '));
+  // Plan choice (Mpango) is not gated.
+  const at2 = Date.now() + 2 * HOUR;
+  await setSwitch(w, 'plan_choice', true, { nextAt: at2, year: 2027 });
+  await runRatiba(w.env, at2 + MIN);
+  assert.ok(sent(w, 'mpango').length > 0);
+  // Approved (Finance = Ada) and "Jaribu tena": it goes.
+  w.rtdb['feesStructure/2027'] = approvedFees();
+  _resetFirebaseCachesForTests();
+  const id = w.env.DB.rows("SELECT id FROM rt_jobs WHERE switch_key = 'statement'")[0].id;
+  await call(worker, w, 'POST', '/ratiba/decide', { email: ADMIN, body: { schoolId: SOC, id, action: 'retry' } });
+  await runRatiba(w.env, Date.now() + 2 * HOUR + 2 * MIN);
+  assert.ok(sent(w, 'fee_reminder').length > 0);
 });

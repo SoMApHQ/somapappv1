@@ -10,6 +10,7 @@
 //     [--school socrates-school] [--page finance.html]
 //     [--auth <ID token>]  after the database lock: a logged-in staff user's Firebase ID token
 //     [--eval <file.js>]  an expression run in the page once it is ready (for interaction tests)
+//     [--trace <file.json>]  every database read: start (ms after start), duration, path, size
 //     [--shot <file.png>] [--width 1280]  full-page screenshot once the page is ready
 // Compare two outputs:
 //   node tests/finance-page-snapshot.cjs --compare a.json b.json
@@ -130,11 +131,15 @@ const FAKE_FIREBASE = String.raw`(function(){
 function startServer(root, cacheDir) {
   fs.mkdirSync(cacheDir, { recursive: true });
   const fetched = { live: 0, cached: 0 };
+  const trace = fetched.trace = [];
+  const t0 = Date.now();
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url, 'http://x');
       if (url.pathname === '/__db') {
         const p = String(url.searchParams.get('path') || '');
+        const started = Date.now();
+        res.on('finish', () => trace.push({ at: started - t0, ms: Date.now() - started, path: p, bytes: Number(res.getHeader('Content-Length') || 0) || res.__bytes || 0 }));
         const file = path.join(cacheDir, (p ? encodeURIComponent(p) : '__root__') + '.json');
         if (!fs.existsSync(file)) {
           if (!p) throw new Error('refusing to read the whole database');
@@ -158,7 +163,8 @@ function startServer(root, cacheDir) {
           fetched.live++;
         } else fetched.cached++;
         res.setHeader('Content-Type', 'application/json');
-        res.end(fs.readFileSync(file));
+        const body = fs.readFileSync(file); res.__bytes = body.length;
+        res.end(body);
         return;
       }
       if (url.pathname === '/__blank') { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><title>blank</title>'); return; }
@@ -253,6 +259,8 @@ async function snapshot() {
       const png = await call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { x: 0, y: 0, width: w, height: h, scale: 1 } });
       fs.writeFileSync(shot, Buffer.from(png.data, 'base64'));
     }
+    const traceFile = arg('trace');
+    if (traceFile) fs.writeFileSync(traceFile, JSON.stringify(fetched.trace, null, 1));
     const writes = await evaluate('JSON.stringify(window.__fbWrites || [])');
     const num = (s) => Number(String(s || '').split(/Total Due|Carry/)[0].replace(/[^\d.-]/g, '')) || 0;
     const byClass = {};
