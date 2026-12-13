@@ -20,6 +20,7 @@ import { HttpError } from './http.js';
 import { bucketForMode, credit, debit, getBalance, getConfig, getSchoolSettings } from './db.js';
 import { MAX_CHUNK, dispatchChunk, loadChunk, prefixRuleFor, resolveSender, schoolPrefixes, unitsUsedToday, validateItems } from './send.js';
 import { newKey } from './reports.js';
+import { createFirebaseReader } from './firebase.js';
 import { sendOneSms } from './one_sms.js';
 import { normalizeRole, sha256Hex, uuidFromString } from './util.js';
 
@@ -86,10 +87,33 @@ async function feeYearOf(db, schoolId, now, wanted) {
   const r = await db.prepare('SELECT MAX(year) AS y FROM st_snapshots WHERE school_id = ?1 AND brief IS NOT NULL AND made_at > ?2').bind(schoolId, now - 45 * DAY).first();
   return r && r.y ? Number(r.y) : eatParts(now).y;
 }
-async function familiesOf(db, schoolId, year) {
+// Children held out of every automatic send (e.g. early-offer payers until their per-child 2027 fee is APPROVED).
+// A hold with an expected fee is released by itself once Finance holds that fee for the child (approved override).
+async function heldOf(env, schoolId, year) {
+  const db = env.DB;
+  const { results } = await db.prepare('SELECT student_id, fee FROM rt_holds WHERE school_id = ?1 AND year = ?2 AND released_at IS NULL').bind(schoolId, year).all().catch(() => ({ results: [] }));
+  const held = new Set();
+  if (!results || !results.length) return held;
+  const fb = createFirebaseReader(env);
+  const pre = schoolId === 'socrates-school' ? '' : `schools/${schoolId}/`;
+  for (const h of results) {
+    let released = false;
+    if (Number(h.fee) > 0) {
+      for (const p of [`${pre}studentFees/${year}/${h.student_id}`, `${pre}finance/${year}/studentFees/${h.student_id}`]) {
+        const v = await fb.get(p).catch(() => null);
+        if (v && Number(v.feePerYear) === Number(h.fee)) { released = true; break; }
+      }
+    }
+    if (released) await db.prepare('UPDATE rt_holds SET released_at = ?4 WHERE school_id = ?1 AND year = ?2 AND student_id = ?3').bind(schoolId, year, h.student_id, Date.now()).run();
+    else held.add(h.student_id);
+  }
+  return held;
+}
+async function familiesOf(db, schoolId, year, held = new Set()) {
   const { results } = await db.prepare('SELECT student_id, adm, brief FROM st_snapshots WHERE school_id = ?1 AND year = ?2 AND brief IS NOT NULL').bind(schoolId, year).all();
   const fam = new Map();
   for (const r of results || []) {
+    if (held.has(r.student_id)) continue;
     const b = JSON.parse(r.brief);
     if (!b.si || !Array.isArray(b.phones)) continue;
     const child = { studentId: r.student_id, adm: r.adm, name: b.name || adaCore.firstNameOf(b.fullName), fullName: b.fullName, cls: b.cls, carry: b.carry, si: b.si };
@@ -124,7 +148,7 @@ async function upsertLinks(db, table, schoolId, year, prefix, fam, now) {
 export async function buildMessages(env, job, now) {
   const db = env.DB;
   const year = Number(job.year);
-  const fam = await familiesOf(db, job.school_id, year);
+  const fam = await familiesOf(db, job.school_id, year, await heldOf(env, job.school_id, year));
   if (!fam.size) return { messages: [], families: 0, owing: 0 };
   const parts = (t) => core.countSmsParts(t).parts;
   const msgs = [];
@@ -342,7 +366,8 @@ export async function listJobs(env, schoolId, now = Date.now()) {
   const db = env.DB;
   const [{ results: jobs }, set] = await Promise.all([db.prepare('SELECT * FROM rt_jobs WHERE school_id = ?1 ORDER BY send_at DESC LIMIT 20').bind(schoolId).all(), settingsOf(db, schoolId)]);
   const year = await feeYearOf(db, schoolId, now, null);
-  const fam = await familiesOf(db, schoolId, year);
+  const held = await heldOf(env, schoolId, year);
+  const fam = await familiesOf(db, schoolId, year, held);
   let owingAny = 0; let owingNow = 0;
   for (const children of fam.values()) {
     const sts = children.map((c) => stCore.statusOf(c.si, now));
@@ -357,7 +382,7 @@ export async function listJobs(env, schoolId, now = Date.now()) {
     return { kind: k, label: KINDS[k].label, enabled: Number(r.enabled) === 1, dailyCap: Number(r.daily_cap || 450), nextAt: next, oneOff: KINDS[k].oneOff,
       estimate: k === 'plan_choice' ? fam.size : k === 'statement' ? owingAny : owingNow, last: last ? publicJob(last) : null };
   });
-  return { ok: true, year, families: fam.size, learners: Number(ages?.c || 0), figures: { oldest: Number(ages?.o || 0), newest: Number(ages?.n || 0) }, alertPhone: await alertPhoneOf(db, schoolId), items, jobs: (jobs || []).map(publicJob) };
+  return { ok: true, year, families: fam.size, held: held.size, learners: Number(ages?.c || 0), figures: { oldest: Number(ages?.o || 0), newest: Number(ages?.n || 0) }, alertPhone: await alertPhoneOf(db, schoolId), items, jobs: (jobs || []).map(publicJob) };
 }
 export async function decideJob(env, staff, body) {
   const db = env.DB;

@@ -692,7 +692,23 @@
     }
   }
   // Before ANY approval: the ref is checked again (older waiting copy, Worker index: approved + pending).
+  // HOLD: a waiting item the director parked (e.g. payment without an NMB ref, a second identical payment, an
+  // identical repeated request). It stays in approvals, cannot be approved, and "Ondoa hold" puts it back.
+  function isOnHold(record) { return String(record?.status || '').toLowerCase() === 'hold'; }
+  async function releaseHold(record) {
+    const ok = await Swal.fire({ icon: 'question', title: 'Ondoa hold?', text: 'Itarudi kusubiri idhini kama kawaida.', showCancelButton: true, confirmButtonText: 'Ondoa hold' });
+    if (!ok.isConfirmed) return;
+    const path = resolvePendingRecordPath(record);
+    if (!path) return;
+    await db.ref(P(path)).update({ status: 'pending', holdReleasedAt: Date.now(), holdReleasedBy: actorEmail() });
+    hideDetailModal();
+    toast('Hold imeondolewa.', 'success');
+  }
   async function refGuard(record) {
+    if (isOnHold(record)) {
+      await Swal.fire({ icon: 'warning', title: 'IMESHIKILIWA (HOLD)', text: `${record.holdReason || ''} Fungua (View) na ubonyeze "Ondoa hold" kwanza.` });
+      return false;
+    }
     // Wrong fee year: fresh check for this payment (with the older waiting payments of the same child).
     if (String(record?.sourceModule || '') === 'finance') {
       const flags = await yearFlagsFor(flattenPendingTree(state.pending, state.selectedYear).map((r) => (r.approvalId === record.approvalId ? { ...r, ...record } : r))).catch(() => new Map());
@@ -1130,7 +1146,7 @@
         </td>`;
 
       const [viewBtn, approveBtn] = tr.querySelectorAll('button');
-      const refBlocked = (refConflicts.has(row.approvalId) && !refConflicts.get(row.approvalId).sameParent) || yearFlags.has(row.approvalId);
+      const refBlocked = (refConflicts.has(row.approvalId) && !refConflicts.get(row.approvalId).sameParent) || yearFlags.has(row.approvalId) || isOnHold(row);
       if (refBlocked && approveBtn) { approveBtn.disabled = true; approveBtn.title = 'REF IMETUMIKA KWA MTOTO MWINGINE: Mkuu wa Fedha aamue'; approveBtn.style.opacity = '0.4'; approveBtn.style.cursor = 'not-allowed'; }
       viewBtn?.addEventListener('click', () => openDetailModal(row));
       approveBtn?.addEventListener('click', () => approveRecord(row));
@@ -1439,9 +1455,11 @@
 
     const refConflict = refConflicts.get(record?.approvalId);
     const yearFlag = yearFlags.get(record?.approvalId);
-    const refBanner = yearBannerHtml(yearFlag) + (window.SomapRefDupes ? window.SomapRefDupes.bannerHtml(refConflict) : '');
+    const onHold = isOnHold(record);
+    const holdBanner = onHold ? `<div style="border:2px solid #f59e0b;background:rgba(245,158,11,.15);color:#fde68a;border-radius:14px;padding:10px 14px"><b>IMESHIKILIWA (HOLD)</b>: ${escapeHtml(record.holdReason || '')}<div style="margin-top:8px"><button type="button" data-release-hold="1" style="background:#f59e0b;color:#111;border:0;border-radius:999px;padding:6px 14px;font-weight:700;cursor:pointer">Ondoa hold</button></div></div>` : '';
+    const refBanner = holdBanner + yearBannerHtml(yearFlag) + (window.SomapRefDupes ? window.SomapRefDupes.bannerHtml(refConflict) : '');
     if (els.approveBtn) {
-      const blocked = Boolean(refConflict && !refConflict.sameParent) || Boolean(yearFlag);
+      const blocked = Boolean(refConflict && !refConflict.sameParent) || Boolean(yearFlag) || onHold;
       els.approveBtn.disabled = blocked;
       els.approveBtn.style.opacity = blocked ? '0.4' : '';
       els.approveBtn.style.cursor = blocked ? 'not-allowed' : '';
@@ -1457,6 +1475,8 @@
         ${buildLedgerPreview(viewModel)}
       </div>`;
 
+    const releaseBtn = els.detailContent.querySelector('[data-release-hold]');
+    if (releaseBtn) releaseBtn.addEventListener('click', () => releaseHold(record));
     const moveBtn = els.detailContent.querySelector('[data-move-year]');
     if (moveBtn) moveBtn.addEventListener('click', () => moveRecordToYear(record, Number(moveBtn.dataset.moveYear)));
     els.detailModal.classList.add('active');
@@ -2499,7 +2519,9 @@
       /^feesStructure\/20\d{2}(\/|$)/.test(path) ||
       /^installmentPlans\/20\d{2}(\/|$)/.test(path) ||
       /^studentOverrides\/20\d{2}(\/|$)/.test(path) ||
-      /^finance\/20\d{2}\/(classes|plans|studentFees|studentPlans|studentCustomSchedules)(\/|$)/.test(path)
+      /^finance\/20\d{2}\/(classes|plans|studentFees|studentPlans|studentCustomSchedules)(\/|$)/.test(path) ||
+      // Early offer (ada + remedial paid together): the remedial instalments of that one child, nothing else.
+      (payload.configAction === 'ada:early-offer' && new RegExp(`^remedial/payments/20\\d{2}/${String(payload.studentId || '').replace(/[^A-Za-z0-9_-]/g, '')}/\\d{2}$`).test(path) && Boolean(payload.studentId))
     );
 
     operations.forEach((operation) => {

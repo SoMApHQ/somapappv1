@@ -129,6 +129,8 @@
       classes: ['Class 4', 'Class 6', 'Class 7'],
       perMonth: 10000,
       amounts: [50000, 30000, 30000, 10000],
+      // Month keys under remedial/payments/{year}/{studentId}/ (dashboard remedial card): Mkupuo 1-4.
+      keys: ['01', '03', '04', '05'],
       windows: FOUR,
       total: 120000,
       note: 'Inachukua nafasi ya michango ya "joint" na "ream". Haijumuishwi kwenye ada.',

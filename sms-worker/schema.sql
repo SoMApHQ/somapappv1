@@ -494,3 +494,14 @@ CREATE TABLE IF NOT EXISTS rt_messages (
   removed INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (job_id, idx)
 );
+
+CREATE TABLE IF NOT EXISTS rt_holds (
+  school_id TEXT NOT NULL,
+  year INTEGER NOT NULL,
+  student_id TEXT NOT NULL,
+  reason TEXT,
+  fee INTEGER,
+  created_at INTEGER NOT NULL,
+  released_at INTEGER,
+  PRIMARY KEY (school_id, year, student_id)
+);
