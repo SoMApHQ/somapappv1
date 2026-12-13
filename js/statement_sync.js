@@ -90,10 +90,13 @@
     if (!s) return null;
     const look = window.__finance_lookupStudent ? window.__finance_lookupStudent(id) : null;
     const st = (look && look.student) || {};
-    const payments = Object.entries(st.payments || {}).map(([pid, p]) => ({
+    // Each payment carries its OWN year (same rule as finance.html normalizePayments); a snapshot lists only
+    // payments of its year, so a receipt can never take another year's class or summary.
+    const ownYear = (p) => { const y = Number(p.academicYear ?? p.financeYear ?? p.feeYear ?? p.year ?? p._year ?? p.academic_session); if (Number.isFinite(y)) return y; const d = new Date(Number(p.timestamp)); return Number.isNaN(d.getTime()) ? Number(year) : d.getFullYear(); };
+    const payments = Object.entries(st.payments || {}).filter(([, p]) => p && ownYear(p) === Number(year)).map(([pid, p]) => ({
       id: pid, amount: Math.round(Number(p.amount) || 0), ms: Number(p.timestamp) || 0, date: iso(p.timestamp),
       ref: String(p.referenceCode || p.refCode || p.reference || '').slice(0, 60), method: String(p.method || '').slice(0, 40),
-      paidBy: String(p.paidBy || '').slice(0, 80), approvedAt: Number(p.approvedAt) || 0, approvedBy: String(p.approvedBy || '').slice(0, 120), module: 'finance',
+      paidBy: String(p.paidBy || '').slice(0, 80), approvedAt: Number(p.approvedAt) || 0, approvedBy: String(p.approvedBy || '').slice(0, 120), module: 'finance', year: Number(year),
     })).sort((a, b) => a.ms - b.ms);
     return {
       name: firstName(s.fullName), fullName: s.fullName, adm: s.admissionNumber, cls: s.classLevel, plan: st.paymentPlan || '',
