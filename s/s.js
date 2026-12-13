@@ -37,8 +37,10 @@
     const st = C().statusOf(c.snapshot, Date.now());
     const k = c.snapshot.carry;
     if (!k || !(st.carryLeft > 0)) return '';
+    // Last year's payments appear only here, each with ITS year's receipt.
+    const old = (c.snapshot.carryPayments || []).slice().reverse().map((p) => payRow(c, p, k.fromYear)).join('');
     return `<div class="carry"><div class="carry-top"><span>⚠️ Deni la ${esc(k.fromYear)}</span><b class="money">${tsh(st.carryLeft)}</b></div>
-      <div class="carry-txt">Deni la mwaka uliopita linabaki kwa mtoto mpaka lilipwe. Mpango wowote hauliondoi. Malipo yako ya kwanza yanalipa deni hili kwanza.</div></div>`;
+      <div class="carry-txt">Deni la mwaka uliopita linabaki kwa mtoto mpaka lilipwe. Mpango wowote hauliondoi. Malipo yako ya kwanza yanalipa deni hili kwanza.</div>${old ? `<div class="small muted" style="margin-top:8px">Malipo ya ${esc(k.fromYear)}</div>${old}` : ''}</div>`;
   }
   function rowsHtml(c) {
     const now = Date.now();
@@ -48,15 +50,18 @@
       return `<div class="row"><span>${esc(String(it.label).replace(/^Monthly: /, '').replace(/^Dirisha la malipo: /, ''))}${it.carry ? ' <small class="muted">(+ deni la zamani)</small>' : ''}<br><small class="muted">kabla ya ${esc(dateSw(it.dueMs))}</small></span><span style="text-align:right"><b class="money">${tsh(it.amount)}</b><br>${chip}</span></div>`;
     }).join('');
   }
+  // One approved payment. A payment whose own year is not this list's year never offers this year's receipt.
+  function payRow(c, p, listYear) {
+    const r = c.receipts && c.receipts[p.id];
+    const href = r ? `../rc/?k=${encodeURIComponent(r.key)}` : `../rc/?k=${encodeURIComponent(KEY)}&p=${encodeURIComponent(p.id)}`;
+    const right = p.year && Number(p.year) !== Number(listYear) ? '<span class="chip wait">Risiti inarekebishwa</span>' : `<a class="btn ghost small" href="${href}">Pakua risiti ${esc(p.year || listYear)}</a>`;
+    return `<div class="pay"><span class="l"><b class="money">${tsh(p.amount)}</b><small>${esc(isoSw(p.date))}${p.ref ? ' · ref ' + esc(p.ref) : ''}</small></span>${right}</div>`;
+  }
   function paymentsHtml(c) {
     const pays = (c.snapshot.payments || []).slice().reverse();
     const subs = (c.submissions || []).filter((x) => x.status !== 'approved');
     const sub = subs.map((x) => `<div class="pay"><span class="l">${tsh(x.amount)} · ${x.module === 'transport' ? 'Usafiri' : 'Ada'}<small>${esc(isoSw(x.paidDate))} · ref ${esc(x.ref)}${x.status === 'rejected' && x.reason ? ' · ' + esc(x.reason) : ''}</small></span>${x.status === 'rejected' ? '<span class="chip bad">Hayakuidhinishwa</span>' : '<span class="chip wait">Inasubiri idhini</span>'}</div>`).join('');
-    const ok = pays.map((p) => {
-      const r = c.receipts && c.receipts[p.id];
-      const href = r ? `../rc/?k=${encodeURIComponent(r.key)}` : `../rc/?k=${encodeURIComponent(KEY)}&p=${encodeURIComponent(p.id)}`;
-      return `<div class="pay"><span class="l"><b class="money">${tsh(p.amount)}</b><small>${esc(isoSw(p.date))}${p.ref ? ' · ref ' + esc(p.ref) : ''}</small></span><a class="btn ghost small" href="${href}">Pakua risiti</a></div>`;
-    }).join('');
+    const ok = pays.map((p) => payRow(c, p, S.data.year)).join('');
     return sub + ok || '<div class="muted small">Bado hakuna malipo yaliyoidhinishwa mwaka huu.</div>';
   }
   function transportHtml(c) {

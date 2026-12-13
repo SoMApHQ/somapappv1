@@ -213,3 +213,36 @@ test('year rule: a later switch day set by the school keeps early-December fees 
   assert.equal(r.status, 200, JSON.stringify(r.data));
   assert.equal(w.env.DB.rows('SELECT year FROM pay_submissions')[0].year, 2026);
 });
+
+test('receipt year = the PAYMENT year: a Feb 2026 payment in the 2027 statement renders as 2026 (Class 4, 2026 summary incl. it); 2027 list shows only 2027 payments', async () => {
+  const w = await world();
+  w.env.STATEMENT_NOW = at('2026-12-13T10:00:00');
+  const k = await setup(w);
+  const feb = { id: '-OmiCfgIdeS43wauVMkj', amount: 10000, ms: at('2026-02-25T00:00:00'), date: '2026-02-25', ref: '25022026', method: 'Cash', paidBy: 'JUMA MFUNDO', approvedAt: at('2026-03-02T10:00:00'), approvedBy: 'fin@school', module: 'finance' };
+  const early = { id: '-PearlyOffer2027', amount: 227000, ms: at('2026-11-10T00:00:00'), date: '2026-11-10', ref: 'NMB1', method: 'Benki (NMB)', paidBy: 'JUMA', approvedAt: at('2026-11-11T10:00:00'), approvedBy: 'fin@school', module: 'finance' };
+  // Old snapshots (no payment year field): the 2027 one wrongly carries the Feb 2026 payment.
+  await call(worker, w, 'POST', '/s/snapshots', { email: ADMIN, body: { schoolId: SOC, year: 2026, items: [{ studentId: SHABANI.studentId, adm: SHABANI.adm, data: SNAP({ cls: 'Class 4', fee: 700000, paid: 10000, balance: 690000, payments: [feb] }) }] } });
+  await call(worker, w, 'POST', '/s/snapshots', { email: ADMIN, body: { schoolId: SOC, year: 2027, items: [{ studentId: SHABANI.studentId, adm: SHABANI.adm, data: SNAP({ paid: 227000, balance: 627000, payments: [feb, early] }) }] } });
+  const r = await pub(w, 'GET', `/rc?k=${k}&p=${feb.id}`);
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.year, 2026);
+  assert.equal(r.data.forText, 'Ada ya shule 2026');
+  assert.equal(r.data.receipt.cls, 'Class 4');
+  assert.equal(r.data.receipt.no, 'R-3WAUVMKJ', 'same receipt number');
+  assert.deepEqual([r.data.summary.fee, r.data.summary.paid, r.data.summary.balance], [700000, 10000, 690000]);
+  // An early 2027 payment made in Nov 2026 stays a 2027 receipt.
+  const e = await pub(w, 'GET', `/rc?k=${k}&p=${early.id}`);
+  assert.equal(e.data.year, 2027);
+  assert.equal(e.data.forText, 'Ada ya shule 2027');
+  assert.equal(e.data.receipt.cls, 'Class 5');
+  // The 2027 statement lists only 2027 payments; no 2026 debt, so no "Deni la 2026" payments.
+  const st = await pub(w, 'GET', `/s?k=${k}`);
+  const me = st.data.children.find((c) => c.studentId === SHABANI.studentId);
+  assert.deepEqual(me.snapshot.payments.map((p) => [p.id, p.year]), [[early.id, 2027]]);
+  assert.equal(me.snapshot.carryPayments, undefined);
+  // New snapshots carry the payment's own year, which wins.
+  await call(worker, w, 'POST', '/s/snapshots', { email: ADMIN, body: { schoolId: SOC, year: 2027, items: [{ studentId: SHABANI.studentId, adm: SHABANI.adm, data: SNAP({ carry: { amount: 5000, fromYear: 2026 }, payments: [{ ...early, year: 2027 }] }) }] } });
+  const st2 = await pub(w, 'GET', `/s?k=${k}`);
+  const me2 = st2.data.children.find((c) => c.studentId === SHABANI.studentId);
+  assert.deepEqual(me2.snapshot.carryPayments.map((p) => [p.id, p.year]), [[feb.id, 2026]], 'last year payments only under Deni la 2026');
+});

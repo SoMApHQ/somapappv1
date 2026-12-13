@@ -48,6 +48,26 @@ const s = (v, max) => String(v == null ? '' : v).trim().slice(0, max);
 const int = (v) => { const n = Math.round(Number(v)); return Number.isFinite(n) ? n : NaN; };
 const smsNameOf = (sid) => (fomuCore.schoolConfig(sid) || {}).smsName || 'Socrates School';
 const codeOf = (sid) => (fomuCore.schoolConfig(sid) || {}).code || String(sid || 'SCH').replace(/[^a-z]/gi, '').slice(0, 3).toUpperCase();
+// ---- The year a payment belongs to (receipts, statement lists). Never the statement year or today's date.
+// 1. The payment's own ledger year, when the snapshot carries it (js/statement_sync.js sends it).
+// 2. Older snapshots: a payment found in the snapshot of the year it was paid belongs to that year
+//    (e.g. a Feb 2026 payment that also sits in the 2027 snapshot). Otherwise it belongs to the snapshot
+//    it is in (e.g. an early 2027 payment made in Nov 2026 sits only in the 2027 snapshot).
+const ownYear = (pay) => { const y = Number(pay && pay.year); return Number.isInteger(y) && y > 2000 ? y : 0; };
+const paidYear = (pay) => Number(String((pay && pay.date) || '').slice(0, 4)) || 0;
+export const payYearOf = (pay) => ownYear(pay) || paidYear(pay);
+/** byYear: Map(year -> snapshot) of ONE child. Returns the payment's year, or 0 when it is not in any snapshot. */
+export function paymentYear(byYear, pid) {
+  const found = [];
+  for (const [y, snap] of byYear) { const pay = (snap && snap.payments || []).find((x) => x.id === pid); if (pay) found.push([Number(y), pay]); }
+  if (!found.length) return 0;
+  for (const [, pay] of found) if (ownYear(pay)) return ownYear(pay);
+  const paid = paidYear(found[0][1]);
+  if (found.some(([y]) => y === paid)) return paid;
+  return Math.min(...found.map(([y]) => y));
+}
+const MODULE_SW = { transport: 'Usafiri', graduation: 'Mahafali', remedial: 'Remedial' };
+export const receiptFor = (module, year) => (MODULE_SW[module] ? `${MODULE_SW[module]} ${year}` : `Ada ya shule ${year}`);
 const later = (ctx, p) => { const q = Promise.resolve(p).catch(() => null); if (ctx && ctx.waitUntil) ctx.waitUntil(q); else return q; return undefined; };
 
 function assertSender(staff) {
@@ -167,11 +187,24 @@ async function familyView(env, link) {
   const children = JSON.parse(link.children || '[]');
   const ids = JSON.stringify(children.map((c) => c.studentId));
   const [snaps, recs, subs] = await Promise.all([
-    env.DB.prepare('SELECT student_id, data, made_at FROM st_snapshots WHERE school_id = ?1 AND year = ?2 AND student_id IN (SELECT value FROM json_each(?3))').bind(link.school_id, year, ids).all(),
+    env.DB.prepare('SELECT student_id, year, data, made_at FROM st_snapshots WHERE school_id = ?1 AND student_id IN (SELECT value FROM json_each(?2))').bind(link.school_id, ids).all(),
     env.DB.prepare('SELECT approval_id, receipt_no, key, student_id FROM receipts WHERE school_id = ?1 AND student_id IN (SELECT value FROM json_each(?2))').bind(link.school_id, ids).all(),
     env.DB.prepare("SELECT id, student_id, module, amount, paid_date, ref, status, reason, created_at FROM pay_submissions WHERE school_id = ?1 AND student_id IN (SELECT value FROM json_each(?2)) AND created_at > ?3 ORDER BY created_at DESC").bind(link.school_id, ids, Date.now() - 120 * DAY).all(),
   ]);
-  const snapOf = new Map((snaps.results || []).map((r) => [r.student_id, JSON.parse(r.data)]));
+  const yearsOf = new Map(); // student -> Map(year -> snapshot)
+  for (const r of snaps.results || []) { if (!yearsOf.has(r.student_id)) yearsOf.set(r.student_id, new Map()); yearsOf.get(r.student_id).set(Number(r.year), JSON.parse(r.data)); }
+  // A statement lists only its own year's payments. Last year's payments show only under "Deni la <year>"
+  // (when the child carries that debt), each with that year's receipt.
+  const snapOf = new Map();
+  for (const [sid, byYear] of yearsOf) {
+    const snap = byYear.get(year);
+    if (!snap) continue;
+    const mine = (pays, y) => (pays || []).filter((p) => paymentYear(byYear, p.id) === y).map((p) => ({ ...p, year: y }));
+    const out = { ...snap, payments: mine(snap.payments, year) };
+    const from = Number(snap.carry && snap.carry.fromYear);
+    if (from && byYear.get(from)) out.carryPayments = mine(byYear.get(from).payments, from);
+    snapOf.set(sid, out);
+  }
   return {
     ok: true, year, schoolId: link.school_id, preview: Number(link.preview) === 1, school: schoolView(link.school_id, year), methods: METHODS,
     children: children.map((c) => ({
@@ -520,7 +553,7 @@ export async function getReceipt(request, env, ctx) {
   const url = new URL(request.url);
   const key = s(url.searchParams.get('k'), 20);
   const p = s(url.searchParams.get('p'), 64);
-  let rec = null; let schoolId = ''; let year = 0; let studentId = ''; let stKey = '';
+  let rec = null; let schoolId = ''; let year = 0; let studentId = ''; let stKey = ''; let numbered = null;
   if (!p) {
     const t = Date.now();
     const windowStart = Math.floor(t / FAIL_WINDOW_MS) * FAIL_WINDOW_MS;
@@ -530,31 +563,47 @@ export async function getReceipt(request, env, ctx) {
       later(ctx, env.DB.prepare('INSERT INTO report_guard (ip, window_start, fails) VALUES (?1, ?2, 1) ON CONFLICT(ip, window_start) DO UPDATE SET fails = fails + 1').bind(who, windowStart).run());
       throw new HttpError(404, 'NOT_FOUND', 'Risiti haipatikani.', 'Unknown receipt.');
     }
-    schoolId = row.school_id; year = Number(row.year); studentId = row.student_id;
+    schoolId = row.school_id; year = Number(row.year); studentId = row.student_id; numbered = row;
     rec = { no: row.receipt_no, paymentId: row.approval_id, name: row.name, adm: row.adm, cls: row.cls, module: row.module, amount: row.amount, ref: row.ref, method: row.method, paidDate: row.paid_date, paidBy: row.paid_by, approvedAt: row.approved_at, approvedBy: row.approved_by };
   } else {
     const link = await guardedLink(request, env, ctx, key);
     schoolId = link.school_id; year = Number(link.year); stKey = link.key;
     const ids = JSON.parse(link.children || '[]').map((c) => c.studentId);
-    const { results } = await env.DB.prepare('SELECT student_id, data FROM st_snapshots WHERE school_id = ?1 AND year = ?2 AND student_id IN (SELECT value FROM json_each(?3))').bind(schoolId, year, JSON.stringify(ids)).all();
-    for (const r of results || []) {
-      const snap = JSON.parse(r.data);
-      const pay = (snap.payments || []).find((x) => x.id === p);
-      if (!pay) continue;
-      studentId = r.student_id;
+    const { results } = await env.DB.prepare('SELECT student_id, year, data FROM st_snapshots WHERE school_id = ?1 AND student_id IN (SELECT value FROM json_each(?2))').bind(schoolId, JSON.stringify(ids)).all();
+    const kids = new Map();
+    for (const r of results || []) { if (!kids.has(r.student_id)) kids.set(r.student_id, new Map()); kids.get(r.student_id).set(Number(r.year), JSON.parse(r.data)); }
+    for (const [sid, byYear] of kids) {
+      const py = paymentYear(byYear, p);
+      if (!py) continue;
+      // The receipt takes the PAYMENT's year: that year's snapshot gives the class and the summary.
+      const snap = byYear.get(py);
+      const pay = snap && (snap.payments || []).find((x) => x.id === p);
+      if (!pay) throw new HttpError(409, 'RECEIPT_FIXING', 'Risiti hii inarekebishwa. Itapatikana hivi karibuni.', 'Receipt is being corrected.');
+      studentId = sid; year = py;
       const num = await env.DB.prepare('SELECT receipt_no FROM receipts WHERE school_id = ?1 AND approval_id = ?2').bind(schoolId, p).first();
       rec = { no: num ? num.receipt_no : 'R-' + p.slice(-8).toUpperCase(), paymentId: p, name: snap.name, adm: snap.adm, cls: snap.cls, module: pay.module || 'finance', amount: pay.amount, ref: pay.ref, method: pay.method, paidDate: pay.date, paidBy: pay.paidBy, approvedAt: pay.approvedAt, approvedBy: pay.approvedBy };
+      break;
     }
     if (!rec) throw new HttpError(404, 'NOT_FOUND', 'Risiti haipatikani.', 'Unknown payment.');
   }
-  const snapRow = await env.DB.prepare('SELECT data FROM st_snapshots WHERE school_id = ?1 AND year = ?2 AND student_id = ?3').bind(schoolId, year, studentId).first();
-  const snap = snapRow ? JSON.parse(snapRow.data) : null;
+  // A numbered receipt keeps its number; its year, class and summary follow the payment's own year too.
+  const allRows = studentId ? (await env.DB.prepare('SELECT year, data FROM st_snapshots WHERE school_id = ?1 AND student_id = ?2').bind(schoolId, studentId).all()).results || [] : [];
+  const byYear = new Map(allRows.map((r) => [Number(r.year), JSON.parse(r.data)]));
+  if (numbered) {
+    const py = paymentYear(byYear, numbered.approval_id);
+    if (py && py !== year) year = py;
+    const own = byYear.get(year);
+    if (own && own.cls) rec.cls = own.cls;
+  }
+  let snap = byYear.get(year) || null;
+  // "Umelipa" must include this payment: a summary that does not list it yet is not shown.
+  if (snap && !numbered && !(snap.payments || []).some((x) => x.id === rec.paymentId)) snap = null;
   // Maoni from the receipt go through the family's statement page (same Head of Finance inbox).
   if (!stKey && studentId) {
     const l = await env.DB.prepare("SELECT st_links.key AS key FROM st_links, json_each(st_links.children) j WHERE st_links.school_id = ?1 AND st_links.year = ?2 AND st_links.preview = 0 AND json_extract(j.value, '$.studentId') = ?3 ORDER BY st_links.updated_at DESC LIMIT 1").bind(schoolId, year, studentId).first().catch(() => null);
     if (l && l.key) stKey = l.key;
   }
-  return json({ ok: true, year, stKey: stKey || null, studentId: studentId || null, school: schoolView(schoolId, year), receipt: { ...rec, words: stCore.wordsEn(rec.amount), wordsSw: stCore.wordsSw(rec.amount) },
+  return json({ ok: true, year, forText: receiptFor(rec.module, year), stKey: stKey || null, studentId: studentId || null, school: schoolView(schoolId, year), receipt: { ...rec, words: stCore.wordsEn(rec.amount), wordsSw: stCore.wordsSw(rec.amount) },
     summary: snap ? { fee: snap.fee, paid: snap.paid, balance: snap.balance, carry: snap.carry || null, plan: snap.plan, madeAt: snap.madeAt, name: snap.fullName || snap.name } : null }, 200, PUBLIC_HEADERS);
 }
 

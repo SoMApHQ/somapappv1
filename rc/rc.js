@@ -14,27 +14,28 @@
   const MONTHS = ['Januari', 'Februari', 'Machi', 'Aprili', 'Mei', 'Juni', 'Julai', 'Agosti', 'Septemba', 'Oktoba', 'Novemba', 'Desemba'];
   const isoSw = (iso) => { const [y, m, d] = String(iso || '').split('-').map(Number); return y ? `${d} ${MONTHS[m - 1]} ${y}` : '—'; };
   const msSw = (ms) => { if (!ms) return '—'; const d = new Date(Number(ms) + 3 * 3600 * 1000); return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}, ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`; };
-  const what = (m, y) => (m === 'transport' ? `Usafiri (${y})` : m === 'graduation' ? `Mahafali (${y})` : `Ada ya shule ${y}`);
+  // Always the PAYMENT's year (the Worker sends it): Ada / Usafiri / Mahafali / Remedial + year.
+  const what = (m, y) => (m === 'transport' ? `Usafiri ${y}` : m === 'graduation' ? `Mahafali ${y}` : m === 'remedial' ? `Remedial ${y}` : `Ada ya shule ${y}`);
   let R = null;
 
   function fields(d) {
     const r = d.receipt;
     return [['Namba ya risiti', r.no], ['Mwanafunzi', d.summary && d.summary.name || r.name], ['Namba ya usajili', r.adm || '—'], ['Darasa', r.cls || '—'],
-      ['Malipo ya', what(r.module, d.year)], ['Amepokelewa kutoka', r.paidBy || '—'], ['Njia', r.method || '—'], ['Namba ya kumbukumbu', r.ref || '—'],
+      ['Malipo ya', d.forText || what(r.module, d.year)], ['Mwaka wa malipo', String(d.year)], ['Amepokelewa kutoka', r.paidBy || '—'], ['Njia', r.method || '—'], ['Namba ya kumbukumbu', r.ref || '—'],
       ['Tarehe ya malipo', isoSw(r.paidDate)], ['Imeidhinishwa', msSw(r.approvedAt)], ['Na', r.approvedBy || '—']];
   }
   function render(d) {
     R = d;
     const r = d.receipt; const s = d.school; const sum = d.summary;
     $('schoolName').textContent = s.name;
-    $('heroTag').textContent = `Risiti ${r.no}`;
+    $('heroTag').textContent = `Risiti ${r.no} · ${d.year}`;
     $('app').innerHTML = `<section class="card lift rc">
       <div class="rc-head"><img src="../ada/crest.jpg" alt=""><div><b>${esc(s.company || s.name)}</b><span>${esc(s.name)}</span><span>${s.tin ? 'TIN ' + esc(s.tin) + ' · ' : ''}${esc(s.box || '')}</span><span>${(s.phones || []).map(esc).join(' / ')}</span></div></div>
-      <div class="rc-title"><b>RISITI</b><span>${esc(r.no)}</span></div>
+      <div class="rc-title"><b>RISITI ${esc(d.year)}</b><span>${esc(r.no)} · ${esc(d.year)}</span></div>
       <div class="rc-body">
         <div class="amt"><span class="money">${tsh(r.amount)}</span><div class="w">${esc(r.wordsSw)}</div><div class="w" style="opacity:.8">${esc(r.words)}</div></div>
         <div class="kv">${fields(d).map(([k, v]) => `<div>${esc(k)}</div><div>${esc(v)}</div>`).join('')}</div>
-        ${sum ? `<div class="sum"><div><b>${tsh(sum.fee)}</b><span>Ada ya mwaka${sum.carry ? ' + deni' : ''}</span></div><div><b>${tsh(sum.paid)}</b><span>Umelipa hadi sasa</span></div><div><b>${tsh(sum.balance)}</b><span>Salio</span></div></div>` : ''}
+        ${sum ? `<div class="sum"><div><b>${tsh(sum.fee)}</b><span>Ada ya mwaka ${esc(d.year)}${sum.carry ? ' + deni' : ''}</span></div><div><b>${tsh(sum.paid)}</b><span>Umelipa hadi sasa</span></div><div><b>${tsh(sum.balance)}</b><span>Salio</span></div></div>` : ''}
         <div style="text-align:center;margin-top:16px"><span class="stamp">IMEIDHINISHWA</span></div>
         <button class="btn" id="pdfBtn" type="button" style="margin-top:16px">Pakua PDF</button>
         ${d.stKey ? `<a class="btn ghost" href="../s/?k=${encodeURIComponent(d.stKey)}${d.studentId ? '&m=' + encodeURIComponent(d.studentId) : ''}#maoni">Una swali au maoni? Andika hapa</a>` : ''}
@@ -67,8 +68,8 @@
       doc.text(s.name, M + 26, 17);
       doc.text(`${s.tin ? 'TIN ' + s.tin + '  ·  ' : ''}${s.box || ''}`, M + 26, 21.5);
       doc.text((s.phones || []).join(' / '), M + 26, 26);
-      doc.setTextColor(...navy); doc.setFont('times', 'bold'); doc.setFontSize(18); doc.text('RISITI', M, 47);
-      doc.setFont('helvetica', 'bold'); doc.setFontSize(11); doc.setTextColor(...gold); doc.text(r.no, W5 - M, 47, { align: 'right' });
+      doc.setTextColor(...navy); doc.setFont('times', 'bold'); doc.setFontSize(18); doc.text(`RISITI ${d.year}`, M, 47);
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(11); doc.setTextColor(...gold); doc.text(`${r.no} · ${d.year}`, W5 - M, 47, { align: 'right' });
       doc.setFillColor(227, 244, 236); doc.roundedRect(M, 52, W5 - 2 * M, 24, 3, 3, 'F');
       doc.setTextColor(19, 121, 91); doc.setFont('helvetica', 'bold'); doc.setFontSize(20); doc.text(tsh(r.amount), W5 / 2, 63, { align: 'center' });
       doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5);
@@ -84,7 +85,7 @@
       }
       if (d.summary) {
         y += 2; const bw = (W5 - 2 * M - 8) / 3;
-        [['Ada ya mwaka', d.summary.fee], ['Umelipa hadi sasa', d.summary.paid], ['Salio', d.summary.balance]].forEach(([k, v], i) => {
+        [[`Ada ya mwaka ${d.year}`, d.summary.fee], ['Umelipa hadi sasa', d.summary.paid], ['Salio', d.summary.balance]].forEach(([k, v], i) => {
           const x = M + i * (bw + 4);
           doc.setFillColor(248, 246, 240); doc.roundedRect(x, y, bw, 15, 2, 2, 'F');
           doc.setTextColor(...navy); doc.setFont('helvetica', 'bold'); doc.setFontSize(10); doc.text(tsh(v), x + bw / 2, y + 6.5, { align: 'center' });
