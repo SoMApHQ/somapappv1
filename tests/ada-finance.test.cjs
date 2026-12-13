@@ -142,3 +142,20 @@ test('early offer (10 Nov): Class 4/6/7 ada = paid - remedial 120,000 recorded a
   assert.strictEqual(rec.modulePayload.operations[0].value.feePerYear, 690000);
   assert.strictEqual(rec.modulePayload.operations[1].value.planId, 'lipa-yote-2027');
 });
+
+test('diff: Finance as Firebase stores it (no null fields, keys in its own order) equals the Ada config', () => {
+  const ADA = require('../shared/ada_fees.js');
+  const AFx = require('../shared/ada_finance.js');
+  const target = AFx.financeConfigFromAda(ADA.staticYear(2027));
+  // What Firebase gives back: nulls dropped, object keys sorted.
+  const stored = (v) => {
+    if (Array.isArray(v)) return v.map(stored);
+    if (v && typeof v === 'object') { const o = {}; Object.keys(v).sort().forEach((k) => { if (v[k] !== null && v[k] !== undefined) o[k] = stored(v[k]); }); return o; }
+    return v;
+  };
+  const current = { classes: stored(target.classes), installmentPlans: stored(target.installmentPlans), financePlans: stored(target.financePlans) };
+  assert.deepEqual(AFx.diff(target, current), []);
+  // A real change is still seen.
+  current.classes['Class 2'].planOptions.monthly.amount += 1000;
+  assert.match(JSON.stringify(AFx.diff(target, current)), /plan options/);
+});
