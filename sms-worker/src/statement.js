@@ -271,6 +271,63 @@ export async function refStatus(env, staff, body) {
   return { ok: true, updated: n };
 }
 
+/**
+ * Staff (approvals.html): for each waiting payment, who else used its reference (fees, transport, graduation;
+ * approved and pending). Never counts the approval itself or the reservation typed for the same child.
+ * items: [{ approvalId, ref, studentKey, studentAdm }]  ->  results: [{ approvalId, ref, sameChildApproved: [...],
+ * others: [{ studentKey, studentAdm, status, module, approvalId, amount, sameParent }] }]
+ */
+export async function auditRefs(env, staff, body, fb) {
+  assertStaff(staff);
+  const items = Array.isArray(body.items) ? body.items.slice(0, 300) : [];
+  const briefs = new Map();
+  const briefOf = async (k) => {
+    if (!k || !ID_RE.test(k)) return { phone: '', name: '' };
+    if (!briefs.has(k)) {
+      const paths = staff.schoolId === SOCRATES_ID ? [`students/${k}`, `schools/${SOCRATES_ID}/students/${k}`] : [`schools/${staff.schoolId}/students/${k}`];
+      let b = { phone: '', name: '' };
+      for (const p of paths) {
+        const st = await fb.get(p).catch(() => null);
+        if (!st || typeof st !== 'object') continue;
+        const ph = smsCore.normalizeTzPhone(String(st.primaryParentContact || st.parentPhone || st.guardianPhone || st.contact || '').split(/[,;/]/)[0]);
+        b = { phone: ph.status === 'VALID' ? ph.msisdn : '', name: [st.firstName, st.middleName, st.lastName].filter(Boolean).join(' ') || st.name || st.fullName || '' };
+        break;
+      }
+      briefs.set(k, b);
+    }
+    return briefs.get(k);
+  };
+  const refs = new Map();
+  for (const it of items) { const c = payRef.check(it && it.ref); if (c.ok) refs.set(c.ref, null); }
+  const keys = [...refs.keys()];
+  for (let i = 0; i < keys.length; i += 80) {
+    const part = keys.slice(i, i + 80);
+    const { results } = await env.DB.prepare(`SELECT * FROM pay_refs WHERE school_id = ?1 AND status IN ('pending', 'approved') AND ref IN (SELECT value FROM json_each(?2))`).bind(staff.schoolId, JSON.stringify(part)).all();
+    for (const r of results || []) { if (!refs.get(r.ref)) refs.set(r.ref, []); refs.get(r.ref).push(r); }
+  }
+  const out = [];
+  for (const it of items) {
+    const c = payRef.check(it && it.ref);
+    if (!c.ok) continue;
+    const approvalId = s(it.approvalId, 64); const key = s(it.studentKey, 64); const adm = s(it.studentAdm, 40);
+    const res = { approvalId, ref: c.ref, sameChildApproved: [], others: [] };
+    for (const row of refs.get(c.ref) || []) {
+      if (row.source_id === approvalId) continue;
+      const mine = sameChild(row, key, adm);
+      if (mine) {
+        // The reservation made when this payment was typed, or another waiting copy (approvals.html keeps the oldest).
+        if (row.status === 'approved') res.sameChildApproved.push({ approvalId: row.source_id, amount: row.amount, module: row.module, year: row.year });
+        continue;
+      }
+      if (row.source === 'staff' || row.source === 'parent') continue; // a typing reservation, not a payment yet
+      const a = (await briefOf(key)).phone; const other = await briefOf(row.student_key);
+      res.others.push({ studentKey: row.student_key, studentAdm: row.student_adm, name: s(other.name, 120), status: row.status, module: row.module, approvalId: row.source_id, amount: row.amount, year: row.year, sameParent: Boolean(a && other.phone && a === other.phone) });
+    }
+    out.push(res);
+  }
+  return { ok: true, results: out };
+}
+
 /** Cron: every reference waiting in approvalsPending (all modules) is in the index within 10 minutes. */
 export async function syncPendingRefs(env, fb) {
   const { results: schools } = await env.DB.prepare('SELECT DISTINCT school_id FROM pay_refs LIMIT 50').all().catch(() => ({ results: [] }));

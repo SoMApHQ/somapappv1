@@ -274,6 +274,14 @@
     return Date.UTC(y, num(dl[0]) - 1, num(dl[1]), 23, 59, 59, 999) - 3 * 3600 * 1000;
   }
 
+  /** The end of the early OFFER (ada.earlyOfferCutoff, e.g. [11, 10, -1] = 10 November the year before), or 0 when the year has none. */
+  function earlyOfferCutoffMs(ada) {
+    const dl = ada && ada.earlyOfferCutoff;
+    if (!Array.isArray(dl) || !num(dl[0]) || !num(dl[1])) return 0;
+    const y = Number(ada.year) + num(dl[2]);
+    return Date.UTC(y, num(dl[0]) - 1, num(dl[1]), 23, 59, 59, 999) - 3 * 3600 * 1000;
+  }
+
   /**
    * "Lipa yote mapema": did this child pay the full early amount by the early deadline?
    * input: { ada, classLevel, classNode (feesStructure/{y}/{class}), payments: [{amount, ts}] (approved,
@@ -282,7 +290,7 @@
    * The early amount comes from Finance (classNode.planOptions.early) and falls back to the Ada table.
    */
   function earlyProposal(input) {
-    const { ada, classLevel, classNode, payments, override } = input || {};
+    const { ada, classLevel, classNode, payments, override, feeOverride } = input || {};
     if (!ada || !classLevel) return null;
     const planKey = (ada.classPlan || {})[classLevel];
     const adaEarly = planKey && ada.plans[planKey] ? num(ada.plans[planKey].early) : 0;
@@ -291,6 +299,11 @@
     if (!(fee > 0)) return null;
     const planId = ids(ada.year).early;
     if (override && String(override.planId || '') === planId) return null;
+    // Never proposed for a child Finance already gave a per-child fee (Set Fee), nor for one who paid for the
+    // year on or before the early-offer cutoff (that offer is decided child by child, e.g. ada + remedial together).
+    if ((feeOverride && num(feeOverride.feePerYear != null ? feeOverride.feePerYear : feeOverride) > 0) || (override && num(override.feePerYear) > 0)) return null;
+    const offerMs = earlyOfferCutoffMs(ada);
+    if (offerMs && (payments || []).some((p) => num(p.ts) > 0 && num(p.ts) <= offerMs)) return null;
     const deadlineMs = earlyDeadlineMs(ada);
     const paidByDeadline = (payments || []).reduce((s, p) => s + (num(p.ts) > 0 && num(p.ts) <= deadlineMs ? num(p.amount) : 0), 0);
     if (paidByDeadline < fee) return null;
@@ -324,5 +337,5 @@
     };
   }
 
-  return { CLASS_ORDER, ids, financeConfigFromAda, queueYearAllowed, classShape, diff, approvalRecords, adaOverlayFromFinance, earlyDeadlineMs, earlyProposal, earlyOverrideRecord };
+  return { CLASS_ORDER, ids, financeConfigFromAda, queueYearAllowed, classShape, diff, approvalRecords, adaOverlayFromFinance, earlyDeadlineMs, earlyOfferCutoffMs, earlyProposal, earlyOverrideRecord };
 });

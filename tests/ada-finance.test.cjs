@@ -101,3 +101,21 @@ test('payment reference: real bank and mobile-money refs pass; empty, N/A, dates
   for (const bad of ['', '   ', 'N/A', 'na', 'Bank', 'NMB', '10032026', '2026-03-10', '10/3/26', '27/12/2025', 'REHEMACONFIRM', 'MNYORE', 'madam rehema has approved', 'Rehm998', 'refRHMA2', 'CHRISTIAN FROM SOMAP 2025', '000000', '12345']) assert.ok(!REF.check(bad).ok, bad);
   assert.strictEqual(REF.check(' 101agd 2260-12g58e ').ref, '101AGD226012G58E');
 });
+
+test('lipa yote proposal skips children who paid by the early-offer cutoff (a setting) or have a per-child fee', () => {
+  const fs = require('fs'); const path = require('path'); const vm = require('vm');
+  const g = { console }; g.window = g; vm.createContext(g);
+  for (const f of ['shared/ada_fees.js', 'shared/ada_finance.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', f), 'utf8'), g);
+  const AF = g.SomapAdaFinance; const ada = g.SomapAdaFees.staticYear ? g.SomapAdaFees.staticYear(2027) : g.SomapAdaFees.forYear(2027);
+  assert.deepStrictEqual(Array.from(ada.earlyOfferCutoff), [11, 10, -1]);
+  const cut = AF.earlyOfferCutoffMs(ada);
+  assert.strictEqual(new Date(cut + 3 * 3600 * 1000).toISOString().slice(0, 10), '2026-11-10', 'end of 10 Nov 2026, Tanzania time');
+  const base = { ada, classLevel: 'Class 6', classNode: null };
+  const dl = AF.earlyDeadlineMs(ada);
+  assert.ok(AF.earlyProposal({ ...base, payments: [{ amount: 794000, ts: cut + 60000 }] }), 'paid after 10 Nov: normal rule');
+  assert.strictEqual(AF.earlyProposal({ ...base, payments: [{ amount: 800000, ts: cut - 60000 }] }), null, 'paid by 10 Nov: early offer, decided per child');
+  assert.strictEqual(AF.earlyProposal({ ...base, payments: [{ amount: 100000, ts: cut - 60000 }, { amount: 794000, ts: dl - 1000 }] }), null, 'any payment by the cutoff');
+  assert.strictEqual(AF.earlyProposal({ ...base, payments: [{ amount: 794000, ts: dl - 1000 }], feeOverride: { feePerYear: 690000, locked: true } }), null, 'per-child fee');
+  assert.strictEqual(AF.earlyProposal({ ...base, payments: [{ amount: 794000, ts: dl - 1000 }], override: { feePerYear: 929000 } }), null, 'override with a fee');
+  assert.strictEqual(AF.earlyProposal({ ...base, ada: { ...ada, earlyOfferCutoff: null }, payments: [{ amount: 800000, ts: cut - 60000 }] }).fee, 794000, 'no cutoff set: old behaviour');
+});

@@ -45,7 +45,7 @@ import { eatDayStart } from './util.js';
 import { cleanupAda, createAdaLinks, getAda } from './ada.js';
 import { handleFomu, runFomu } from './fomu.js';
 import { decideJob, listJobs, runRatiba, saveSettings as saveRatibaSettings } from './ratiba.js';
-import { listSnapshots, assignReceipt, cleanupStatement, createStatementLinks, getReceipt, getStatement, noteStatement, pendingSubmissions, refStatus, reserveRef, runStatement, saveSnapshots, submissionDecided, submissionsQueued, submitPayment } from './statement.js';
+import { auditRefs, listSnapshots, assignReceipt, cleanupStatement, createStatementLinks, getReceipt, getStatement, noteStatement, pendingSubmissions, refStatus, reserveRef, runStatement, saveSnapshots, submissionDecided, submissionsQueued, submitPayment } from './statement.js';
 import { choosePlan, cleanupPlan, createPlanLinks, getPlan, notePlan, planAdmin, planDecided, planQueued, runPlan } from './plan.js';
 
 export const VERSION = 'ratiba-2026-12-13';
@@ -191,6 +191,7 @@ export async function handle(request, env, ctx) {
   if (method === 'POST' && path === '/receipts/assign') return json(await assignReceipt(env, staff, body));
   if (method === 'POST' && path === '/refs/reserve') return json(await reserveRef(env, staff, body, fb));
   if (method === 'POST' && path === '/refs/status') return json(await refStatus(env, staff, body));
+  if (method === 'POST' && path === '/refs/audit') return json(await auditRefs(env, staff, body, fb));
   if (method === 'GET' && path === '/plan/admin') return json(await planAdmin(env, staff, url));
   if (method === 'POST' && path === '/plan/queued') return json(await planQueued(env, staff, body));
   if (method === 'POST' && path === '/plan/decided') return json(await planDecided(env, staff, body, ctx));

@@ -47,6 +47,11 @@
     // "Lipa yote mapema": before 15 December of the year before (end of that day, Tanzania time).
     earlyDeadline: [12, 15, -1],
     earlyDeadlineText: '15 Desemba',
+    // The earlier offer (ada + remedial together for Class 4/6/7, about 200,000 off for Class 2/3/5) ended on
+    // 10 November of the year before. Anyone who paid for this year by then is handled child by child, never by
+    // the automatic "lipa yote" proposal.
+    earlyOfferCutoff: [11, 10, -1],
+    earlyOfferCutoffText: '10 Novemba',
     // Which fee plan each class (SoMAp's canonical class names) follows.
     classPlan: {
       'Baby Class': 'chekechea',

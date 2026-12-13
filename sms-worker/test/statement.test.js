@@ -162,3 +162,28 @@ test('cron: refs waiting in approvalsPending (flat or under a year) reach the in
   const refs = w.env.DB.rows("SELECT ref, module FROM pay_refs WHERE source = 'pending' ORDER BY ref").map((r) => r.ref + ':' + r.module);
   assert.deepEqual(refs, ['19FEA139FC0C0980:graduation', '427PD26110400578:finance']);
 });
+
+test('ref audit: same child approved is found; another child is flagged with sameParent only for siblings; own row and typing reservations ignored', async () => {
+  const w = await world();
+  w.rtdb[`students/${SHABANI.studentId}`] = { primaryParentContact: '0686828732' };
+  w.rtdb['students/-Brother1'] = { primaryParentContact: '+255 686 828 732' };
+  w.rtdb['students/-Other1'] = { primaryParentContact: '0712000000' };
+  const ins = (ref, src, key, status, source) => w.env.DB.sqlite.exec(`INSERT INTO pay_refs (school_id, ref, source_id, module, student_key, amount, status, source, updated_at) VALUES ('socrates-school', '${ref}', '${src}', 'finance', '${key}', 1000, '${status}', '${source}', 1)`);
+  ins('421AAD13X9', '-Pold', SHABANI.studentId, 'approved', 'approvals');
+  ins('421AAD13X9', '-Pnew', SHABANI.studentId, 'pending', 'pending');
+  ins('421AAD13X9', 'staff:x', SHABANI.studentId, 'pending', 'staff');
+  ins('427PD26110400578', '-Pa', SHABANI.studentId, 'pending', 'pending');
+  ins('427PD26110400578', '-Pb', '-Brother1', 'pending', 'pending');
+  ins('427PD26110400578', '-Pc', '-Other1', 'approved', 'approvals');
+  const r = await call(worker, w, 'POST', '/refs/audit', { email: ADMIN, body: { schoolId: SOC, items: [
+    { approvalId: '-Pnew', ref: '421aad13x9', studentKey: SHABANI.studentId },
+    { approvalId: '-Pa', ref: '427PD26110400578', studentKey: SHABANI.studentId },
+    { approvalId: '-Pz', ref: 'N/A', studentKey: SHABANI.studentId },
+  ] } });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const [a, b] = r.data.results;
+  assert.equal(r.data.results.length, 2, 'N/A is not a reference');
+  assert.deepEqual(a.sameChildApproved.map((x) => x.approvalId), ['-Pold']);
+  assert.equal(a.others.length, 0);
+  assert.deepEqual(b.others.map((x) => [x.studentKey, x.status, x.sameParent]).sort(), [['-Brother1', 'pending', true], ['-Other1', 'approved', false]]);
+});
