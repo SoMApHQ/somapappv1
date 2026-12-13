@@ -49,6 +49,7 @@
 #ratibaCard .rt-sub b{color:var(--ink)}
 #ratibaCard .rt-row{grid-column:1/-1;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 #ratibaCard .rt-row input[type=datetime-local]{width:auto;max-width:230px}
+#ratibaCard .rt-row input[type=number]{width:110px}
 #ratibaCard .rt-last{grid-column:1/-1;font-size:13px;border-top:1px dashed var(--line);padding-top:8px}
 #ratibaCard .rt-sw{position:relative;width:58px;height:30px;border-radius:999px;border:0;background:#9ca3af;cursor:pointer;transition:background .2s}
 #ratibaCard .rt-sw::after{content:'';position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#fff;transition:left .2s;box-shadow:0 1px 3px rgba(0,0,0,.3)}
@@ -105,6 +106,9 @@
           ${it.oneOff ? `<div class="rt-row"><label class="small">Muda wa kutuma (saa za Tanzania):</label>
             <input type="datetime-local" data-f="next" value="${it.nextAt ? esc(toInput(it.nextAt)) : ''}">
             <button class="rt-btn" data-act="time" type="button">Hifadhi muda</button></div>` : ''}
+          <div class="rt-row"><label class="small">Kikomo cha siku (SMS):</label>
+            <input type="number" min="1" max="5000" step="1" data-f="cap" value="${esc(it.dailyCap)}">
+            <button class="rt-btn" data-act="cap" type="button">Hifadhi kikomo</button></div>
           <div class="rt-last">Mara ya mwisho: ${lastLine(it.last)}</div>
         </div>`;
       }).join('')}</div>
@@ -161,6 +165,16 @@
         const nextAt = fromInput(input && input.value);
         if (!nextAt) { showErr('Chagua tarehe na saa.'); return; }
         await save(it, { nextAt });
+        await load();
+        return;
+      }
+      if (act === 'cap' && it) {
+        const input = box.querySelector('[data-f="cap"]');
+        const cap = Math.round(Number(input && input.value));
+        if (!(cap >= 1 && cap <= 5000)) { showErr('Kikomo kiwe kati ya 1 na 5,000.'); return; }
+        if (cap === it.dailyCap) return;
+        if (!window.confirm(`Badilisha kikomo cha siku cha "${it.label}" kutoka ${num(it.dailyCap)} kuwa ${num(cap)}?\n\nUkaguzi wa salio na SMS ya salio pungufu vinabaki vilevile.`)) return;
+        await save(it, { dailyCap: cap });
         await load();
         return;
       }

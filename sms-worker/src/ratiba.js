@@ -34,6 +34,7 @@ export const KINDS = {
   statement_weekly: { label: 'Taarifa ya malipo (kila Ijumaa 15:00, wanaodaiwa sasa)', purpose: 'fee_reminder', oneOff: false, filter: 'overdue' },
 };
 export const SWITCHES = Object.keys(KINDS);
+export const DEFAULT_CAP = 1200; // Ratiba "kikomo cha siku" per switch when none is saved (editable on the Ratiba card).
 const REASON_SW = { LOW_BALANCE: 'salio la SMS halitoshi', OVER_CAP: 'ni zaidi ya kikomo cha siku', DAILY_LIMIT: 'kikomo cha SMS cha leo kimefika', LIVE_LOCKED: 'SMS halisi zimezimwa', NO_SENDER: 'hakuna jina la mtumaji', NO_FAMILIES: 'hakuna familia (fungua finance.html mara moja)' };
 const s = (v, max) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, max);
 const eatParts = (ms) => { const d = new Date(ms + EAT); return { y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, d: d.getUTCDate(), h: d.getUTCHours(), dow: d.getUTCDay() }; };
@@ -67,7 +68,7 @@ export async function saveSettings(env, staff, body) {
   const sid = s(body.schoolId || staff.schoolId, 80);
   assertAdmin(staff, sid);
   if (!SWITCHES.includes(key)) throw new HttpError(400, 'BAD_KIND', 'Aina si sahihi.', 'Bad kind.');
-  const cap = Math.max(1, Math.min(5000, Math.round(Number(body.dailyCap) || 450)));
+  const cap = Math.max(1, Math.min(5000, Math.round(Number(body.dailyCap) || DEFAULT_CAP)));
   let phone = '';
   if (body.alertPhone) { const p = core.normalizeTzPhone(body.alertPhone); if (p.status !== 'VALID') throw new HttpError(400, 'BAD_PHONE', 'Namba ya tahadhari si sahihi.', 'Bad alert phone.'); phone = p.msisdn; }
   const setTime = body.nextAt !== undefined && KINDS[key].oneOff;
@@ -214,7 +215,7 @@ async function startJob(env, job, t) {
   }
   const bucket = bucketForMode(mode);
   const [settings, used, balance, set] = await Promise.all([getSchoolSettings(db, job.school_id), unitsUsedToday(db, job.school_id, bucket), getBalance(db, job.school_id, bucket), settingsOf(db, job.school_id)]);
-  const cap = Number((set[job.switch_key] || {}).daily_cap || 450);
+  const cap = Number((set[job.switch_key] || {}).daily_cap || DEFAULT_CAP);
   if (units > cap) return hold(env, job, 'OVER_CAP', `SMS ${units}, kikomo ${cap}`);
   if (used + units > settings.dailyLimit) return hold(env, job, 'DAILY_LIMIT', `zimetumika ${used}, zinahitajika ${units}, kikomo ${settings.dailyLimit}`);
   if (balance < units) return hold(env, job, 'LOW_BALANCE', `zinahitajika ${units}, salio ${balance}, pungufu ${units - balance}`);
@@ -379,7 +380,7 @@ export async function listJobs(env, schoolId, now = Date.now()) {
     const r = set[k] || {};
     const next = KINDS[k].oneOff ? (r.next_at ? Number(r.next_at) : null) : nextWeekly(now);
     const last = (jobs || []).find((j) => j.switch_key === k) || null;
-    return { kind: k, label: KINDS[k].label, enabled: Number(r.enabled) === 1, dailyCap: Number(r.daily_cap || 450), nextAt: next, oneOff: KINDS[k].oneOff,
+    return { kind: k, label: KINDS[k].label, enabled: Number(r.enabled) === 1, dailyCap: Number(r.daily_cap || DEFAULT_CAP), nextAt: next, oneOff: KINDS[k].oneOff,
       estimate: k === 'plan_choice' ? fam.size : k === 'statement' ? owingAny : owingNow, last: last ? publicJob(last) : null };
   });
   return { ok: true, year, families: fam.size, held: held.size, learners: Number(ages?.c || 0), figures: { oldest: Number(ages?.o || 0), newest: Number(ages?.n || 0) }, alertPhone: await alertPhoneOf(db, schoolId), items, jobs: (jobs || []).map(publicJob) };

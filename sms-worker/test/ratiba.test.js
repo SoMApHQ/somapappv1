@@ -140,3 +140,18 @@ test('held children (early offer) get no automatic SMS until Finance holds their
   assert.equal(list.data.held, 1, JSON.stringify(list.data).slice(0, 200));
   assert.ok(w.env.DB.rows("SELECT released_at FROM rt_holds WHERE student_id = '-Soon1'")[0].released_at > 0);
 });
+
+test('daily cap: 1200 when none is saved; the card can change it and the send time stays', async () => {
+  const w = await world();
+  const cap = async (kind) => (await call(worker, w, 'GET', `/ratiba?school=${SOC}`, { email: ADMIN })).data.items.find((x) => x.kind === kind);
+  assert.equal((await cap('statement')).dailyCap, 1200);
+  const at = Date.now() + 5 * HOUR;
+  await call(worker, w, 'POST', '/ratiba/settings', { email: ADMIN, body: { schoolId: SOC, kind: 'statement', enabled: true, nextAt: at, year: 2027 } });
+  assert.equal((await cap('statement')).dailyCap, 1200);
+  const r = await call(worker, w, 'POST', '/ratiba/settings', { email: ADMIN, body: { schoolId: SOC, kind: 'statement', enabled: true, dailyCap: 900, year: 2027 } });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const it = await cap('statement');
+  assert.equal(it.dailyCap, 900);
+  assert.equal(it.enabled, true);
+  assert.equal(it.nextAt, at);
+});

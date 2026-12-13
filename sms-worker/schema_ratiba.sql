@@ -3,7 +3,7 @@ CREATE TABLE IF NOT EXISTS rt_settings (
   school_id TEXT NOT NULL,
   kind TEXT NOT NULL,
   enabled INTEGER NOT NULL DEFAULT 0,
-  daily_cap INTEGER NOT NULL DEFAULT 400,
+  daily_cap INTEGER NOT NULL DEFAULT 1200,
   alert_phone TEXT,
   next_at INTEGER,
   year INTEGER,
