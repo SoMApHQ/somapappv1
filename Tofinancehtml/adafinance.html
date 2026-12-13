@@ -14,52 +14,87 @@
   <script src="../shared/ada_fees.js"></script>
   <script src="../shared/ada_finance.js"></script>
   <script src="../shared/payment_ref.js"></script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css"/>
   <style>
-    :root { --navy: #0f2747; --gold: #c9a227; --ok: #15803d; --bad: #b91c1c; --muted: #64748b; --line: #e2e8f0; }
+    /* Same look as finance.html (Tailwind defaults: system font, gray text, white shadowed cards, indigo buttons). */
+    :root { --indigo: #4f46e5; --indigo-d: #4338ca; --ok: #15803d; --bad: #b91c1c; --muted: #6b7280; --line: #e5e7eb; --ink: #111827; }
     * { box-sizing: border-box; }
-    body { margin: 0; font: 15px/1.45 system-ui, -apple-system, 'Segoe UI', sans-serif; color: #0f172a; background: #f8fafc; }
-    header { background: var(--navy); color: #fff; padding: 18px 20px; }
-    header h1 { margin: 0; font-size: 1.25rem; }
-    header p { margin: 4px 0 0; color: #cbd5e1; font-size: .9rem; }
-    main { max-width: 1100px; margin: 0 auto; padding: 16px; }
-    .card { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
-    .card h2 { margin: 0 0 4px; font-size: 1.05rem; color: var(--navy); }
-    .card .sub { margin: 0 0 12px; color: var(--muted); font-size: .88rem; }
+    body { margin: 0; padding: 24px; font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; font-size: 15px; line-height: 1.5; color: var(--ink); background: #f9fafb; }
+    a { color: inherit; }
+    .wrap { max-width: 1180px; margin: 0 auto; }
+    .top { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+    .back { display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border: 1px solid #d1d5db; border-radius: 4px; font-size: .875rem; text-decoration: none; background: #fff; }
+    .back:hover { background: #f3f4f6; }
+    h1 { margin: 6px 0 2px; font-size: 1.5rem; font-weight: 700; }
+    .lead { margin: 0; color: var(--muted); font-size: .875rem; max-width: 760px; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .controls label { font-size: .875rem; color: #4b5563; display: inline-flex; gap: 6px; align-items: center; }
+    .status { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-radius: 6px; font-weight: 600; margin-bottom: 16px; border: 1px solid; }
+    .status.red { background: #fef2f2; border-color: #fecaca; color: var(--bad); }
+    .status.green { background: #f0fdf4; border-color: #bbf7d0; color: var(--ok); }
+    .status.grey { background: #fff; border-color: var(--line); color: var(--muted); font-weight: 500; }
+    .card { background: #fff; border-radius: 6px; box-shadow: 0 1px 3px rgba(0,0,0,.1), 0 1px 2px -1px rgba(0,0,0,.1); padding: 16px; margin-bottom: 20px; }
+    .card h2 { margin: 0 0 4px; font-size: 1.05rem; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+    .card h2 .n { display: inline-flex; width: 26px; height: 26px; border-radius: 999px; background: #eef2ff; color: var(--indigo); align-items: center; justify-content: center; font-size: .85rem; }
+    .card .sub { margin: 0 0 12px; color: var(--muted); font-size: .85rem; }
     .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
-    select, button { font: inherit; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line); background: #fff; }
-    button.primary { background: var(--navy); color: #fff; border-color: var(--navy); cursor: pointer; }
-    button.primary:disabled { opacity: .45; cursor: not-allowed; }
-    .scroll { overflow-x: auto; }
-    table { width: 100%; border-collapse: collapse; font-size: .88rem; }
-    th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
-    th { color: var(--muted); font-weight: 600; white-space: nowrap; }
+    select, button { font: inherit; font-size: .9rem; padding: 6px 12px; border-radius: 4px; border: 1px solid #d1d5db; background: #fff; color: var(--ink); }
+    button { cursor: pointer; }
+    button:hover:not(:disabled) { background: #f3f4f6; }
+    button.primary { background: var(--indigo); color: #fff; border-color: var(--indigo); font-weight: 600; }
+    button.primary:hover:not(:disabled) { background: var(--indigo-d); }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    button.big { width: 100%; padding: 14px 18px; font-size: 1.05rem; border-radius: 6px; background: #059669; border-color: #059669; box-shadow: 0 1px 3px rgba(0,0,0,.15); }
+    button.big:hover:not(:disabled) { background: #047857; }
+    .actionbar { margin: 4px 0 14px; }
+    .actionbar .note { display: block; margin-top: 6px; }
+    .scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 6px; }
+    table { width: 100%; border-collapse: collapse; font-size: .875rem; }
+    thead th { background: #f9fafb; }
+    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    tbody tr:last-child td { border-bottom: 0; }
+    tbody tr:hover td { background: #fafafa; }
+    th { color: #4b5563; font-weight: 600; font-size: .78rem; text-transform: uppercase; letter-spacing: .03em; }
     .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
-    .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: .78rem; font-weight: 600; }
+    th.num, td.num { text-align: right; }
+    td.note.num, td .note.num { white-space: normal; text-align: left; }
+    #offerRows td:first-child, #earlyRows td:first-child { min-width: 170px; }
+    #offerRows td.note.num { min-width: 220px; }  /* long instalment lists wrap so the Hali column stays visible */
+    #classRows td:first-child { white-space: nowrap; }
+    #classRows td:last-child, #earlyRows td:last-child { white-space: nowrap; }
+    #offerRows td:last-child { min-width: 120px; }
+    #offerRows .pill { white-space: normal; }
+    .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: .75rem; font-weight: 600; white-space: nowrap; }
     .ok { background: #dcfce7; color: var(--ok); } .diff { background: #fee2e2; color: var(--bad); } .wait { background: #fef3c7; color: #92400e; }
-    .note { color: var(--muted); font-size: .85rem; }
-    .msg { padding: 10px 12px; border-radius: 8px; background: #eff6ff; color: #1e3a8a; margin-top: 10px; display: none; }
+    .note { color: var(--muted); font-size: .82rem; }
+    .msg { padding: 10px 12px; border-radius: 6px; background: #eef2ff; color: #3730a3; margin-top: 10px; display: none; }
     .msg.show { display: block; }
     small.d { display: block; color: var(--bad); }
+    @media (max-width: 640px) { body { padding: 12px; } }
   </style>
 </head>
 <body>
-  <header>
-    <h1>Ada ↔ Finance</h1>
-    <p>Finance ndiyo chanzo kimoja cha ada. Ukurasa huu unalinganisha Finance na jedwali la Ada, na kutuma mabadiliko kwa idhini (approvals.html). Hauandiki chochote kwenye Finance moja kwa moja.</p>
-  </header>
-  <main>
+  <div class="wrap">
+    <div class="top">
+      <div>
+        <a href="../finance.html" class="back"><i class="fa fa-arrow-left"></i> Rudi Finance</a>
+        <h1>Ada ↔ Finance</h1>
+        <p class="lead">Finance ndiyo chanzo kimoja cha ada. Ukurasa huu unalinganisha Finance na jedwali la Ada, na kutuma mabadiliko kwa idhini (approvals.html). Hauandiki chochote kwenye Finance moja kwa moja.</p>
+      </div>
+    </div>
     <div id="denied" class="card" style="display:none"><h2>Huna ruhusa</h2><p class="sub">Ukurasa huu ni wa admin, mhasibu na Mkuu wa Fedha tu.</p></div>
     <div id="app" style="display:none">
-      <section class="card">
-        <div class="row">
+      <div class="card">
+        <div class="controls">
           <label>Mwaka wa ada <select id="year"></select></label>
-          <button id="reload">Pakia upya</button>
+          <button id="reload"><i class="fa fa-rotate"></i> Pakia upya</button>
           <span id="school" class="note"></span>
         </div>
-      </section>
+      </div>
+      <div id="classStatus" class="status grey"><i class="fa fa-circle-notch fa-spin"></i> Inakagua ada za darasa…</div>
 
       <section class="card">
-        <h2>1. Ada kwa darasa</h2>
+        <h2><span class="n">1</span> Ada kwa darasa</h2>
         <p class="sub">Kushoto: Ada (SMS/fomu). Kulia: Finance sasa. Kila darasa lenye tofauti linatumwa kama ombi moja la idhini.</p>
         <div class="scroll"><table><thead><tr><th>Darasa</th><th>Ada</th><th>Finance sasa</th><th>Hali</th></tr></thead><tbody id="classRows"><tr><td colspan="4" class="note">Inapakia…</td></tr></tbody></table></div>
         <div class="row" style="margin-top:12px">
@@ -70,7 +105,7 @@
       </section>
 
       <section class="card">
-        <h2>2. Lipa yote mapema</h2>
+        <h2><span class="n">2</span> Lipa yote mapema</h2>
         <p class="sub">Watoto waliolipa kiasi chote cha "lipa yote mapema" kabla ya tarehe ya mwisho (malipo yaliyoidhinishwa). Kila mmoja anapendekezwa kwa Mkuu wa Fedha (ada + mpango), bado kwa idhini. approvals.html pia hufanya hivi yenyewe kila malipo yanapoidhinishwa.</p>
         <div class="scroll"><table><thead><tr><th>Mwanafunzi</th><th>Darasa</th><th class="num">Amelipa kabla ya tarehe</th><th class="num">Ada ya mapema</th><th>Hali</th></tr></thead><tbody id="earlyRows"><tr><td colspan="5" class="note">Inapakia…</td></tr></tbody></table></div>
         <div class="row" style="margin-top:12px">
@@ -81,17 +116,17 @@
       </section>
 
       <section class="card">
-        <h2>3. Ofa iliyoisha <span id="offerCut"></span> (walilipa mapema)</h2>
+        <h2><span class="n">3</span> Ofa iliyoisha <span id="offerCut"></span> (walilipa mapema)</h2>
         <p class="sub">Kila mtoto aliyelipa ada ya mwaka huu kabla ya mwisho wa ofa (malipo yaliyoidhinishwa na yanayosubiri). Darasa la 4/6/7: ada = alicholipa − remedial 120,000 (remedial inarekodiwa imelipwa mikupuo yote). Darasa la 2/3/5: ada = alicholipa. Kila mmoja ni ombi la idhini (ada + mpango "lipa yote"). Malipo bila ref ya NMB, malipo ya pili yanayofanana na maombi yanayojirudia yanawekwa HOLD (hayaidhinishwi mpaka "Ondoa hold").</p>
-        <div class="scroll"><table><thead><tr><th>Mwanafunzi</th><th>Darasa</th><th class="num">Amelipa (hadi mwisho wa ofa)</th><th>Malipo</th><th class="num">Ada inayopendekezwa</th><th class="num">Remedial</th><th>Hali</th></tr></thead><tbody id="offerRows"><tr><td colspan="7" class="note">Inapakia…</td></tr></tbody></table></div>
-        <div class="row" style="margin-top:12px">
-          <button id="queueOffer" class="primary" disabled>Panga kwenye approvals</button>
+        <div class="actionbar">
+          <button id="queueOffer" class="primary big" disabled><i class="fa fa-paper-plane"></i> Panga kwenye approvals</button>
           <span id="offerNote" class="note"></span>
+          <div id="offerMsg" class="msg"></div>
         </div>
-        <div id="offerMsg" class="msg"></div>
+        <div class="scroll"><table><thead><tr><th>Mwanafunzi</th><th>Darasa</th><th class="num">Amelipa (hadi mwisho wa ofa)</th><th>Malipo</th><th class="num">Ada inayopendekezwa</th><th class="num">Remedial</th><th>Hali</th></tr></thead><tbody id="offerRows"><tr><td colspan="7" class="note">Inapakia…</td></tr></tbody></table></div>
       </section>
     </div>
-  </main>
+  </div>
 
 <script>
 (function () {
@@ -117,7 +152,8 @@
 
   const years = ADA.yearList();
   $('year').innerHTML = years.map((y) => `<option value="${y}">${y}</option>`).join('');
-  $('year').value = String(years.find((y) => y > nowYear) || years[years.length - 1]);
+  const askedYear = Number(new URLSearchParams(location.search).get('year'));
+  $('year').value = String(years.includes(askedYear) ? askedYear : (years.find((y) => y > nowYear) || years[years.length - 1]));
 
   function planText(node) {
     if (!node) return '<span class="note">haipo</span>';
@@ -168,6 +204,16 @@
     const n = state.queueClasses.length + (state.queuePlans ? 1 : 0);
     $('queueClasses').disabled = !allowed || n === 0;
     $('queueClasses').textContent = n ? `Tuma kwa idhini (${n})` : 'Tuma kwa idhini';
+    const waitingN = AF.CLASS_ORDER.filter((c) => state.target.classes[c] && pendingFor('ada:class-fee', c, 'className').length > 0).length;
+    const unsentN = allowed ? state.queueClasses.length : 0;
+    const st = $('classStatus');
+    if (waitingN || unsentN) {
+      st.className = 'status red';
+      st.innerHTML = '<i class="fa fa-circle-exclamation"></i> ' + [waitingN ? `Ada za darasa ${waitingN} zinasubiri idhini` : '', unsentN ? `${unsentN} bado hazijatumwa kwa idhini` : ''].filter(Boolean).join(' · ') + ` (${state.year})`;
+    } else {
+      st.className = 'status green';
+      st.innerHTML = `<i class="fa fa-circle-check"></i> Ada za darasa zote ${state.year} ziko sawa na Finance`;
+    }
     $('queueNote').textContent = !allowed ? `Mwaka ${state.year} umeshaanza: mabadiliko yafanywe kwenye paymentedits.html.`
       : (planDiffs.length ? `Mipango ${planDiffs.length} (${plansWaiting ? 'inasubiri idhini' : 'itatumwa pamoja'}). ` : '') + (n ? '' : 'Hakuna cha kutuma.');
   }
@@ -306,7 +352,7 @@
     $('offerRows').innerHTML = rows.join('') || '<tr><td colspan="7" class="note">Hakuna aliyelipa kabla ya mwisho wa ofa.</td></tr>';
     const n = state.offer.length + state.holds.length;
     $('queueOffer').disabled = n === 0;
-    $('queueOffer').textContent = n ? `Panga kwenye approvals (ada ${state.offer.length}, hold ${state.holds.length})` : 'Panga kwenye approvals';
+    $('queueOffer').innerHTML = '<i class="fa fa-paper-plane"></i> ' + (n ? `Panga kwenye approvals (ada ${state.offer.length}, hold ${state.holds.length})` : 'Panga kwenye approvals');
     $('offerNote').textContent = state.holds.length ? 'HOLD: ' + state.holds.map((h) => `${h.r.studentName || h.r.configTarget || ''}`).join(', ') : '';
   }
 

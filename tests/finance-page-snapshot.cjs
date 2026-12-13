@@ -10,6 +10,7 @@
 //     [--school socrates-school] [--page finance.html]
 //     [--auth <ID token>]  after the database lock: a logged-in staff user's Firebase ID token
 //     [--eval <file.js>]  an expression run in the page once it is ready (for interaction tests)
+//     [--shot <file.png>] [--width 1280]  full-page screenshot once the page is ready
 // Compare two outputs:
 //   node tests/finance-page-snapshot.cjs --compare a.json b.json
 'use strict';
@@ -195,7 +196,7 @@ async function snapshot() {
   const { server, fetched } = await startServer(root, cacheDir);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'somap-finance-snap-'));
   const chrome = process.env.CHROME_PATH || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
-  const child = spawn(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--remote-debugging-port=0', '--user-data-dir=' + path.join(tmp, 'profile'), 'about:blank'], { windowsHide: true, stdio: 'ignore' });
+  const child = spawn(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--window-size=1280,900', '--remote-debugging-port=0', '--user-data-dir=' + path.join(tmp, 'profile'), 'about:blank'], { windowsHide: true, stdio: 'ignore' });
   let socket;
   try {
     const portFile = path.join(tmp, 'profile', 'DevToolsActivePort');
@@ -242,6 +243,16 @@ async function snapshot() {
     }
     const evalFile = arg('eval');
     const evalResult = evalFile ? await evaluate(fs.readFileSync(evalFile, 'utf8')) : undefined;
+    const shot = arg('shot');
+    if (shot) {
+      await call('Emulation.setDeviceMetricsOverride', { width: Number(arg('width', 1280)), height: 900, deviceScaleFactor: 1, mobile: false });
+      await new Promise((r) => setTimeout(r, 800));
+      const m = await call('Page.getLayoutMetrics');
+      const size = m.cssContentSize || m.contentSize;
+      const w = Math.max(1, Math.ceil(size.width)); const h = Math.max(1, Math.min(16000, Math.ceil(size.height)));
+      const png = await call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { x: 0, y: 0, width: w, height: h, scale: 1 } });
+      fs.writeFileSync(shot, Buffer.from(png.data, 'base64'));
+    }
     const writes = await evaluate('JSON.stringify(window.__fbWrites || [])');
     const num = (s) => Number(String(s || '').split(/Total Due|Carry/)[0].replace(/[^\d.-]/g, '')) || 0;
     const byClass = {};
