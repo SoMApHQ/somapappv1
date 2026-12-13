@@ -16,6 +16,7 @@ import adaCore from '../../shared/ada_core.js';
 import stCore from '../../shared/statement_core.js';
 import planChoice from '../../shared/plan_choice.js';
 import fomuCore from '../../shared/fomu_core.js';
+import adaFees from '../../shared/ada_fees.js';
 import { HttpError } from './http.js';
 import { bucketForMode, credit, debit, getBalance, getConfig, getSchoolSettings } from './db.js';
 import { MAX_CHUNK, dispatchChunk, loadChunk, prefixRuleFor, resolveSender, schoolPrefixes, unitsUsedToday, validateItems } from './send.js';
@@ -35,7 +36,7 @@ export const KINDS = {
 };
 export const SWITCHES = Object.keys(KINDS);
 export const DEFAULT_CAP = 1200; // Ratiba "kikomo cha siku" per switch when none is saved (editable on the Ratiba card).
-const REASON_SW = { LOW_BALANCE: 'salio la SMS halitoshi', OVER_CAP: 'ni zaidi ya kikomo cha siku', DAILY_LIMIT: 'kikomo cha SMS cha leo kimefika', LIVE_LOCKED: 'SMS halisi zimezimwa', NO_SENDER: 'hakuna jina la mtumaji', NO_FAMILIES: 'hakuna familia (fungua finance.html mara moja)' };
+const REASON_SW = { LOW_BALANCE: 'salio la SMS halitoshi', OVER_CAP: 'ni zaidi ya kikomo cha siku', DAILY_LIMIT: 'kikomo cha SMS cha leo kimefika', LIVE_LOCKED: 'SMS halisi zimezimwa', NO_SENDER: 'hakuna jina la mtumaji', NO_FAMILIES: 'hakuna familia (fungua finance.html mara moja)', FEES_PENDING: 'ada za darasa bado hazijaidhinishwa' };
 const s = (v, max) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, max);
 const eatParts = (ms) => { const d = new Date(ms + EAT); return { y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, d: d.getUTCDate(), h: d.getUTCHours(), dow: d.getUTCDay() }; };
 const eatAt = (y, m, d, h, min = 0) => Date.UTC(y, m - 1, d, h, min) - EAT;
@@ -198,12 +199,42 @@ async function hold(env, job, reason, extra) {
   return { id: job.id, held: reason };
 }
 
+// ------------------------------------------------------------------ class-fee gate (statements only)
+// A statement must not go out while the year's class fees in Finance (feesStructure/{year}) still differ from the
+// school's Ada table (the fees waiting for the Head of Finance's approval). Only for the school the Ada table is
+// for; a school or year without an Ada table is not gated. If Finance cannot be read, it holds too (safe side).
+export async function classFeesPending(env, schoolId, year) {
+  const ada = adaFees.staticYear ? adaFees.staticYear(year) : adaFees.forYear(year);
+  if (!ada || !ada.classPlan || !ada.plans) return [];
+  if ((fomuCore.schoolConfig(schoolId) || {}).smsName !== adaCore.SMS_SCHOOL) return [];
+  const pre = schoolId === 'socrates-school' ? '' : `schools/${schoolId}/`;
+  let fin;
+  try { fin = (await createFirebaseReader(env).get(`${pre}feesStructure/${year}`)) || {}; } catch (_) { return null; }
+  const out = [];
+  for (const [cls, planKey] of Object.entries(ada.classPlan)) {
+    const p = ada.plans[planKey];
+    if (!p) continue;
+    if (Number((fin[cls] || {}).feePerYear) !== Number(p.yearFee)) out.push(cls);
+  }
+  return out;
+}
+
 // ------------------------------------------------------------------ sending (same steps as Vyeti batches)
 async function startJob(env, job, t) {
   const db = env.DB;
   const cfg = await getConfig(db);
   const mode = cfg.mode;
   if (mode === 'live' && String(env.LIVE_ENABLED) !== 'true') return hold(env, job, 'LIVE_LOCKED');
+  if (job.switch_key !== 'plan_choice') {
+    const pending = await classFeesPending(env, job.school_id, Number(job.year));
+    if (pending === null || pending.length) {
+      await db.prepare("UPDATE rt_jobs SET status = 'held', hold_reason = 'FEES_PENDING', updated_at = ?2 WHERE id = ?1").bind(job.id, t).run();
+      await alertOnce(env, job, 'hold:FEES_PENDING', pending === null
+        ? 'Taarifa imesubiri: ada za darasa hazikuweza kukaguliwa (Finance haikusomeka). Jaribu tena baadaye.'
+        : `Taarifa imesubiri: ada za darasa ${pending.length} bado hazijaidhinishwa`);
+      return { id: job.id, held: 'FEES_PENDING', classes: pending };
+    }
+  }
   const sender = await resolveSender(env, db, cfg, job.school_id, mode);
   if (!sender.senderId) return hold(env, job, 'NO_SENDER');
   const row = await db.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(parts), 0) AS units FROM rt_messages WHERE job_id = ?1 AND removed = 0').bind(job.id).first();

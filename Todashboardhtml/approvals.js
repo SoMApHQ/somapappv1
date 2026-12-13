@@ -460,6 +460,22 @@
     applyPendingList(state.pendingList);
   }
 
+  // Speed: the queue is drawn at once from the raw rows (names/classes already known are reused), and the
+  // checks (repeated refs, duplicates, names) run after and redraw it. Approving stays safe without them:
+  // refGuard re-checks hold, wrong year and the ref for that item at the moment of Approve.
+  const lastShownRows = new Map(); // pendingKey -> row as last drawn after the checks
+  const lastHiddenKeys = new Set(); // keys the last checks removed (repeated copies)
+  function quickPendingRows(flattened) {
+    return flattened.filter((row) => !lastHiddenKeys.has(pendingKey(row))).map((row) => {
+      const prev = lastShownRows.get(pendingKey(row));
+      return prev && String(prev.status || '') === String(row.status || '') ? { ...row, ...pick(prev) } : row;
+    });
+  }
+  function pick(prev) {
+    const out = {};
+    ['studentName', 'studentAdm', 'className', 'configTarget', 'configSummary', 'studentId'].forEach((k) => { if (prev[k] !== undefined) out[k] = prev[k]; });
+    return out;
+  }
   function rebuildPendingListFromState() {
     const flattened = flattenPendingTree(state.pending, state.selectedYear);
     const liveKeys = new Set(flattened.map(pendingKey));
@@ -467,14 +483,33 @@
     // Enrichment is async and slow; an older rebuild finishing late must not
     // re-show a row that a newer snapshot already removed.
     const generation = ++pendingRebuildGeneration;
-    refSweepQueued(flattened).then((rows) => markPendingDuplicates(rows)).then((visibleRows) => enrichFinanceConfigRows(visibleRows)).then((visibleRows) => {
+    applyPendingList(quickPendingRows(flattened));
+    markQueueShown();
+    const checked = refSweepQueued(flattened).then((rows) => markPendingDuplicates(rows)).then((visibleRows) => enrichFinanceConfigRows(visibleRows)).then((visibleRows) => {
       if (generation !== pendingRebuildGeneration) return;
+      const shown = new Set(visibleRows.map(pendingKey));
+      lastShownRows.clear();
+      visibleRows.forEach((row) => lastShownRows.set(pendingKey(row), row));
+      lastHiddenKeys.clear();
+      flattened.forEach((row) => { const k = pendingKey(row); if (!shown.has(k)) lastHiddenKeys.add(k); });
       applyPendingList(visibleRows);
     }).catch((err) => {
       if (err) console.warn('Approvals: pending duplicate mark failed', err);
       if (generation !== pendingRebuildGeneration) return;
       applyPendingList(flattened);
     });
+    checked.finally(() => markChecksDone());
+  }
+
+  // Heavy extras (summaries, history, special-plan scan) wait until the queue is on screen and its first
+  // checks are done, so they never hold up the queue on a slow connection (one Firebase socket).
+  let queueShownAt = 0;
+  let resolveChecksDone;
+  const firstChecksDone = new Promise((res) => { resolveChecksDone = res; });
+  function markQueueShown() { if (!queueShownAt) queueShownAt = Date.now(); }
+  function markChecksDone() { resolveChecksDone(); }
+  function afterQueueReady(fn, maxWaitMs = 20000) {
+    return Promise.race([firstChecksDone, delay(maxWaitMs)]).then(() => fn());
   }
 
   async function pendingRecordStillExists(record) {
@@ -984,8 +1019,11 @@
     });
   }
   async function loadAllData(options = {}) {
-    runSpecialPlanAutoReview(state.selectedYear);
-    window.SomapSpecialPlans?.watchYear(state.selectedYear).catch(err => console.warn(err.message));
+    const planYear = state.selectedYear;
+    afterQueueReady(() => {
+      runSpecialPlanAutoReview(planYear);
+      window.SomapSpecialPlans?.watchYear(planYear).catch(err => console.warn(err.message));
+    });
     const foreground = options.foreground !== false;
     const showForegroundLoader = foreground && !state.hasFirstLoadCompleted;
     if (state.loadInFlight) return state.loadInFlight;
@@ -1003,16 +1041,16 @@
       state.loadInFlight = null;
     });
 
-    setTimeout(() => {
+    afterQueueReady(() => {
       withTimeout(loadHistorySnapshot(), 3500, null).catch((err) => {
         console.warn('Approvals: history refresh failed', err);
       });
-    }, showForegroundLoader ? 250 : 0);
-    setTimeout(() => {
-      loadSummaries().catch((err) => {
-        console.warn('Approvals: summary refresh failed', err);
-      });
-    }, showForegroundLoader ? 500 : 60);
+      setTimeout(() => {
+        loadSummaries().catch((err) => {
+          console.warn('Approvals: summary refresh failed', err);
+        });
+      }, 300);
+    });
     return state.loadInFlight;
   }
 
@@ -1047,8 +1085,55 @@
 
   const CONFIG_STYLE_MODULES = new Set(['financeconfig', 'transportpricing']);
 
+  // Waiting items of the other years: a small clickable note ("2026: 3 zinasubiri") that switches this page.
+  function renderOtherYearNote() {
+    const box = document.getElementById('otherYearPending');
+    if (!box) return;
+    const counts = new Map();
+    (state.pendingList || []).forEach((row) => {
+      const y = getRecordYearString(row);
+      if (!y || y === state.selectedYear) return;
+      counts.set(y, (counts.get(y) || 0) + 1);
+    });
+    if (!counts.size) { box.classList.add('hidden'); box.innerHTML = ''; return; }
+    box.classList.remove('hidden');
+    box.innerHTML = '<span class="text-slate-400">Miaka mingine:</span>' + [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([y, n]) =>
+      `<button type="button" data-other-year="${escapeHtml(y)}" class="rounded-full border border-amber-400/60 bg-amber-500/15 px-3 py-1 font-semibold text-amber-100 hover:bg-amber-500/30">${escapeHtml(y)}: ${n} zinasubiri</button>`).join('');
+  }
+  function setYearSelects(y) {
+    document.querySelectorAll('[data-somap-year-select]').forEach((el) => { el.value = String(y); });
+  }
+  function showYearOnThisPage(year) {
+    const y = normalizeYearValue(year);
+    setYearSelects(y);
+    // The year box is filled by yearContext.js when the page finishes parsing, possibly after this: set it again
+    // once every box is ready (checked for up to 10 s).
+    let tries = 0;
+    const settle = () => {
+      const boxes = [...document.querySelectorAll('[data-somap-year-select]')];
+      if (boxes.length && boxes.every((el) => el.dataset.somapYearAttached === '1')) { setTimeout(() => setYearSelects(state.selectedYear), 0); return; }
+      if (++tries < 100) setTimeout(settle, 100);
+    };
+    settle();
+    handleYearChange(y);
+  }
+  document.addEventListener('click', (event) => {
+    const b = event.target.closest && event.target.closest('[data-other-year]');
+    if (b) showYearOnThisPage(b.dataset.otherYear);
+  });
+  // From the school's fee-year switch day (settings/feeYearSwitch, default 1 Dec) this page opens on the new
+  // fee year. Only this page: the year chosen on other pages is not changed.
+  async function applyFeeYearDefault() {
+    const C = window.SomapStatementCore;
+    if (!C || !C.feeYearFor) return;
+    const sw = await withTimeout(feeYearSwitch(), 1500, null).catch(() => null);
+    const feeYear = Number(C.feeYearFor(Date.now(), sw));
+    if (feeYear > Number(state.selectedYear)) showYearOnThisPage(String(feeYear));
+  }
+
   function renderPendingTable() {
     if (!els.pendingBody) return;
+    renderOtherYearNote();
     renderFinanceConfigPendingList();
     renderTransportPricingPendingList();
     if (!state.pendingList.length) {
@@ -1287,20 +1372,20 @@
       if (!studentKey) return null;
       const cacheKey = `${studentKey}:${year || ''}`;
       if (cache.has(cacheKey)) return cache.get(cacheKey);
-      const snap = await sref(`students/${studentKey}`).once('value').catch(() => null);
+      const [snap, enrollmentSnap, yearEnrollmentSnap] = await Promise.all([
+        sref(`students/${studentKey}`).once('value').catch(() => null),
+        year ? sref(`enrollments/${year}/${studentKey}`).once('value').catch(() => null) : null,
+        year ? sref(`years/${year}/enrollments/${studentKey}`).once('value').catch(() => null) : null,
+      ]);
       const student = snap?.val?.() || null;
       if (!student) {
         cache.set(cacheKey, null);
         return null;
       }
-      const enrollmentSnap = year
-        ? await sref(`enrollments/${year}/${studentKey}`).once('value').catch(() => null)
-        : null;
-      const yearEnrollmentSnap = year
-        ? await sref(`years/${year}/enrollments/${studentKey}`).once('value').catch(() => null)
-        : null;
       const enrollment = enrollmentSnap?.val?.() || yearEnrollmentSnap?.val?.() || {};
-      const financeSnapshot = (year && window.SomapFinance?.loadStudentFinance)
+      const knownClass = enrollment.className || enrollment.classLevel || enrollment.class || student.classLevel || student.className || student.class;
+      // The whole-year finance dataset is heavy: only when no class is known any other way.
+      const financeSnapshot = (!knownClass && year && window.SomapFinance?.loadStudentFinance)
         ? await window.SomapFinance.loadStudentFinance(year, studentKey).catch(() => null)
         : null;
       const name = `${student.firstName || ''} ${student.middleName || ''} ${student.lastName || ''}`.replace(/\s+/g, ' ').trim() ||
@@ -3305,6 +3390,10 @@
   async function detectPrefoneBasePath() {
     const year = normalizeYearValue(state.selectedYear || getContextYear());
     try {
+      // Usual name first with a one-row read (the whole /schools tree is ~2 MB); the full scan stays as fallback.
+      const usual = 'Socrates School Preform one';
+      const probe = await db.ref(`/schools/${usual}/${year}/students`).limitToFirst(1).once('value').catch(() => null);
+      if (probe && probe.exists()) return `/schools/${usual}/${year}`;
       const schoolsSnap = await db.ref('/schools').once('value');
       const schools = schoolsSnap.val() || {};
       let key = Object.keys(schools).find((k) => k === 'Socrates School Preform one');
@@ -3509,6 +3598,7 @@
       const allowed = await guardAccess(user);
       if (!allowed) return;
       state.user = user;
+      await applyFeeYearDefault().catch((err) => console.warn('Approvals: fee-year default skipped', err));
       loadAllData();
     });
   }
