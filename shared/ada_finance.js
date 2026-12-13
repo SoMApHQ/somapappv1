@@ -146,6 +146,18 @@
     };
   }
 
+  // Firebase drops empty (null) fields and returns keys in its own order: compare without either.
+  function canon(v) {
+    if (Array.isArray(v)) return v.map(canon);
+    if (v && typeof v === 'object') {
+      const o = {};
+      Object.keys(v).sort().forEach((k) => { if (v[k] !== null && v[k] !== undefined) o[k] = canon(v[k]); });
+      return o;
+    }
+    return v === undefined ? null : v;
+  }
+  const same = (a, b) => JSON.stringify(canon(a === undefined ? null : a)) === JSON.stringify(canon(b === undefined ? null : b));
+
   /** Differences between the Ada-derived config and what Finance holds now, per class and per plan. */
   function diff(target, current) {
     const out = [];
@@ -161,16 +173,16 @@
         if (want.defaultPlanId !== have.defaultPlanId) notes.push(`default plan "${have.defaultPlanId}" -> "${want.defaultPlanId}"`);
         const a = JSON.stringify(want.instalments), b = JSON.stringify(have.instalments);
         if (a !== b) notes.push(`instalments [${have.instalments.map((r) => k(r.amount) + ' to ' + r.to.join('/')).join(', ')}] -> [${want.instalments.map((r) => k(r.amount) + ' to ' + r.to.join('/')).join(', ')}]`);
-        if (JSON.stringify((target.classes[cls] || {}).planOptions) !== JSON.stringify(((cur.classes || {})[cls] || {}).planOptions)) notes.push('plan options (monthly / mara 2 / lipa yote) to record');
+        if (!same((target.classes[cls] || {}).planOptions, ((cur.classes || {})[cls] || {}).planOptions)) notes.push('plan options (monthly / mara 2 / lipa yote) to record');
       }
       if (notes.length) out.push({ kind: 'class', key: cls, notes });
     }
     for (const [where, plans] of [['installmentPlans', target.installmentPlans], ['financePlans', target.financePlans]]) {
       for (const [pid, plan] of Object.entries(plans)) {
         const have = ((cur[where] || {})[pid]) || null;
-        const strip = (p) => p && JSON.stringify({ name: p.name, schedule: p.schedule, monthly: p.monthly || null, appliesTo: p.appliesTo });
+        const strip = (p) => p && { name: p.name, schedule: p.schedule, monthly: p.monthly || null, appliesTo: p.appliesTo };
         if (!have) out.push({ kind: 'plan', where, key: pid, notes: ['new plan'] });
-        else if (strip(have) !== strip(plan)) out.push({ kind: 'plan', where, key: pid, notes: ['plan changed'] });
+        else if (!same(strip(have), strip(plan))) out.push({ kind: 'plan', where, key: pid, notes: ['plan changed'] });
       }
     }
     return out;
