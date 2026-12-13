@@ -117,7 +117,8 @@
     if (!FORCE && Date.now() - Number(localStorage.getItem(stamp) || 0) < THROTTLE_MS) return;
     if (!(await ready())) { tell({ ok: false, error: 'finance.html did not finish loading' }); return; }
     try {
-      const list = ONLY ? [{ id: ONLY }] : (await window.__finance_getStudentsForYear(year)).map((r) => ({ id: r.id }));
+      // only=<id> or several ids joined by commas (one hidden-frame run for a batch of approvals).
+      const list = ONLY ? ONLY.split(',').map((id) => id.trim()).filter(Boolean).map((id) => ({ id })) : (await window.__finance_getStudentsForYear(year)).map((r) => ({ id: r.id }));
       const ids = list.map((r) => r.id);
       const transport = await transportFor(ids, school.id);
       const items = [];

@@ -139,7 +139,7 @@ function startServer(root, cacheDir) {
       if (url.pathname === '/__db') {
         const p = String(url.searchParams.get('path') || '');
         const started = Date.now();
-        res.on('finish', () => trace.push({ at: started - t0, ms: Date.now() - started, path: p, bytes: Number(res.getHeader('Content-Length') || 0) || res.__bytes || 0 }));
+        res.on('finish', () => trace.push({ at: started - t0, abs: started, ms: Date.now() - started, path: p, bytes: Number(res.getHeader('Content-Length') || 0) || res.__bytes || 0 }));
         const file = path.join(cacheDir, (p ? encodeURIComponent(p) : '__root__') + '.json');
         if (!fs.existsSync(file)) {
           if (!p) throw new Error('refusing to read the whole database');
