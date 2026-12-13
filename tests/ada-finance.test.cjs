@@ -101,3 +101,44 @@ test('payment reference: real bank and mobile-money refs pass; empty, N/A, dates
   for (const bad of ['', '   ', 'N/A', 'na', 'Bank', 'NMB', '10032026', '2026-03-10', '10/3/26', '27/12/2025', 'REHEMACONFIRM', 'MNYORE', 'madam rehema has approved', 'Rehm998', 'refRHMA2', 'CHRISTIAN FROM SOMAP 2025', '000000', '12345']) assert.ok(!REF.check(bad).ok, bad);
   assert.strictEqual(REF.check(' 101agd 2260-12g58e ').ref, '101AGD226012G58E');
 });
+
+test('lipa yote proposal skips children who paid by the early-offer cutoff (a setting) or have a per-child fee', () => {
+  const fs = require('fs'); const path = require('path'); const vm = require('vm');
+  const g = { console }; g.window = g; vm.createContext(g);
+  for (const f of ['shared/ada_fees.js', 'shared/ada_finance.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', f), 'utf8'), g);
+  const AF = g.SomapAdaFinance; const ada = g.SomapAdaFees.staticYear ? g.SomapAdaFees.staticYear(2027) : g.SomapAdaFees.forYear(2027);
+  assert.deepStrictEqual(Array.from(ada.earlyOfferCutoff), [11, 10, -1]);
+  const cut = AF.earlyOfferCutoffMs(ada);
+  assert.strictEqual(new Date(cut + 3 * 3600 * 1000).toISOString().slice(0, 10), '2026-11-10', 'end of 10 Nov 2026, Tanzania time');
+  const base = { ada, classLevel: 'Class 6', classNode: null };
+  const dl = AF.earlyDeadlineMs(ada);
+  assert.ok(AF.earlyProposal({ ...base, payments: [{ amount: 794000, ts: cut + 60000 }] }), 'paid after 10 Nov: normal rule');
+  assert.strictEqual(AF.earlyProposal({ ...base, payments: [{ amount: 800000, ts: cut - 60000 }] }), null, 'paid by 10 Nov: early offer, decided per child');
+  assert.strictEqual(AF.earlyProposal({ ...base, payments: [{ amount: 100000, ts: cut - 60000 }, { amount: 794000, ts: dl - 1000 }] }), null, 'any payment by the cutoff');
+  assert.strictEqual(AF.earlyProposal({ ...base, payments: [{ amount: 794000, ts: dl - 1000 }], feeOverride: { feePerYear: 690000, locked: true } }), null, 'per-child fee');
+  assert.strictEqual(AF.earlyProposal({ ...base, payments: [{ amount: 794000, ts: dl - 1000 }], override: { feePerYear: 929000 } }), null, 'override with a fee');
+  assert.strictEqual(AF.earlyProposal({ ...base, ada: { ...ada, earlyOfferCutoff: null }, payments: [{ amount: 800000, ts: cut - 60000 }] }).fee, 794000, 'no cutoff set: old behaviour');
+});
+
+test('early offer (10 Nov): Class 4/6/7 ada = paid - remedial 120,000 recorded as paid; Class 2/3/5 fee = paid; held payments not counted', () => {
+  const fs = require('fs'); const path = require('path'); const vm = require('vm');
+  const g = { console }; g.window = g; vm.createContext(g);
+  for (const f of ['shared/ada_fees.js', 'shared/ada_finance.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', f), 'utf8'), g);
+  const AF = g.SomapAdaFinance; const ada = g.SomapAdaFees.staticYear ? g.SomapAdaFees.staticYear(2027) : g.SomapAdaFees.forYear(2027);
+  const cut = AF.earlyOfferCutoffMs(ada);
+  const p = (amount, d = -86400000, hold = false) => ({ amount, ts: cut + d, hold });
+  const c6 = AF.offerProposal({ ada, classLevel: 'Class 6', payments: [p(810000)] });
+  assert.strictEqual(c6.fee, 690000);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(c6.remedial.parts)), [{ key: '01', amount: 50000 }, { key: '03', amount: 30000 }, { key: '04', amount: 30000 }, { key: '05', amount: 10000 }]);
+  const witness = AF.offerProposal({ ada, classLevel: 'Class 4', payments: [p(704000), p(704000, -86400000, true)] });
+  assert.strictEqual(witness.fee, 584000, 'one 704,000 counted, the held copy not');
+  assert.strictEqual(AF.offerProposal({ ada, classLevel: 'Class 3', payments: [p(520000)] }).fee, 520000);
+  assert.strictEqual(AF.offerProposal({ ada, classLevel: 'Class 3', payments: [p(609000, 86400000)] }), null, 'paid after the cutoff: normal rules');
+  assert.strictEqual(AF.offerProposal({ ada, classLevel: 'Pre Unit Class', payments: [p(100000)] }).kind, 'partial');
+  const rec = AF.offerOverrideRecord(c6, { year: 2027, studentId: '-S1', studentName: 'SASHA', studentAdm: 'AUTO-1', approvalId: '-A1', now: 5, recordedBy: 'x', cutoffText: '10 Novemba', paidDate: '2026-11-05' });
+  assert.strictEqual(rec.modulePayload.configAction, 'ada:early-offer');
+  const paths = rec.modulePayload.operations.map((o) => o.path);
+  assert.ok(paths.includes('finance/2027/studentFees/-S1') && paths.includes('remedial/payments/2027/-S1/05'));
+  assert.strictEqual(rec.modulePayload.operations[0].value.feePerYear, 690000);
+  assert.strictEqual(rec.modulePayload.operations[1].value.planId, 'lipa-yote-2027');
+});

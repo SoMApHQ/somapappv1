@@ -13,6 +13,7 @@
   <script src="../shared/finance_math.js"></script>
   <script src="../shared/ada_fees.js"></script>
   <script src="../shared/ada_finance.js"></script>
+  <script src="../shared/payment_ref.js"></script>
   <style>
     :root { --navy: #0f2747; --gold: #c9a227; --ok: #15803d; --bad: #b91c1c; --muted: #64748b; --line: #e2e8f0; }
     * { box-sizing: border-box; }
@@ -78,6 +79,17 @@
         </div>
         <div id="earlyMsg" class="msg"></div>
       </section>
+
+      <section class="card">
+        <h2>3. Ofa iliyoisha <span id="offerCut"></span> (walilipa mapema)</h2>
+        <p class="sub">Kila mtoto aliyelipa ada ya mwaka huu kabla ya mwisho wa ofa (malipo yaliyoidhinishwa na yanayosubiri). Darasa la 4/6/7: ada = alicholipa − remedial 120,000 (remedial inarekodiwa imelipwa mikupuo yote). Darasa la 2/3/5: ada = alicholipa. Kila mmoja ni ombi la idhini (ada + mpango "lipa yote"). Malipo bila ref ya NMB, malipo ya pili yanayofanana na maombi yanayojirudia yanawekwa HOLD (hayaidhinishwi mpaka "Ondoa hold").</p>
+        <div class="scroll"><table><thead><tr><th>Mwanafunzi</th><th>Darasa</th><th class="num">Amelipa (hadi mwisho wa ofa)</th><th>Malipo</th><th class="num">Ada inayopendekezwa</th><th class="num">Remedial</th><th>Hali</th></tr></thead><tbody id="offerRows"><tr><td colspan="7" class="note">Inapakia…</td></tr></tbody></table></div>
+        <div class="row" style="margin-top:12px">
+          <button id="queueOffer" class="primary" disabled>Panga kwenye approvals</button>
+          <span id="offerNote" class="note"></span>
+        </div>
+        <div id="offerMsg" class="msg"></div>
+      </section>
     </div>
   </main>
 
@@ -135,6 +147,7 @@
     state.pending = Object.values(pending || {});
     renderClasses();
     loadEarly().catch((err) => { $('earlyRows').innerHTML = `<tr><td colspan="5" class="note">Imeshindwa: ${esc(err.message)}</td></tr>`; });
+    loadOffer().catch((err) => { $('offerRows').innerHTML = `<tr><td colspan="7" class="note">Imeshindwa: ${esc(err.message)}</td></tr>`; });
   }
 
   function renderClasses() {
@@ -194,7 +207,7 @@
       if (!st || st.isGraduated) return;
       const cls = st.classLevel;
       const payments = Object.values(st.payments || {}).map((p) => ({ amount: Number(p.amount || 0), ts: Number(p.timestamp || 0) }));
-      const proposal = AF.earlyProposal({ ada, classLevel: cls, classNode: state.current.classes[cls], payments, override: overrides[id] });
+      const proposal = AF.earlyProposal({ ada, classLevel: cls, classNode: state.current.classes[cls], payments, override: overrides[id], feeOverride: (dataset.studentFees || {})[id] || null });
       if (!proposal) return;
       const name = `${st.firstName || ''} ${st.middleName || ''} ${st.lastName || ''}`.replace(/\s+/g, ' ').trim();
       const waiting = pendingFor('ada:early-override', id, 'studentId').length > 0;
@@ -226,6 +239,107 @@
     } catch (err) {
       alert('Imeshindwa: ' + err.message);
       $('queueEarly').disabled = false;
+    }
+  });
+
+  // ------------------------------------------------------------------ 3. early offer (ada.earlyOfferCutoff)
+  const eatDate = (ms) => new Date(Number(ms) + 3 * 3600 * 1000).toISOString().slice(0, 10);
+  const refOk = (r) => { const p = (r.modulePayload && r.modulePayload.payment) || {}; const raw = r.paymentReferenceCode || p.referenceCode || ''; return window.SomapPaymentRef ? window.SomapPaymentRef.check(raw).ok : Boolean(raw); };
+  async function loadOffer() {
+    const y = state.year;
+    const ada = ADA.staticYear ? ADA.staticYear(y) : ADA.forYear(y);
+    const cut = AF.earlyOfferCutoffMs(ada);
+    state.offer = []; state.holds = [];
+    $('offerCut').textContent = ada.earlyOfferCutoffText ? `${ada.earlyOfferCutoffText} ${y - 1}` : '';
+    if (!cut) { $('offerRows').innerHTML = '<tr><td colspan="7" class="note">Mwaka huu hauna ofa ya mapema.</td></tr>'; $('queueOffer').disabled = true; return; }
+    const dataset = await window.SomapFinance.getYearDataset(y);
+    const students = dataset.students || {};
+    const overrides = dataset.mergedOverrides || dataset.overrides || {};
+    const fees = dataset.studentFees || {};
+    const live = (r) => r && !/^(REJECTED|DUPLICATE)/i.test(String(r.status || ''));
+    // Waiting fee payments of this year, per child.
+    const waitingPay = new Map();
+    state.pending.filter((r) => live(r) && r.sourceModule === 'finance' && Number(r.forYear || r.academicYear) === y).forEach((r) => {
+      const sid = r.modulePayload && r.modulePayload.studentKey; if (!sid) return;
+      if (!waitingPay.has(sid)) waitingPay.set(sid, []);
+      waitingPay.get(sid).push(r);
+    });
+    // Identical repeated config requests (same child, same summary): the oldest stays, the rest go on HOLD.
+    const cfg = new Map();
+    state.pending.filter((r) => r && r.status === 'pending' && r.sourceModule === 'financeconfig' && Number(r.forYear || r.academicYear) === y).forEach((r) => {
+      const k = `${(r.modulePayload && r.modulePayload.studentId) || r.studentAdm || ''}|${r.configSummary || ''}`;
+      if (!k.startsWith('|')) { if (!cfg.has(k)) cfg.set(k, []); cfg.get(k).push(r); }
+    });
+    cfg.forEach((list) => { list.sort((a, b) => Number(a.createdAt || 0) - Number(b.createdAt || 0)); list.slice(1).forEach((r) => state.holds.push({ r, reason: `Ombi linalojirudia (sawa na ${list[0].approvalId}); limeshikiliwa mpaka uamuzi.` })); });
+    const rows = [];
+    Object.entries(students).forEach(([id, st]) => {
+      if (!st) return;
+      const approved = Object.values(st.payments || {}).map((p) => ({ amount: Number(p.amount || 0), ts: Number(p.timestamp || 0), ref: p.referenceCode || '', status: 'approved' }));
+      const waiting = (waitingPay.get(id) || []).map((r) => ({ r, amount: Number(r.amountPaidNow || (r.modulePayload && r.modulePayload.payment && r.modulePayload.payment.amount) || 0), ts: Number((r.modulePayload && r.modulePayload.payment && r.modulePayload.payment.timestamp) || r.datePaid || 0), ref: r.paymentReferenceCode || '', status: String(r.status || 'pending') }));
+      const all = approved.concat(waiting);
+      if (!all.some((p) => p.ts > 0 && p.ts <= cut)) return;
+      // A second waiting payment of the same amount on the same day with another ref: HOLD (not counted) until NMB is checked.
+      waiting.sort((a, b) => Number(a.r.createdAt || 0) - Number(b.r.createdAt || 0));
+      waiting.forEach((p, i) => {
+        if (p.status === 'hold') { p.hold = true; return; }
+        const twin = all.find((q, j) => q !== p && (q.status === 'approved' || waiting.indexOf(q) < i) && !q.hold && q.amount === p.amount && eatDate(q.ts) === eatDate(p.ts));
+        if (twin) { p.hold = true; state.holds.push({ r: p.r, reason: `Malipo ya pili ya ${tsh(p.amount)} siku moja (ref nyingine); yanashikiliwa mpaka NMB ihakikishwe.` }); return; }
+        if (!refOk(p.r)) state.holds.push({ r: p.r, reason: 'Hakuna ref ya NMB; yanashikiliwa mpaka ref ipatikane.' });
+      });
+      const cls = st.classLevel;
+      const proposal = AF.offerProposal({ ada, classLevel: cls, payments: all });
+      if (!proposal) return;
+      const name = `${st.firstName || ''} ${st.middleName || ''} ${st.lastName || ''}`.replace(/\s+/g, ' ').trim();
+      const queued = state.pending.some((r) => r && r.status === 'pending' && r.modulePayload && r.modulePayload.configAction === 'ada:early-offer' && r.modulePayload.studentId === id && Number(r.forYear) === y);
+      const have = fees[id] && Number(fees[id].feePerYear) === Number(proposal.fee);
+      const counted = all.filter((p) => !p.hold && p.ts > 0 && p.ts <= cut);
+      const lastTs = Math.max(...counted.map((p) => p.ts));
+      const payText = all.filter((p) => p.ts <= cut || p.hold).map((p) => `${eatDate(p.ts)} ${tsh(p.amount)} ${esc(p.ref || 'N/A')} <span class="pill ${p.status === 'approved' ? 'ok' : 'wait'}">${p.hold ? 'HOLD' : (p.status === 'approved' ? 'imeidhinishwa' : 'inasubiri')}</span>`).join('<br>');
+      let status;
+      if (proposal.kind === 'partial') status = '<span class="pill diff">Sehemu tu: uamuzi wako</span>';
+      else if (have) status = '<span class="pill ok">Imeidhinishwa</span>';
+      else if (queued) status = '<span class="pill wait">Inasubiri idhini</span>';
+      else { status = '<span class="pill diff">Bado kupangwa</span>'; state.offer.push({ id, st, name, cls, proposal, override: overrides[id] || null, paidDate: eatDate(lastTs) }); }
+      rows.push(`<tr><td>${esc(name)}<br><span class="note">${esc(st.admissionNumber || id)}</span></td><td>${esc(cls)}</td><td class="num">${tsh(proposal.paid)}</td><td class="note num">${payText}</td><td class="num">${proposal.fee == null ? '—' : tsh(proposal.fee)}</td><td class="num">${proposal.remedial ? tsh(proposal.remedial.total) + ' (imelipwa)' : '—'}</td><td>${status}</td></tr>`);
+    });
+    state.holds = state.holds.filter((h) => String(h.r.status || '') !== 'hold');
+    $('offerRows').innerHTML = rows.join('') || '<tr><td colspan="7" class="note">Hakuna aliyelipa kabla ya mwisho wa ofa.</td></tr>';
+    const n = state.offer.length + state.holds.length;
+    $('queueOffer').disabled = n === 0;
+    $('queueOffer').textContent = n ? `Panga kwenye approvals (ada ${state.offer.length}, hold ${state.holds.length})` : 'Panga kwenye approvals';
+    $('offerNote').textContent = state.holds.length ? 'HOLD: ' + state.holds.map((h) => `${h.r.studentName || h.r.configTarget || ''}`).join(', ') : '';
+  }
+
+  $('queueOffer').addEventListener('click', async () => {
+    const n = state.offer.length + state.holds.length;
+    if (!n || !confirm(`Panga maombi ${state.offer.length} ya ada (ofa ya mapema) na kushikilia (HOLD) vitu ${state.holds.length}? Hakuna kinachoidhinishwa sasa.`)) return;
+    $('queueOffer').disabled = true;
+    try {
+      const y = state.year;
+      const ada = ADA.staticYear ? ADA.staticYear(y) : ADA.forYear(y);
+      const updates = {};
+      const now = Date.now();
+      state.offer.forEach((c) => {
+        const approvalId = ref('approvalsPending').push().key;
+        updates[SOMAP.P(`approvalsPending/${approvalId}`)] = AF.offerOverrideRecord(c.proposal, {
+          year: y, schoolId: school.id, studentId: c.id, approvalId, studentName: c.name, studentAdm: c.st.admissionNumber || c.id, className: c.cls,
+          now, recordedBy: who(), before: c.override, cutoffText: `${ada.earlyOfferCutoffText || ''} ${y - 1}`.trim(), paidDate: c.paidDate,
+        });
+      });
+      state.holds.forEach((h) => {
+        const id = h.r.approvalId; if (!id) return;
+        updates[SOMAP.P(`approvalsPending/${id}/status`)] = 'hold';
+        updates[SOMAP.P(`approvalsPending/${id}/holdReason`)] = h.reason;
+        updates[SOMAP.P(`approvalsPending/${id}/holdAt`)] = now;
+        updates[SOMAP.P(`approvalsPending/${id}/holdBy`)] = who();
+      });
+      await db.ref().update(updates);
+      $('offerMsg').textContent = `Imepangwa: maombi ${state.offer.length} ya ada (yanasubiri idhini), vitu ${state.holds.length} vimewekwa HOLD.`;
+      $('offerMsg').classList.add('show');
+      await load();
+    } catch (err) {
+      alert('Imeshindwa: ' + err.message);
+      $('queueOffer').disabled = false;
     }
   });
 

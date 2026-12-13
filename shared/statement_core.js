@@ -32,9 +32,23 @@
   /** End of 31 December of a year, Tanzania time (when debt carried from that year is due). */
   const yearEndMs = (y) => Date.UTC(Number(y), 11, 31, 23, 59, 59, 999) - EAT_MS;
 
-  function statementYear(now, hasNextYear) {
-    const d = eat(now);
-    return d.getUTCMonth() === 11 && hasNextYear ? d.getUTCFullYear() + 1 : d.getUTCFullYear();
+  // Fee-year switch (per school, Finance setting settings/feeYearSwitch): from this day every new SCHOOL-FEE
+  // payment belongs to the next year (Mkupuo 1 of the next year opens). Default 1 December.
+  const DEFAULT_SWITCH = { month: 12, day: 1 };
+  function parseSwitch(v) {
+    if (typeof v === 'string') { const m = /^(\d{1,2})-(\d{1,2})$/.exec(v.trim()); if (m) v = { month: +m[1], day: +m[2] }; }
+    const month = num(v && v.month); const day = num(v && v.day);
+    return month >= 1 && month <= 12 && day >= 1 && day <= 31 ? { month, day } : { ...DEFAULT_SWITCH };
+  }
+  /** The fee year a new school-fee payment made at `now` belongs to. */
+  function feeYearFor(now, sw) {
+    const d = eat(now); const y = d.getUTCFullYear(); const s = parseSwitch(sw);
+    const switchMs = Date.UTC(y, s.month - 1, s.day) - EAT_MS;
+    return num(now) >= switchMs ? y + 1 : y;
+  }
+  function statementYear(now, hasNextYear, sw) {
+    const y = eat(now).getUTCFullYear();
+    return hasNextYear && feeYearFor(now, sw) > y ? y + 1 : y;
   }
 
   /**
@@ -164,5 +178,5 @@
       items: (snap.items || []).map((it) => ({ label: it.label, amount: num(it.amount), carry: num(it.carry), dueMs: num(it.dueMs), paid: num(it.paid) })) };
   }
 
-  return { statusInputOf, MONTHS, FRESH_MS, dateSw, yearEndMs, statementYear, statusOf, smsFor, namesOf, wordsEn, wordsSw, fmt };
+  return { statusInputOf, MONTHS, FRESH_MS, dateSw, yearEndMs, statementYear, DEFAULT_SWITCH, parseSwitch, feeYearFor, statusOf, smsFor, namesOf, wordsEn, wordsSw, fmt };
 });

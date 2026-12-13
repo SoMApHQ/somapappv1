@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import worker from '../src/index.js';
 import { runRatiba, nextWeekly } from '../src/ratiba.js';
 import { call, makeWorld } from './helpers.js';
+import { _resetFirebaseCachesForTests } from '../src/firebase.js';
 import smsCore from '../../shared/sms_core.js';
 
 const SOC = 'socrates-school';
@@ -120,4 +121,37 @@ test('switched off: no job is made; switched off after it was made: cancelled, n
   assert.equal(list.data.families, 4);
   const t = await call(worker, w, 'GET', `/ratiba?school=${SOC}`, { email: 'teacher@example.com' });
   assert.equal(t.status, 403);
+});
+
+test('held children (early offer) get no automatic SMS until Finance holds their approved per-child fee', async () => {
+  const w = await world();
+  await family(w);
+  w.env.DB.sqlite.exec(`INSERT INTO rt_holds (school_id, year, student_id, reason, fee, created_at) VALUES ('socrates-school', 2027, '-Soon1', 'early-offer', 609000, 1), ('socrates-school', 2027, '-Sib1', 'early-offer', 690000, 1)`);
+  const at = Date.now() + 2 * HOUR;
+  await setSwitch(w, 'plan_choice', true, { nextAt: at, year: 2027 });
+  await runRatiba(w.env, at + MIN);
+  const s = sent(w, 'mpango');
+  assert.deepEqual(s.map((x) => x.msisdn).sort(), ['255712000001', '255712000002'], 'Neema and Baraka held; Amina still told');
+  assert.ok(!/Baraka/.test(s.find((x) => x.msisdn === '255712000001').text), 'the held sibling is left out of the family SMS');
+  // Override approved in Finance: the hold goes by itself.
+  w.rtdb['finance/2027/studentFees/-Soon1'] = { feePerYear: 609000, locked: true };
+  _resetFirebaseCachesForTests();
+  const list = await call(worker, w, 'GET', '/ratiba?school=socrates-school', { email: ADMIN });
+  assert.equal(list.data.held, 1, JSON.stringify(list.data).slice(0, 200));
+  assert.ok(w.env.DB.rows("SELECT released_at FROM rt_holds WHERE student_id = '-Soon1'")[0].released_at > 0);
+});
+
+test('daily cap: 1200 when none is saved; the card can change it and the send time stays', async () => {
+  const w = await world();
+  const cap = async (kind) => (await call(worker, w, 'GET', `/ratiba?school=${SOC}`, { email: ADMIN })).data.items.find((x) => x.kind === kind);
+  assert.equal((await cap('statement')).dailyCap, 1200);
+  const at = Date.now() + 5 * HOUR;
+  await call(worker, w, 'POST', '/ratiba/settings', { email: ADMIN, body: { schoolId: SOC, kind: 'statement', enabled: true, nextAt: at, year: 2027 } });
+  assert.equal((await cap('statement')).dailyCap, 1200);
+  const r = await call(worker, w, 'POST', '/ratiba/settings', { email: ADMIN, body: { schoolId: SOC, kind: 'statement', enabled: true, dailyCap: 900, year: 2027 } });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const it = await cap('statement');
+  assert.equal(it.dailyCap, 900);
+  assert.equal(it.enabled, true);
+  assert.equal(it.nextAt, at);
 });

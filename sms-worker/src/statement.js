@@ -271,6 +271,63 @@ export async function refStatus(env, staff, body) {
   return { ok: true, updated: n };
 }
 
+/**
+ * Staff (approvals.html): for each waiting payment, who else used its reference (fees, transport, graduation;
+ * approved and pending). Never counts the approval itself or the reservation typed for the same child.
+ * items: [{ approvalId, ref, studentKey, studentAdm }]  ->  results: [{ approvalId, ref, sameChildApproved: [...],
+ * others: [{ studentKey, studentAdm, status, module, approvalId, amount, sameParent }] }]
+ */
+export async function auditRefs(env, staff, body, fb) {
+  assertStaff(staff);
+  const items = Array.isArray(body.items) ? body.items.slice(0, 300) : [];
+  const briefs = new Map();
+  const briefOf = async (k) => {
+    if (!k || !ID_RE.test(k)) return { phone: '', name: '' };
+    if (!briefs.has(k)) {
+      const paths = staff.schoolId === SOCRATES_ID ? [`students/${k}`, `schools/${SOCRATES_ID}/students/${k}`] : [`schools/${staff.schoolId}/students/${k}`];
+      let b = { phone: '', name: '' };
+      for (const p of paths) {
+        const st = await fb.get(p).catch(() => null);
+        if (!st || typeof st !== 'object') continue;
+        const ph = smsCore.normalizeTzPhone(String(st.primaryParentContact || st.parentPhone || st.guardianPhone || st.contact || '').split(/[,;/]/)[0]);
+        b = { phone: ph.status === 'VALID' ? ph.msisdn : '', name: [st.firstName, st.middleName, st.lastName].filter(Boolean).join(' ') || st.name || st.fullName || '' };
+        break;
+      }
+      briefs.set(k, b);
+    }
+    return briefs.get(k);
+  };
+  const refs = new Map();
+  for (const it of items) { const c = payRef.check(it && it.ref); if (c.ok) refs.set(c.ref, null); }
+  const keys = [...refs.keys()];
+  for (let i = 0; i < keys.length; i += 80) {
+    const part = keys.slice(i, i + 80);
+    const { results } = await env.DB.prepare(`SELECT * FROM pay_refs WHERE school_id = ?1 AND status IN ('pending', 'approved') AND ref IN (SELECT value FROM json_each(?2))`).bind(staff.schoolId, JSON.stringify(part)).all();
+    for (const r of results || []) { if (!refs.get(r.ref)) refs.set(r.ref, []); refs.get(r.ref).push(r); }
+  }
+  const out = [];
+  for (const it of items) {
+    const c = payRef.check(it && it.ref);
+    if (!c.ok) continue;
+    const approvalId = s(it.approvalId, 64); const key = s(it.studentKey, 64); const adm = s(it.studentAdm, 40);
+    const res = { approvalId, ref: c.ref, sameChildApproved: [], others: [] };
+    for (const row of refs.get(c.ref) || []) {
+      if (row.source_id === approvalId) continue;
+      const mine = sameChild(row, key, adm);
+      if (mine) {
+        // The reservation made when this payment was typed, or another waiting copy (approvals.html keeps the oldest).
+        if (row.status === 'approved') res.sameChildApproved.push({ approvalId: row.source_id, amount: row.amount, module: row.module, year: row.year });
+        continue;
+      }
+      if (row.source === 'staff' || row.source === 'parent') continue; // a typing reservation, not a payment yet
+      const a = (await briefOf(key)).phone; const other = await briefOf(row.student_key);
+      res.others.push({ studentKey: row.student_key, studentAdm: row.student_adm, name: s(other.name, 120), status: row.status, module: row.module, approvalId: row.source_id, amount: row.amount, year: row.year, sameParent: Boolean(a && other.phone && a === other.phone) });
+    }
+    out.push(res);
+  }
+  return { ok: true, results: out };
+}
+
 /** Cron: every reference waiting in approvalsPending (all modules) is in the index within 10 minutes. */
 export async function syncPendingRefs(env, fb) {
   const { results: schools } = await env.DB.prepare('SELECT DISTINCT school_id FROM pay_refs LIMIT 50').all().catch(() => ({ results: [] }));
@@ -301,6 +358,27 @@ export async function syncPendingRefs(env, fb) {
 }
 
 // ------------------------------------------------------------------ public: Lipa sasa
+/** The school's fee-year switch day (Finance setting settings/feeYearSwitch, e.g. { month: 12, day: 1 }). */
+const switchCaches = new WeakMap();
+export async function feeYearSwitch(env, fb, schoolId) {
+  if (!switchCaches.has(env)) switchCaches.set(env, new Map());
+  const switchCache = switchCaches.get(env);
+  const hit = switchCache.get(schoolId);
+  if (hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.v;
+  const path = schoolId === SOCRATES_ID ? 'settings/feeYearSwitch' : `schools/${schoolId}/settings/feeYearSwitch`;
+  const v = fb ? await fb.get(path).catch(() => null) : null;
+  const sw = stCore.parseSwitch(v);
+  switchCache.set(schoolId, { at: Date.now(), v: sw });
+  return sw;
+}
+/** The year of a bus month: the one whose month is nearest to now (December paid in January = last year). */
+export function transportYear(now, month) {
+  const y = new Date(now + 3 * 3600 * 1000).getUTCFullYear();
+  let best = y; let gap = Infinity;
+  for (const c of [y - 1, y, y + 1]) { const g = Math.abs(Date.UTC(c, month - 1, 15) - now); if (g < gap) { gap = g; best = c; } }
+  return best;
+}
+
 export async function submitPayment(request, env, ctx, fb, body) {
   const key = s(body.k, 20);
   const link = await guardedLink(request, env, ctx, key);
@@ -309,8 +387,8 @@ export async function submitPayment(request, env, ctx, fb, body) {
   const children = JSON.parse(link.children || '[]');
   const child = children.find((c) => c.studentId === s(body.studentId, 64));
   if (!child) throw new HttpError(404, 'NO_CHILD', 'Mtoto huyu hayupo kwenye kiungo hiki.', 'Child not on link.');
-  const year = Number(link.year);
-  const snap = await env.DB.prepare('SELECT data FROM st_snapshots WHERE school_id = ?1 AND year = ?2 AND student_id = ?3').bind(link.school_id, year, child.studentId).first();
+  const linkYear = Number(link.year);
+  const snap = await env.DB.prepare('SELECT data FROM st_snapshots WHERE school_id = ?1 AND year = ?2 AND student_id = ?3').bind(link.school_id, linkYear, child.studentId).first();
   const snapshot = snap ? JSON.parse(snap.data) : {};
   const module = body.module === 'transport' ? 'transport' : 'fees';
   if (module === 'transport' && !(snapshot.transport && snapshot.transport.uses)) throw new HttpError(400, 'NO_TRANSPORT', 'Mtoto huyu hayumo kwenye usafiri.', 'Not on transport.');
@@ -334,6 +412,9 @@ export async function submitPayment(request, env, ctx, fb, body) {
   const siblings = new Set(children.flatMap((c) => [c.studentId, c.adm]).filter(Boolean));
   const check = await checkRef(env, { schoolId: link.school_id, ref: body.ref, studentKey: child.studentId, studentAdm: child.adm, siblings });
   if (!check.ok) throw new HttpError(409, check.code, check.message, check.code);
+  // Year rule (all schools): school fees from the switch day (default 1 December) go to the next fee year;
+  // a bus month stays in the year of that month (December 2026 bus = 2026, even on a 2027 link).
+  const year = module === 'fees' ? Math.max(linkYear, stCore.feeYearFor(now, await feeYearSwitch(env, fb, link.school_id))) : transportYear(now, month);
   const id = 'p' + newKey();
   await env.DB.batch([
     env.DB.prepare(`INSERT INTO pay_submissions (id, school_id, year, link_key, student_id, adm, name, cls, module, amount, paid_date, method, ref, paid_by, payer_contact, note, transport_month, status, created_at, updated_at)

@@ -443,7 +443,7 @@ CREATE TABLE IF NOT EXISTS rt_settings (
   school_id TEXT NOT NULL,
   kind TEXT NOT NULL,
   enabled INTEGER NOT NULL DEFAULT 0,
-  daily_cap INTEGER NOT NULL DEFAULT 400,
+  daily_cap INTEGER NOT NULL DEFAULT 1200,
   alert_phone TEXT,
   next_at INTEGER,
   year INTEGER,
@@ -493,4 +493,15 @@ CREATE TABLE IF NOT EXISTS rt_messages (
   parts INTEGER NOT NULL DEFAULT 1,
   removed INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (job_id, idx)
+);
+
+CREATE TABLE IF NOT EXISTS rt_holds (
+  school_id TEXT NOT NULL,
+  year INTEGER NOT NULL,
+  student_id TEXT NOT NULL,
+  reason TEXT,
+  fee INTEGER,
+  created_at INTEGER NOT NULL,
+  released_at INTEGER,
+  PRIMARY KEY (school_id, year, student_id)
 );

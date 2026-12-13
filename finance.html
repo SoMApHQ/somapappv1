@@ -16,6 +16,7 @@
   <script src="js/finance_core.js"></script>
   <script src="js/finance_dedupe.js"></script>
   <script src="shared/payment_ref.js"></script>
+  <script src="shared/statement_core.js"></script>
   <script src="js/ref_guard.js"></script>
   <script src="shared/finance_math.js" data-compliance-only></script>
   <script src="js/special_plan_compliance.js"></script>
@@ -294,6 +295,12 @@
           <div>
             <label class="text-sm text-gray-600">Payment Date</label>
             <input id="paymentDate" type="date" class="w-full p-2 border rounded" required />
+          </div>
+          <div>
+            <label class="text-sm text-gray-600">Mwaka wa ada (fee year)</label>
+            <select id="paymentFeeYear" class="w-full p-2 border rounded"></select>
+            <p id="paymentYearHint" class="text-xs text-slate-500 mt-1"></p>
+            <button type="button" id="feeYearSwitchEdit" class="text-xs text-indigo-600 underline" style="display:none">Badilisha tarehe ya kuanza mwaka mpya wa ada</button>
           </div>
           <div>
             <label class="text-sm text-gray-600">Method</label>
@@ -3507,12 +3514,71 @@ function buildFinanceStudents(
     });
   }
 
+  // Fee-year rule (every school, every year): from the switch day (Finance setting settings/feeYearSwitch,
+  // default 1 December, when Mkupuo 1 of the next year opens) a new school-fee payment belongs to the next year.
+  let feeYearSwitchSetting = null;
+  try { schoolRef('settings/feeYearSwitch').once('value').then((s) => { feeYearSwitchSetting = s.val(); }).catch(() => {}); } catch (_) { /* offline */ }
+  const FEE_MONTHS = ['Januari', 'Februari', 'Machi', 'Aprili', 'Mei', 'Juni', 'Julai', 'Agosti', 'Septemba', 'Oktoba', 'Novemba', 'Desemba'];
+  function feeRuleYear(now = Date.now()) {
+    const C = window.SomapStatementCore;
+    return C && C.feeYearFor ? C.feeYearFor(now, feeYearSwitchSetting) : Number(financeYear);
+  }
+  function afterFeeSwitch(now = Date.now()) { return feeRuleYear(now) > new Date(now + 3 * 3600 * 1000).getUTCFullYear(); }
+  function feeSwitchText() {
+    const C = window.SomapStatementCore; const sw = C && C.parseSwitch ? C.parseSwitch(feeYearSwitchSetting) : { month: 12, day: 1 };
+    return `${sw.day} ${FEE_MONTHS[sw.month - 1]}`;
+  }
+  // What the child still owes for an earlier fee year (null = not known on this page).
+  function oldYearOwed(id, year) {
+    const s = cachedStudents[id];
+    if (!s) return null;
+    if (String(year) === String(financeYear)) { const f = computeStudentFinancials(s); return Math.max(0, Number(f.balance) || 0); }
+    if (Number(financeYear) === Number(year) + 1) return Math.max(0, Number(s.carryAmount || 0));
+    return null;
+  }
+  function updateFeeYearHint() {
+    const sel = document.getElementById('paymentFeeYear'); const hint = document.getElementById('paymentYearHint');
+    if (!sel || !hint) return;
+    const rule = feeRuleYear(); const chosen = Number(sel.value);
+    if (afterFeeSwitch() && chosen < rule) {
+      hint.innerHTML = `<span style="color:#b91c1c;font-weight:700">Mwaka wa zamani.</span> Tangu ${feeSwitchText()} malipo mapya ya ada ni ya ${rule}. Kama ada ya ${chosen} imeshalipwa, malipo hayatahifadhiwa; kama bado anadaiwa ${chosen}, yataingia ${rule} (carry-forward inalipa deni la ${chosen} kwanza).`;
+    } else {
+      hint.textContent = afterFeeSwitch() ? `Tangu ${feeSwitchText()} malipo mapya ya ada ni ya ${rule}.` : `Malipo mapya ya ada ni ya ${chosen}. Mwaka mpya wa ada unaanza ${feeSwitchText()}.`;
+    }
+  }
+  function fillFeeYearSelect() {
+    const sel = document.getElementById('paymentFeeYear');
+    if (!sel) return;
+    const rule = feeRuleYear(); const page = Number(financeYear);
+    const years = [...new Set([page, rule, rule - 1].filter((y) => Number.isFinite(y) && y > 2000))].sort((a, b) => a - b);
+    sel.innerHTML = years.map((y) => `<option value="${y}">${y}</option>`).join('');
+    sel.value = String(afterFeeSwitch() ? Math.max(page, rule) : page);
+    sel.onchange = updateFeeYearHint;
+    updateFeeYearHint();
+    const edit = document.getElementById('feeYearSwitchEdit');
+    if (edit) {
+      edit.style.display = hasFinanceAdminAccess() ? '' : 'none';
+      edit.onclick = async () => {
+        const C = window.SomapStatementCore; const cur = C.parseSwitch(feeYearSwitchSetting);
+        const v = prompt('Tarehe ya kuanza mwaka mpya wa ada kwa shule hii (mwezi-siku), mfano 12-01 = 1 Desemba:', `${String(cur.month).padStart(2, '0')}-${String(cur.day).padStart(2, '0')}`);
+        if (v == null) return;
+        const m = /^(\d{1,2})-(\d{1,2})$/.exec(v.trim());
+        if (!m || +m[1] < 1 || +m[1] > 12 || +m[2] < 1 || +m[2] > 31) return alert('Andika mwezi-siku, mfano 12-01.');
+        const value = { month: +m[1], day: +m[2], updatedAt: Date.now(), updatedBy: resolveRecorderEmail() };
+        await schoolRef('settings/feeYearSwitch').set(value);
+        feeYearSwitchSetting = value;
+        fillFeeYearSelect();
+      };
+    }
+  }
+
   function openPaymentModalFor(id) {
     if (!cachedStudents[id]) return alert('Student not found');
     studentSelect.value = id;
     // Set default date to today
     const today = new Date().toISOString().split('T')[0];
     document.getElementById('paymentDate').value = today;
+    fillFeeYearSelect();
     paymentModal.style.display = 'block';
   }
   function closePaymentModalFn() { paymentModal.style.display = 'none'; paymentForm.reset(); }
@@ -3803,6 +3869,22 @@ function buildFinanceStudents(
     // No payment without a real bank reference (not empty, N/A, a date or a name).
     const refCheck = window.SomapPaymentRef ? window.SomapPaymentRef.check(reference) : { ok: !!reference, message: 'Enter the bank reference' };
     if (!refCheck.ok) return alert(refCheck.message);
+    // Fee-year rule: an earlier year chosen after the switch day.
+    const feeYearSel = document.getElementById('paymentFeeYear');
+    let payYear = Number((feeYearSel && feeYearSel.value) || financeYear);
+    const ruleYear = feeRuleYear();
+    if (afterFeeSwitch() && payYear < ruleYear) {
+      const owed = oldYearOwed(studentId, payYear);
+      if (owed !== null && owed <= 0) {
+        alert(`Ada ya ${payYear} imeshalipwa; malipo yanaingia ${ruleYear}.\n\nThe ${payYear} fee is already paid; this payment belongs to ${ruleYear}. Mwaka umebadilishwa kuwa ${ruleYear}: bonyeza Save tena.`);
+        if (feeYearSel) { feeYearSel.value = String(ruleYear); updateFeeYearHint(); }
+        return;
+      }
+      alert(`Mtoto bado anadaiwa ${payYear}${owed ? ': TSh ' + fmt(owed) : ''}. Malipo haya yanaingia ${ruleYear}; carry-forward italipa deni la ${payYear} kwanza.`);
+      payYear = ruleYear;
+      if (feeYearSel) { feeYearSel.value = String(ruleYear); updateFeeYearHint(); }
+    }
+    const samePageYear = String(payYear) === String(financeYear);
     paymentSaving = true;
     const saveBtn = paymentForm.querySelector('button[type="submit"]');
     if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'Saving...'; }
@@ -3813,8 +3895,9 @@ function buildFinanceStudents(
       if (!student) throw new Error('Student not found');
 
       const fin = computeStudentFinancials(student);
-      const totalRequired = Number(fin.feePerYear || 0);
-      const totalPaidBefore = Number(fin.paidAmount || 0);
+      // Totals of the page year; for another fee year approvals.html shows the live figures instead.
+      const totalRequired = samePageYear ? Number(fin.feePerYear || 0) : 0;
+      const totalPaidBefore = samePageYear ? Number(fin.paidAmount || 0) : 0;
       const newBalance = Math.max(0, totalRequired - Math.min(totalRequired, totalPaidBefore + amount));
       const fullName = `${student.firstName || ''} ${student.middleName || ''} ${student.lastName || ''}`.replace(/\s+/g, ' ').trim();
       const recorder = resolveRecorderEmail();
@@ -3823,7 +3906,7 @@ function buildFinanceStudents(
 
       // Every reference ever used (fees, transport, graduation; approved or pending): refuse a reused one.
       const guard = window.SomapRefGuard
-        ? await window.SomapRefGuard.reserve({ studentKey: studentId, studentAdm: student.admissionNumber || '', ref: reference, module: 'finance', amount: Math.round(amount), year: Number(financeYear) })
+        ? await window.SomapRefGuard.reserve({ studentKey: studentId, studentAdm: student.admissionNumber || '', ref: reference, module: 'finance', amount: Math.round(amount), year: payYear })
         : { ok: null, unchecked: true };
       if (guard.ok === false) { alert(guard.message); return; }
       if (guard.unchecked && !confirm((window.SomapRefGuard && window.SomapRefGuard.UNCHECKED_CONFIRM) || 'Reference not checked. Save anyway?')) return;
@@ -3845,7 +3928,8 @@ function buildFinanceStudents(
         payerContact: payerContact,
         recordedBy: recorder,
         status: 'pending',
-        academicYear: financeYear,
+        academicYear: String(payYear),
+        forYear: payYear,
         notes: refFlag + note,
         refCheck: guard.unchecked ? 'not_checked' : 'checked',
         totalRequired,
@@ -3865,9 +3949,9 @@ function buildFinanceStudents(
             payerContact: payerContact,
           },
           breakdown: [
-            { label: 'Academic Year', value: financeYear },
+            { label: 'Academic Year', value: String(payYear) },
             { label: 'Plan', value: student.paymentPlan || '--' },
-            { label: 'Fee (Year)', value: `TSh ${fmt(totalRequired)}` },
+            { label: 'Fee (Year)', value: samePageYear ? `TSh ${fmt(totalRequired)}` : '--' },
             { label: 'Paid Before', value: `TSh ${fmt(totalPaidBefore)}` },
             { label: 'Balance After Approval', value: `TSh ${fmt(newBalance)}` },
             { label: 'Paid By', value: paidBy },

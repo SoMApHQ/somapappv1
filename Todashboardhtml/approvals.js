@@ -467,7 +467,7 @@
     // Enrichment is async and slow; an older rebuild finishing late must not
     // re-show a row that a newer snapshot already removed.
     const generation = ++pendingRebuildGeneration;
-    markPendingDuplicates(flattened).then((visibleRows) => enrichFinanceConfigRows(visibleRows)).then((visibleRows) => {
+    refSweepQueued(flattened).then((rows) => markPendingDuplicates(rows)).then((visibleRows) => enrichFinanceConfigRows(visibleRows)).then((visibleRows) => {
       if (generation !== pendingRebuildGeneration) return;
       applyPendingList(visibleRows);
     }).catch((err) => {
@@ -499,6 +499,268 @@
   }
 
   const processingApprovals = new Set();
+
+  // ------------------------------------------------------------------ duplicate references (ref_dupes.js)
+  // Same ref + same child: the oldest stays, later copies are rejected at once and filed in history with the
+  // reason. Same ref on another child: red banner and Approve blocked unless the parent phone is the same.
+  const refConflicts = new Map();
+  let refSweepChain = Promise.resolve();
+  function refSweepQueued(rows) {
+    const run = refSweepChain.then(() => refSweep(rows)).catch((err) => { console.warn('Approvals: duplicate-ref sweep skipped', err); return rows; });
+    refSweepChain = run.catch(() => {});
+    return run;
+  }
+  async function refSweep(rows) {
+    const RD = window.SomapRefDupes;
+    if (!RD || !Array.isArray(rows) || !rows.length) return rows;
+    const lockedSchoolId = resolveSchoolId();
+    const pl = RD.plan(rows);
+    let audit = null;
+    try { audit = await RD.audit(rows, lockedSchoolId); } catch (err) { console.warn('Approvals: reference index unreachable', err?.message || err); }
+    const rejects = pl.later.slice();
+    const rejecting = new Set(rejects.map((x) => x.record));
+    rows.forEach((r) => {
+      const a = audit && audit.get(r.approvalId);
+      if (a && a.sameChildApproved.length && !rejecting.has(r) && RD.isPayment(r) && !/^REJECTED/i.test(String(r.status || ''))) {
+        rejects.push({ record: r, keep: { approvalId: a.sameChildApproved[0].approvalId, approved: true } });
+        rejecting.add(r);
+      }
+    });
+    const rejectingIds = new Set(rejects.map((x) => x.record.approvalId));
+    const conflicts = new Map();
+    rows.forEach((r) => {
+      if (rejecting.has(r)) return;
+      const a = audit && audit.get(r.approvalId);
+      const fromIndex = a ? a.others.filter((o) => !rejectingIds.has(o.approvalId)) : [];
+      const local = (pl.cross.get(pendingKey(r)) || []).filter((o) => !rejectingIds.has(o.approvalId) && !fromIndex.some((f) => f.approvalId === o.approvalId));
+      const others = fromIndex.concat(local);
+      if (others.length) conflicts.set(r.approvalId, { others, sameParent: others.every((o) => o.sameParent === true) });
+    });
+    refConflicts.clear();
+    conflicts.forEach((v, k) => refConflicts.set(k, v));
+    if (rejects.length) await autoRejectDuplicates(rejects, pl.restore.filter((k) => !rejecting.has(k)), lockedSchoolId);
+    const kept = rows.filter((r) => !rejecting.has(r));
+    // Wrong-year check needs the year's finance figures: in the background, then the list is drawn again.
+    yearSweep(kept).then((changed) => { if (changed) renderPendingTable(); }).catch((err) => console.warn('Approvals: year check skipped', err));
+    return kept;
+  }
+
+  // ------------------------------------------------------------------ wrong fee year ("MWAKA?")
+  // A school-fee payment recorded after the school's fee-year switch day (settings/feeYearSwitch, default
+  // 1 December) for the old year, when the child does not owe that much in the old year (already cleared, or
+  // the amount is more than what is left after older waiting payments): red badge, Approve blocked, and a
+  // "Hamishia {next year}" button that re-queues it in the right year (old one rejected: "Mwaka si sahihi").
+  const yearFlags = new Map();
+  let feeYearSwitchSetting;
+  async function feeYearSwitch() {
+    if (feeYearSwitchSetting === undefined) feeYearSwitchSetting = await sref('settings/feeYearSwitch').once('value').then((s) => s.val()).catch(() => null);
+    return feeYearSwitchSetting;
+  }
+  const WRONG_YEAR_REASON = 'Mwaka si sahihi';
+  function feePaymentYear(r) { return Number(r.forYear || r.academicYear || r.financeYear || 0); }
+  async function yearFlagsFor(rows) {
+    const C = window.SomapStatementCore;
+    const F = window.SomapFinance;
+    const out = new Map();
+    if (!C || !C.feeYearFor || !F || !F.loadStudentFinance) return out;
+    const sw = await feeYearSwitch();
+    const fee = rows.filter((r) => r && String(r.sourceModule || '') === 'finance' && !/^REJECTED|^DUPLICATE/i.test(String(r.status || '')) && feePaymentYear(r) > 2000);
+    const byChild = new Map();
+    fee.forEach((r) => {
+      const y = feePaymentYear(r);
+      const at = Number(r.createdAt || r.datePaid || 0);
+      const rule = at ? C.feeYearFor(at, sw) : y;
+      const key = `${r.modulePayload?.studentKey || r.studentAdm || ''}|${y}`;
+      if (!byChild.has(key)) byChild.set(key, { y, rule, rows: [] });
+      const g = byChild.get(key);
+      g.rule = Math.max(g.rule, rule);
+      g.rows.push(r);
+    });
+    for (const g of byChild.values()) {
+      if (!(g.rule > g.y)) continue;
+      const sid = g.rows[0].modulePayload?.studentKey;
+      if (!sid) continue;
+      // eslint-disable-next-line no-await-in-loop
+      const fin = await F.loadStudentFinance(g.y, sid).catch(() => null);
+      if (!fin) continue;
+      let left = Math.max(0, Number(fin.outstanding) || 0);
+      g.rows.sort((a, b) => Number(a.createdAt || a.datePaid || 0) - Number(b.createdAt || b.datePaid || 0));
+      g.rows.forEach((r) => {
+        const amt = Number(r.amountPaidNow || r.modulePayload?.payment?.amount || 0);
+        const at = Number(r.createdAt || r.datePaid || 0);
+        const rule = at ? C.feeYearFor(at, sw) : g.y;
+        if (rule > g.y && amt > left) out.set(r.approvalId, { year: g.y, toYear: rule, owed: left, amount: amt });
+        left = Math.max(0, left - amt);
+      });
+    }
+    return out;
+  }
+  async function yearSweep(rows) {
+    const flags = await yearFlagsFor(rows || []);
+    const before = JSON.stringify([...yearFlags.keys()].sort());
+    yearFlags.clear();
+    flags.forEach((v, k) => yearFlags.set(k, v));
+    return before !== JSON.stringify([...yearFlags.keys()].sort());
+  }
+  function yearBannerHtml(flag, withButton = true) {
+    if (!flag) return '';
+    const fmtN = (n) => Number(n || 0).toLocaleString('en-US');
+    const why = flag.owed > 0 ? `mtoto anadaiwa ${flag.year} TSh ${fmtN(flag.owed)} tu, malipo ni TSh ${fmtN(flag.amount)}` : `ada ya ${flag.year} imeshalipwa`;
+    return `<div style="border:2px solid #ef4444;background:rgba(239,68,68,.18);color:#fecaca;border-radius:14px;padding:10px 14px"><b>MWAKA? Malipo haya yamewekwa ${flag.year}</b>, lakini ${why}. Yameingizwa baada ya kuanza kwa mwaka mpya wa ada: ni ya ${flag.toYear}. Kuidhinisha kumezuiwa mpaka yarekebishwe.${withButton ? `<div style="margin-top:8px"><button type="button" data-move-year="${flag.toYear}" style="background:#ef4444;color:#fff;border:0;border-radius:999px;padding:6px 14px;font-weight:700;cursor:pointer">Hamishia ${flag.toYear}</button></div>` : ''}</div>`;
+  }
+  async function moveRecordToYear(record, toYear) {
+    const fromYear = feePaymentYear(record);
+    const ok = await Swal.fire({ icon: 'question', title: `Hamishia ${toYear}?`, html: `Malipo ya <b>${escapeHtml(record.studentName || '')}</b> (${Number(record.amountPaidNow || 0).toLocaleString('en-US')}) yataingia tena kwenye approvals kama ada ya <b>${toYear}</b>. Ya ${fromYear} itakataliwa: "${WRONG_YEAR_REASON}". Hakuna kinachoidhinishwa sasa.`, showCancelButton: true, confirmButtonText: `Hamishia ${toYear}`, cancelButtonText: 'Acha' });
+    if (!ok.isConfirmed) return;
+    const key = pendingKey(record);
+    if (processingApprovals.has(key)) return;
+    processingApprovals.add(key);
+    showLoader(true);
+    try {
+      if (!(await ensureStillPending(record))) return;
+      const lockedSchoolId = resolveSchoolId();
+      const newRef = sref('approvalsPending').push();
+      const { pendingPath, _ref, _fingerprint, ...rest } = record;
+      const breakdown = Array.isArray(rest.modulePayload?.breakdown) ? rest.modulePayload.breakdown.map((b) => (b && b.label === 'Academic Year' ? { ...b, value: String(toYear) } : b)) : rest.modulePayload?.breakdown;
+      const moved = {
+        ...rest, approvalId: newRef.key, status: 'pending', academicYear: String(toYear), forYear: Number(toYear), financeYear: Number(toYear),
+        totalRequired: 0, totalPaidBefore: 0, newBalanceAfterThis: 0,
+        notes: `[Imehamishwa kutoka ${fromYear}: ${WRONG_YEAR_REASON}] ${rest.notes || ''}`.trim(),
+        movedFromApprovalId: record.approvalId, movedFromYear: fromYear, movedAt: Date.now(), movedBy: actorEmail(),
+        createdAt: Number(record.createdAt || Date.now()),
+        modulePayload: { ...(rest.modulePayload || {}), breakdown },
+      };
+      await moveApprovalToHistory({ ...record, status: 'REJECTED_WRONG_YEAR', rejectedReason: WRONG_YEAR_REASON, movedToApprovalId: newRef.key, movedToYear: Number(toYear), rejectedAt: Date.now(), rejectedBy: actorEmail() }, 'rejected', lockedSchoolId);
+      await newRef.set(moved);
+      handledPendingKeys.add(key);
+      yearFlags.delete(record.approvalId);
+      if (record.modulePayload?.parentSubmission) {
+        // The parent's submission now points at the re-queued approval (no rejection SMS: nothing was refused).
+        window.SomapPayApprovals?.requeued?.(record, newRef.key).catch(() => {});
+      } else {
+        window.SomapPayApprovals?.decided(record, 'rejected', '').catch(() => {});
+      }
+      removePendingLocally(record);
+      hideDetailModal();
+      toast(`Imehamishiwa ${toYear}. Sasa inasubiri idhini kama ada ya ${toYear}.`, 'success', 7000);
+    } catch (err) {
+      console.error('Approvals: move to year failed', err);
+      toast(err?.message || 'Imeshindwa kuhamisha', 'danger');
+    } finally {
+      processingApprovals.delete(key);
+      showLoader(false);
+    }
+  }
+  async function autoRejectDuplicates(rejects, restore, lockedSchoolId) {
+    const RD = window.SomapRefDupes;
+    const done = [];
+    for (const { record, keep } of rejects) {
+      const key = pendingKey(record);
+      if (handledPendingKeys.has(key) || processingApprovals.has(key)) continue;
+      processingApprovals.add(key);
+      try {
+        const rec = { ...record, status: 'REJECTED_DUPLICATE', rejectedReason: RD.REASON, autoRejected: true, duplicateOfApprovalId: keep.approvalId || '', duplicateOfApproved: Boolean(keep.approved), rejectedAt: Date.now(), rejectedBy: actorEmail() };
+        // eslint-disable-next-line no-await-in-loop
+        await moveApprovalToHistory(rec, 'rejected', lockedSchoolId);
+        handledPendingKeys.add(key);
+        window.SomapPayApprovals?.decided(record, 'rejected', record.modulePayload?.parentSubmission ? 'Malipo yamerudiwa' : '').catch(() => {});
+        done.push({ name: record.studentName || record.studentAdm || '', adm: record.studentAdm || '', amount: Number(record.amountPaidNow || record.modulePayload?.payment?.amount || 0), ref: RD.refOf(record), module: record.sourceModule, keep: keep.approvalId || '', keptApproved: Boolean(keep.approved), approvalId: record.approvalId });
+      } catch (err) {
+        console.warn('Approvals: auto-reject of a repeated ref failed', record.approvalId, err);
+      } finally {
+        processingApprovals.delete(key);
+      }
+    }
+    // The oldest copy stays waiting: undo an older "DUPLICATE" mark on it.
+    for (const keep of restore || []) {
+      const path = resolvePendingRecordPath(keep);
+      if (!path) continue;
+      // eslint-disable-next-line no-await-in-loop
+      await db.ref(P(path)).update({ status: 'pending', duplicateOf: null, duplicateApprovalId: null, duplicateMarkedAt: null, duplicateMarkedBy: null }).catch((err) => console.warn('Approvals: restore of the kept copy failed', err));
+    }
+    if (!done.length) return;
+    try {
+      const log = JSON.parse(localStorage.getItem('somap.autoRejectedRefs') || '[]');
+      localStorage.setItem('somap.autoRejectedRefs', JSON.stringify(log.concat(done.map((d) => ({ ...d, at: Date.now() }))).slice(-300)));
+    } catch (_) { /* storage full */ }
+    const fmt = (n) => Number(n || 0).toLocaleString('en-US');
+    if (window.Swal) {
+      Swal.fire({ icon: 'info', title: `Nakala ${done.length} zilizorudiwa zimekataliwa`, width: 720,
+        html: `<p style="text-align:left;font-size:14px">Sababu: <b>${escapeHtml(RD.REASON)}</b>. Zimehamishiwa kwenye historia. Nakala ya zamani zaidi imebaki.</p><table style="width:100%;font-size:13px;text-align:left"><tr><th>Mtoto</th><th>Kiasi</th><th>Ref</th><th>Iliyobaki</th></tr>${done.map((d) => `<tr><td>${escapeHtml(d.name)}</td><td>${fmt(d.amount)}</td><td>${escapeHtml(d.ref)}</td><td>${d.keptApproved ? 'imeshaidhinishwa' : 'inasubiri (ya zamani)'}</td></tr>`).join('')}</table>` });
+    } else {
+      toast(`Nakala ${done.length} zilizorudiwa zimekataliwa: ${RD.REASON}.`, 'warning', 9000);
+    }
+  }
+  // Before ANY approval: the ref is checked again (older waiting copy, Worker index: approved + pending).
+  // HOLD: a waiting item the director parked (e.g. payment without an NMB ref, a second identical payment, an
+  // identical repeated request). It stays in approvals, cannot be approved, and "Ondoa hold" puts it back.
+  function isOnHold(record) { return String(record?.status || '').toLowerCase() === 'hold'; }
+  async function releaseHold(record) {
+    const ok = await Swal.fire({ icon: 'question', title: 'Ondoa hold?', text: 'Itarudi kusubiri idhini kama kawaida.', showCancelButton: true, confirmButtonText: 'Ondoa hold' });
+    if (!ok.isConfirmed) return;
+    const path = resolvePendingRecordPath(record);
+    if (!path) return;
+    await db.ref(P(path)).update({ status: 'pending', holdReleasedAt: Date.now(), holdReleasedBy: actorEmail() });
+    hideDetailModal();
+    toast('Hold imeondolewa.', 'success');
+  }
+  async function refGuard(record) {
+    if (isOnHold(record)) {
+      await Swal.fire({ icon: 'warning', title: 'IMESHIKILIWA (HOLD)', text: `${record.holdReason || ''} Fungua (View) na ubonyeze "Ondoa hold" kwanza.` });
+      return false;
+    }
+    // Wrong fee year: fresh check for this payment (with the older waiting payments of the same child).
+    if (String(record?.sourceModule || '') === 'finance') {
+      const flags = await yearFlagsFor(flattenPendingTree(state.pending, state.selectedYear).map((r) => (r.approvalId === record.approvalId ? { ...r, ...record } : r))).catch(() => new Map());
+      const flag = flags.get(record.approvalId);
+      if (flag) {
+        yearFlags.set(record.approvalId, flag);
+        renderPendingTable();
+        await Swal.fire({ icon: 'error', title: 'MWAKA?', html: yearBannerHtml(flag, false) + '<p style="margin-top:8px">Fungua malipo haya (View) na ubonyeze "Hamishia".</p>' });
+        return false;
+      }
+    }
+    const RD = window.SomapRefDupes;
+    if (!RD || !RD.isPayment(record) || !RD.refOf(record)) return true;
+    const lockedSchoolId = resolveSchoolId();
+    const pl = RD.plan(flattenPendingTree(state.pending, state.selectedYear));
+    const mine = pl.later.find((x) => x.record.approvalId === record.approvalId);
+    if (mine) {
+      await autoRejectDuplicates([mine], [], lockedSchoolId);
+      removePendingLocally(record);
+      hideDetailModal();
+      toast(`Haikuidhinishwa: ${RD.REASON}. Nakala ya zamani zaidi ndiyo imebaki.`, 'warning', 8000);
+      return false;
+    }
+    let a = null;
+    try {
+      a = (await RD.audit([record], lockedSchoolId)).get(record.approvalId) || { sameChildApproved: [], others: [] };
+    } catch (err) {
+      const local = pl.cross.get(pendingKey(record)) || [];
+      if (local.length) {
+        await Swal.fire({ icon: 'error', title: 'REF IMETUMIKA KWA MTOTO MWINGINE', html: RD.bannerHtml({ others: local, sameParent: false }) });
+        return false;
+      }
+      const res = await Swal.fire({ icon: 'warning', title: 'Ref haijakaguliwa', text: 'Kumbukumbu ya marejeo haipatikani sasa (mtandao). Idhinisha tu kama umehakikisha ref hii benki na haijatumika.', showCancelButton: true, confirmButtonText: 'Idhinisha hata hivyo', cancelButtonText: 'Subiri' });
+      return res.isConfirmed;
+    }
+    if (a.sameChildApproved.length) {
+      await autoRejectDuplicates([{ record, keep: { approvalId: a.sameChildApproved[0].approvalId, approved: true } }], [], lockedSchoolId);
+      removePendingLocally(record);
+      hideDetailModal();
+      toast(`Haikuidhinishwa: ${RD.REASON} (ref hii imeshaidhinishwa kwa mtoto huyu).`, 'warning', 8000);
+      return false;
+    }
+    const local = (pl.cross.get(pendingKey(record)) || []).filter((o) => !a.others.some((f) => f.approvalId === o.approvalId));
+    const others = a.others.concat(local);
+    if (!others.length) { refConflicts.delete(record.approvalId); return true; }
+    const conflict = { others, sameParent: others.every((o) => o.sameParent === true) };
+    refConflicts.set(record.approvalId, conflict);
+    renderPendingTable();
+    if (conflict.sameParent) return true;
+    await Swal.fire({ icon: 'error', title: 'REF IMETUMIKA KWA MTOTO MWINGINE', html: RD.bannerHtml(conflict), width: 640 });
+    return false;
+  }
 
   function schedulePendingRebuild() {
     if (state.pendingRefreshTimer) clearTimeout(state.pendingRefreshTimer);
@@ -855,6 +1117,8 @@
         <td>${formatDate(row.datePaid || row.createdAt)}</td>
         <td>
           <div class="font-semibold text-slate-100">${isConfig ? configDisplay.studentName : (row.studentName || row.configTarget || '--')}</div>
+          ${yearFlags.has(row.approvalId) ? `<div class="mt-1 inline-block rounded-full px-2 py-0.5 text-[0.65rem] font-bold bg-rose-700/70 text-rose-50">MWAKA? ${yearFlags.get(row.approvalId).year} &rarr; ${yearFlags.get(row.approvalId).toYear}</div>` : ''}
+          ${refConflicts.has(row.approvalId) ? `<div class="mt-1 inline-block rounded-full px-2 py-0.5 text-[0.65rem] font-bold ${refConflicts.get(row.approvalId).sameParent ? 'bg-amber-700/60 text-amber-100' : 'bg-rose-700/70 text-rose-50'}">REF IMETUMIKA KWA MTOTO MWINGINE</div>` : ''}
           <div class="text-xs text-slate-400">${isConfig ? configDisplay.studentAdm : (row.studentAdm || '')}</div>
         </td>
         <td>${isConfig ? configDisplay.className : (row.className || '--')}</td>
@@ -882,6 +1146,8 @@
         </td>`;
 
       const [viewBtn, approveBtn] = tr.querySelectorAll('button');
+      const refBlocked = (refConflicts.has(row.approvalId) && !refConflicts.get(row.approvalId).sameParent) || yearFlags.has(row.approvalId) || isOnHold(row);
+      if (refBlocked && approveBtn) { approveBtn.disabled = true; approveBtn.title = 'REF IMETUMIKA KWA MTOTO MWINGINE: Mkuu wa Fedha aamue'; approveBtn.style.opacity = '0.4'; approveBtn.style.cursor = 'not-allowed'; }
       viewBtn?.addEventListener('click', () => openDetailModal(row));
       approveBtn?.addEventListener('click', () => approveRecord(row));
       const assignBtn = tr.querySelector('.assign-year-btn');
@@ -1187,8 +1453,21 @@
 
     const moduleMessage = buildModuleReminder(viewModel.sourceModule);
 
+    const refConflict = refConflicts.get(record?.approvalId);
+    const yearFlag = yearFlags.get(record?.approvalId);
+    const onHold = isOnHold(record);
+    const holdBanner = onHold ? `<div style="border:2px solid #f59e0b;background:rgba(245,158,11,.15);color:#fde68a;border-radius:14px;padding:10px 14px"><b>IMESHIKILIWA (HOLD)</b>: ${escapeHtml(record.holdReason || '')}<div style="margin-top:8px"><button type="button" data-release-hold="1" style="background:#f59e0b;color:#111;border:0;border-radius:999px;padding:6px 14px;font-weight:700;cursor:pointer">Ondoa hold</button></div></div>` : '';
+    const refBanner = holdBanner + yearBannerHtml(yearFlag) + (window.SomapRefDupes ? window.SomapRefDupes.bannerHtml(refConflict) : '');
+    if (els.approveBtn) {
+      const blocked = Boolean(refConflict && !refConflict.sameParent) || Boolean(yearFlag) || onHold;
+      els.approveBtn.disabled = blocked;
+      els.approveBtn.style.opacity = blocked ? '0.4' : '';
+      els.approveBtn.style.cursor = blocked ? 'not-allowed' : '';
+      els.approveBtn.title = blocked ? 'REF IMETUMIKA KWA MTOTO MWINGINE: Mkuu wa Fedha aamue' : '';
+    }
     els.detailContent.innerHTML = `
       <div class="space-y-4">
+        ${refBanner}
         ${moduleMessage}
         ${metaHtml}
         ${notesHtml}
@@ -1196,6 +1475,10 @@
         ${buildLedgerPreview(viewModel)}
       </div>`;
 
+    const releaseBtn = els.detailContent.querySelector('[data-release-hold]');
+    if (releaseBtn) releaseBtn.addEventListener('click', () => releaseHold(record));
+    const moveBtn = els.detailContent.querySelector('[data-move-year]');
+    if (moveBtn) moveBtn.addEventListener('click', () => moveRecordToYear(record, Number(moveBtn.dataset.moveYear)));
     els.detailModal.classList.add('active');
     els.detailModal.classList.remove('hidden');
   }
@@ -1851,6 +2134,7 @@
     try {
       showLoader(true);
       if (!(await ensureStillPending(record))) return;
+      if (!(await refGuard(record))) return;
       await processApprovalUnchecked(record);
     } finally {
       processingApprovals.delete(key);
@@ -2168,14 +2452,16 @@
     const fin = await window.SomapFinance?.loadStudentFinance?.(year, studentId).catch(() => null);
     const classLevel = fin?.classLevel || '';
     if (!classLevel) return;
-    const [classNode, ledger, override, pending] = await Promise.all([
+    const [classNode, ledger, override, pending, fee1, fee2] = await Promise.all([
       read(`feesStructure/${year}/${classLevel}`),
       read(`financeLedgers/${year}/${studentId}/payments`),
       read(`studentOverrides/${year}/${studentId}`),
       read('approvalsPending'),
+      read(`studentFees/${year}/${studentId}`).catch(() => null),
+      read(`finance/${year}/studentFees/${studentId}`).catch(() => null),
     ]);
     const payments = Object.values(ledger || {}).map((p) => ({ amount: Number(p?.amount || 0), ts: Number(p?.timestamp || 0) }));
-    const proposal = AF.earlyProposal({ ada, classLevel, classNode, payments, override });
+    const proposal = AF.earlyProposal({ ada, classLevel, classNode, payments, override, feeOverride: fee1 || fee2 || null });
     if (!proposal) return;
     const waiting = Object.values(pending || {}).some((r) => r && r.status === 'pending'
       && r.modulePayload?.configAction === 'ada:early-override'
@@ -2233,7 +2519,9 @@
       /^feesStructure\/20\d{2}(\/|$)/.test(path) ||
       /^installmentPlans\/20\d{2}(\/|$)/.test(path) ||
       /^studentOverrides\/20\d{2}(\/|$)/.test(path) ||
-      /^finance\/20\d{2}\/(classes|plans|studentFees|studentPlans|studentCustomSchedules)(\/|$)/.test(path)
+      /^finance\/20\d{2}\/(classes|plans|studentFees|studentPlans|studentCustomSchedules)(\/|$)/.test(path) ||
+      // Early offer (ada + remedial paid together): the remedial instalments of that one child, nothing else.
+      (payload.configAction === 'ada:early-offer' && new RegExp(`^remedial/payments/20\\d{2}/${String(payload.studentId || '').replace(/[^A-Za-z0-9_-]/g, '')}/\\d{2}$`).test(path) && Boolean(payload.studentId))
     );
 
     operations.forEach((operation) => {

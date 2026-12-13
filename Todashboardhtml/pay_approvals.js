@@ -59,8 +59,10 @@
 
   // Exactly the four writes of transportpayments.html savePayment(), for the year the money was paid in.
   function transportWrites(prefix, sub, approvalId, by) {
-    const year = String(new Date(noonMs(sub.paid_date) + 3 * 3600 * 1000).getUTCFullYear());
     const month = Number(sub.transport_month);
+    // The year of the bus month nearest to the payment date (December bus paid in January = last year).
+    const paidMs = noonMs(sub.paid_date); const py = new Date(paidMs + 3 * 3600 * 1000).getUTCFullYear();
+    const year = String([py - 1, py, py + 1].reduce((best, c) => (Math.abs(Date.UTC(c, month - 1, 15) - paidMs) < Math.abs(Date.UTC(best, month - 1, 15) - paidMs) ? c : best), py));
     const monthName = MONTHS[month] || `Month ${month}`;
     const paidAt = noonMs(sub.paid_date);
     const timestamp = Date.now();
@@ -224,7 +226,14 @@
     sec.innerHTML = `<b style="color:#e9c46a">Malipo ya wazazi (Lipa sasa)</b> · yanayosubiri: <b>${summary.waiting}</b>. Yanaonekana kwenye foleni hapa chini (School Fees / Transport), ref tayari imekaguliwa.${err ? `<br><span style="color:#fca5a5">Haikusawazishwa: ${String(err.message || err).replace(/[<>&]/g, '')}</span>` : ''}`;
   }
 
-  window.SomapPayApprovals = { sync, verify, decided, REASONS };
+  /** A parent's payment re-queued under a new approval (e.g. moved to the right fee year): the submission follows it. */
+  async function requeued(record, newApprovalId) {
+    const ps = record && record.modulePayload && record.modulePayload.parentSubmission;
+    if (!ps || !ps.id || !newApprovalId) return null;
+    return api('POST', '/s/queued', { schoolId: schoolId(), items: [{ id: ps.id, approvalId: newApprovalId }] });
+  }
+
+  window.SomapPayApprovals = { sync, verify, decided, requeued, REASONS };
   function start() {
     const auth = firebase.auth();
     const go = (u) => { if (u) { sync(); setTimeout(() => backgroundRefresh().catch(() => {}), 8000); } };

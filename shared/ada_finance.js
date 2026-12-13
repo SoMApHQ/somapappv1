@@ -274,6 +274,14 @@
     return Date.UTC(y, num(dl[0]) - 1, num(dl[1]), 23, 59, 59, 999) - 3 * 3600 * 1000;
   }
 
+  /** The end of the early OFFER (ada.earlyOfferCutoff, e.g. [11, 10, -1] = 10 November the year before), or 0 when the year has none. */
+  function earlyOfferCutoffMs(ada) {
+    const dl = ada && ada.earlyOfferCutoff;
+    if (!Array.isArray(dl) || !num(dl[0]) || !num(dl[1])) return 0;
+    const y = Number(ada.year) + num(dl[2]);
+    return Date.UTC(y, num(dl[0]) - 1, num(dl[1]), 23, 59, 59, 999) - 3 * 3600 * 1000;
+  }
+
   /**
    * "Lipa yote mapema": did this child pay the full early amount by the early deadline?
    * input: { ada, classLevel, classNode (feesStructure/{y}/{class}), payments: [{amount, ts}] (approved,
@@ -282,7 +290,7 @@
    * The early amount comes from Finance (classNode.planOptions.early) and falls back to the Ada table.
    */
   function earlyProposal(input) {
-    const { ada, classLevel, classNode, payments, override } = input || {};
+    const { ada, classLevel, classNode, payments, override, feeOverride } = input || {};
     if (!ada || !classLevel) return null;
     const planKey = (ada.classPlan || {})[classLevel];
     const adaEarly = planKey && ada.plans[planKey] ? num(ada.plans[planKey].early) : 0;
@@ -291,10 +299,75 @@
     if (!(fee > 0)) return null;
     const planId = ids(ada.year).early;
     if (override && String(override.planId || '') === planId) return null;
+    // Never proposed for a child Finance already gave a per-child fee (Set Fee), nor for one who paid for the
+    // year on or before the early-offer cutoff (that offer is decided child by child, e.g. ada + remedial together).
+    if ((feeOverride && num(feeOverride.feePerYear != null ? feeOverride.feePerYear : feeOverride) > 0) || (override && num(override.feePerYear) > 0)) return null;
+    const offerMs = earlyOfferCutoffMs(ada);
+    if (offerMs && (payments || []).some((p) => num(p.ts) > 0 && num(p.ts) <= offerMs)) return null;
     const deadlineMs = earlyDeadlineMs(ada);
     const paidByDeadline = (payments || []).reduce((s, p) => s + (num(p.ts) > 0 && num(p.ts) <= deadlineMs ? num(p.amount) : 0), 0);
     if (paidByDeadline < fee) return null;
     return { fee, planId, planName: `Lipa yote mapema (${ada.year})`, paidByDeadline, deadlineMs };
+  }
+
+  /**
+   * The early OFFER (paid on or before ada.earlyOfferCutoff), per child. Director's rule (2026-12-13):
+   *  - remedial classes (ada.remedial.classes, e.g. 4/6/7): ada = paid - remedial total; the remedial is recorded
+   *    as paid in all its instalments (remedial/payments), so it is not counted as ada;
+   *  - other classes with an early price (2/3/5): fee = what was paid (paid in full);
+   *  - classes without an early price, or less than half the year fee paid: 'partial' (the director decides).
+   * payments: [{ amount, ts, hold }] (approved and waiting); held ones are not counted.
+   * -> null | { kind: 'full'|'partial', paid, fee, remedial: { total, parts: [{ key, amount }] } | null }
+   */
+  function offerProposal(input) {
+    const { ada, classLevel, payments } = input || {};
+    const cut = earlyOfferCutoffMs(ada);
+    if (!cut || !classLevel) return null;
+    const counted = (payments || []).filter((p) => !p.hold && num(p.ts) > 0 && num(p.ts) <= cut && num(p.amount) > 0);
+    if (!counted.length) return null;
+    const paid = counted.reduce((s, p) => s + num(p.amount), 0);
+    const planKey = (ada.classPlan || {})[classLevel];
+    const plan = planKey ? ada.plans[planKey] : null;
+    const rem = ada.remedial && (ada.remedial.classes || []).includes(classLevel) ? ada.remedial : null;
+    const remTotal = rem ? num(rem.total) : 0;
+    const fee = paid - remTotal;
+    if (!plan || !plan.early || fee < num(plan.yearFee) / 2) return { kind: 'partial', paid, fee: null, remedial: null };
+    const keys = (rem && rem.keys) || [];
+    return { kind: 'full', paid, fee, remedial: rem ? { total: remTotal, parts: (rem.amounts || []).map((a, i) => ({ key: keys[i], amount: num(a) })).filter((p) => p.key) } : null };
+  }
+
+  /** The approval for an early-offer child: per-child fee + plan "lipa yote" (+ remedial paid), in one financeconfig request. */
+  function offerOverrideRecord(proposal, meta) {
+    const y = String(meta.year);
+    const sid = String(meta.studentId || '');
+    if (!sid || /[.#$/[\]]/.test(sid)) throw new Error('Bad student id');
+    const planId = ids(y).early;
+    const planName = `Lipa yote mapema (${y})`;
+    const before = meta.before || null;
+    const merged = { ...(before || {}), feePerYear: proposal.fee, planId, planName, paymentPlan: planName, customSchedule: null, updatedAt: meta.now, updatedBy: meta.recordedBy };
+    const name = meta.studentName || sid;
+    const fmt = (n) => num(n).toLocaleString('en-US');
+    const remText = proposal.remedial ? ` = ada ${fmt(proposal.fee)} + remedial ${fmt(proposal.remedial.total)} (imelipwa yote)` : '';
+    const summary = `Ofa ya ${meta.cutoffText || 'tarehe ya ofa'}: ${name} (${meta.studentAdm || sid}) alilipa ${fmt(proposal.paid)}${remText}. Ada ${y} = ${fmt(proposal.fee)}, imelipwa yote.`;
+    const paidAt = meta.paidDate || '';
+    const operations = [
+      { op: 'set', path: `finance/${y}/studentFees/${sid}`, value: { feePerYear: proposal.fee, locked: true, reason: 'early-offer', updatedAt: meta.now, updatedBy: meta.recordedBy } },
+      { op: 'set', path: `finance/${y}/studentPlans/${sid}`, value: { planId, updatedAt: meta.now, updatedBy: meta.recordedBy } },
+      { op: 'set', path: `finance/${y}/studentCustomSchedules/${sid}`, value: null },
+      { op: 'set', path: `studentOverrides/${y}/${sid}`, value: merged },
+    ];
+    (proposal.remedial ? proposal.remedial.parts : []).forEach((p) => operations.push({ op: 'set', path: `remedial/payments/${y}/${sid}/${p.key}`,
+      value: { amount: p.amount, paidAt, note: `Ofa ya ${meta.cutoffText || ''}: imo kwenye malipo ya ${fmt(proposal.paid)}`, source: 'early-offer', recordedAt: meta.now, recordedBy: meta.recordedBy } }));
+    return {
+      approvalId: meta.approvalId, schoolId: meta.schoolId, sourceModule: 'financeconfig', source: 'Finance Config', status: 'pending',
+      forYear: Number(y), academicYear: Number(y), financeYear: Number(y), createdAt: meta.now, datePaid: meta.now, recordedBy: meta.recordedBy,
+      studentName: name, studentAdm: meta.studentAdm || sid, studentId: sid, className: meta.className || '', parentContact: '',
+      amountPaidNow: 0, paymentMethod: 'Config Change', configTarget: name, configSummary: summary, notes: summary,
+      modulePayload: {
+        configAction: 'ada:early-offer', studentId: sid, studentName: name, studentAdm: meta.studentAdm || sid, className: meta.className || '',
+        operations, historyEntries: [{ year: y, category: 'overrides', id: sid, action: 'update', before, after: merged }],
+      },
+    };
   }
 
   /** The per-child override approval, in the shape paymentedits.html queues (Set Fee + Set Plan in one). */
@@ -324,5 +397,5 @@
     };
   }
 
-  return { CLASS_ORDER, ids, financeConfigFromAda, queueYearAllowed, classShape, diff, approvalRecords, adaOverlayFromFinance, earlyDeadlineMs, earlyProposal, earlyOverrideRecord };
+  return { CLASS_ORDER, ids, financeConfigFromAda, queueYearAllowed, classShape, diff, approvalRecords, adaOverlayFromFinance, earlyDeadlineMs, earlyOfferCutoffMs, earlyProposal, earlyOverrideRecord, offerProposal, offerOverrideRecord };
 });
