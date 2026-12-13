@@ -17,6 +17,9 @@
     return i >= 0 ? p.slice(0, i + 1) : p.replace(/[^/]*$/, '');
   }
 
+  let cancelCurrent = null;
+  /** Stops the run in progress (its promise resolves { ok: false, error: 'cancelled' }). */
+  function cancel() { if (cancelCurrent) cancelCurrent(); }
   function refresh({ year, only, timeoutMs = 120000 } = {}) {
     return new Promise((resolve) => {
       const keep = YEAR_KEYS.map((k) => [k, localStorage.getItem(k)]);
@@ -31,6 +34,7 @@
       let done = false;
       const finish = (result) => {
         if (done) return; done = true;
+        cancelCurrent = null;
         window.removeEventListener('message', onMsg);
         clearTimeout(timer);
         frame.remove();
@@ -42,8 +46,9 @@
       const onMsg = (e) => { if (e.origin === location.origin && e.source === frame.contentWindow && e.data && e.data.type === 'somap-statement-sync') finish(e.data); };
       window.addEventListener('message', onMsg);
       const timer = setTimeout(() => finish({ ok: false, error: 'timeout' }), timeoutMs);
+      cancelCurrent = () => finish({ ok: false, error: 'cancelled' });
       document.body.appendChild(frame);
     });
   }
-  root.SomapFinanceBridge = { refresh };
+  root.SomapFinanceBridge = { refresh, cancel };
 })(typeof window !== 'undefined' ? window : this);

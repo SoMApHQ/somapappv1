@@ -130,29 +130,54 @@
 
   // ------------------------------------------------------------------ statement refresh queue
   // After an approval, finance.html (hidden frame) recomputes the affected learners and uploads their statements.
-  // Several approvals close together are combined: one child, a few children, or the whole year when many
-  // learners (e.g. a class fee change) are affected. Runs one at a time, a few seconds after the last approval.
+  // That frame is the whole finance page on the SAME thread as this page: while it loads, approvals.html freezes.
+  // So it runs only when the page is idle (no click or key for IDLE_MS) and all waiting learners go in ONE run
+  // (only=id1,id2,...; the whole year when a class change affects everyone or the batch is large).
+  const IDLE_MS = 45000;
   const queue = { years: new Map(), timer: null, running: false };
+  let lastActivity = Date.now();
+  // Any click or key while a run is in progress stops it (the page must answer at once); it is queued again.
+  ['pointerdown', 'keydown'].forEach((ev) => document.addEventListener(ev, () => {
+    lastActivity = Date.now();
+    if (queue.running && window.SomapFinanceBridge && window.SomapFinanceBridge.cancel) window.SomapFinanceBridge.cancel();
+  }, true));
+  function schedule(ms) { clearTimeout(queue.timer); queue.timer = setTimeout(runQueue, ms); }
   function refreshLater(year, studentId) {
-    if (!window.SomapFinanceBridge || !year) return;
+    if (!window.SomapFinanceBridge || !year) return Promise.resolve(null);
     const y = Number(year);
-    const q = queue.years.get(y) || { all: false, ids: new Set() };
+    const q = queue.years.get(y) || { all: false, ids: new Set(), waiters: [] };
     if (!studentId) q.all = true; else q.ids.add(studentId);
     queue.years.set(y, q);
-    clearTimeout(queue.timer);
-    queue.timer = setTimeout(runQueue, 4000);
+    lastActivity = Date.now();
+    schedule(IDLE_MS);
+    return new Promise((resolve) => q.waiters.push(resolve));
   }
   async function runQueue() {
-    if (queue.running) { queue.timer = setTimeout(runQueue, 5000); return; }
+    const idleFor = Date.now() - lastActivity;
+    if (queue.running) { schedule(5000); return; }
+    if (idleFor < IDLE_MS) { schedule(IDLE_MS - idleFor + 200); return; }
     queue.running = true;
     try {
       while (queue.years.size) {
         const [y, q] = queue.years.entries().next().value;
         queue.years.delete(y);
-        if (q.all || q.ids.size > 3) {
-          await window.SomapFinanceBridge.refresh({ year: y, timeoutMs: 240000 });
+        let result;
+        if (q.all || q.ids.size > 30) {
+          result = await window.SomapFinanceBridge.refresh({ year: y, timeoutMs: 240000 });
           localStorage.setItem(`somap.stmtFull.${schoolId()}.${y}`, String(Date.now()));
-        } else for (const id of q.ids) await window.SomapFinanceBridge.refresh({ year: y, only: id, timeoutMs: 120000 });
+        } else if (q.ids.size) {
+          result = await window.SomapFinanceBridge.refresh({ year: y, only: [...q.ids].join(','), timeoutMs: 120000 });
+        }
+        if (result && result.error === 'cancelled') {
+          // Put back (merged with anything queued meanwhile) and wait for the next idle moment.
+          const again = queue.years.get(y) || { all: false, ids: new Set(), waiters: [] };
+          again.all = again.all || q.all; q.ids.forEach((id) => again.ids.add(id)); again.waiters.push(...q.waiters);
+          queue.years.set(y, again);
+          schedule(IDLE_MS);
+          return;
+        }
+        q.waiters.forEach((w) => w(result || null));
+        if (queue.years.size && Date.now() - lastActivity < IDLE_MS) { schedule(IDLE_MS); return; }
       }
     } finally { queue.running = false; }
   }
@@ -203,7 +228,8 @@
       }).catch((e) => ({ error: e.message }));
       out.receipt = receipt;
       // finance.html recomputes the child (hidden frame) so the statement and the receipt's year summary are current.
-      if (window.SomapFinanceBridge && mod === 'finance' && studentKey) out.snapshot = await window.SomapFinanceBridge.refresh({ year, only: studentKey, timeoutMs: 90000 });
+      // Queued: runs when the page is idle, together with the other approvals (never freezes approving).
+      if (window.SomapFinanceBridge && mod === 'finance' && studentKey) out.snapshot = await refreshLater(year, studentKey);
       // Transport: the statement shows transport debt too; refresh the child for the statement year.
       if (mod === 'transport' && studentKey) statementYear().then((y) => refreshLater(y, studentKey)).catch(() => {});
     }
