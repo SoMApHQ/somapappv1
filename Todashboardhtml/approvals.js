@@ -539,7 +539,117 @@
     refConflicts.clear();
     conflicts.forEach((v, k) => refConflicts.set(k, v));
     if (rejects.length) await autoRejectDuplicates(rejects, pl.restore.filter((k) => !rejecting.has(k)), lockedSchoolId);
-    return rows.filter((r) => !rejecting.has(r));
+    const kept = rows.filter((r) => !rejecting.has(r));
+    // Wrong-year check needs the year's finance figures: in the background, then the list is drawn again.
+    yearSweep(kept).then((changed) => { if (changed) renderPendingTable(); }).catch((err) => console.warn('Approvals: year check skipped', err));
+    return kept;
+  }
+
+  // ------------------------------------------------------------------ wrong fee year ("MWAKA?")
+  // A school-fee payment recorded after the school's fee-year switch day (settings/feeYearSwitch, default
+  // 1 December) for the old year, when the child does not owe that much in the old year (already cleared, or
+  // the amount is more than what is left after older waiting payments): red badge, Approve blocked, and a
+  // "Hamishia {next year}" button that re-queues it in the right year (old one rejected: "Mwaka si sahihi").
+  const yearFlags = new Map();
+  let feeYearSwitchSetting;
+  async function feeYearSwitch() {
+    if (feeYearSwitchSetting === undefined) feeYearSwitchSetting = await sref('settings/feeYearSwitch').once('value').then((s) => s.val()).catch(() => null);
+    return feeYearSwitchSetting;
+  }
+  const WRONG_YEAR_REASON = 'Mwaka si sahihi';
+  function feePaymentYear(r) { return Number(r.forYear || r.academicYear || r.financeYear || 0); }
+  async function yearFlagsFor(rows) {
+    const C = window.SomapStatementCore;
+    const F = window.SomapFinance;
+    const out = new Map();
+    if (!C || !C.feeYearFor || !F || !F.loadStudentFinance) return out;
+    const sw = await feeYearSwitch();
+    const fee = rows.filter((r) => r && String(r.sourceModule || '') === 'finance' && !/^REJECTED|^DUPLICATE/i.test(String(r.status || '')) && feePaymentYear(r) > 2000);
+    const byChild = new Map();
+    fee.forEach((r) => {
+      const y = feePaymentYear(r);
+      const at = Number(r.createdAt || r.datePaid || 0);
+      const rule = at ? C.feeYearFor(at, sw) : y;
+      const key = `${r.modulePayload?.studentKey || r.studentAdm || ''}|${y}`;
+      if (!byChild.has(key)) byChild.set(key, { y, rule, rows: [] });
+      const g = byChild.get(key);
+      g.rule = Math.max(g.rule, rule);
+      g.rows.push(r);
+    });
+    for (const g of byChild.values()) {
+      if (!(g.rule > g.y)) continue;
+      const sid = g.rows[0].modulePayload?.studentKey;
+      if (!sid) continue;
+      // eslint-disable-next-line no-await-in-loop
+      const fin = await F.loadStudentFinance(g.y, sid).catch(() => null);
+      if (!fin) continue;
+      let left = Math.max(0, Number(fin.outstanding) || 0);
+      g.rows.sort((a, b) => Number(a.createdAt || a.datePaid || 0) - Number(b.createdAt || b.datePaid || 0));
+      g.rows.forEach((r) => {
+        const amt = Number(r.amountPaidNow || r.modulePayload?.payment?.amount || 0);
+        const at = Number(r.createdAt || r.datePaid || 0);
+        const rule = at ? C.feeYearFor(at, sw) : g.y;
+        if (rule > g.y && amt > left) out.set(r.approvalId, { year: g.y, toYear: rule, owed: left, amount: amt });
+        left = Math.max(0, left - amt);
+      });
+    }
+    return out;
+  }
+  async function yearSweep(rows) {
+    const flags = await yearFlagsFor(rows || []);
+    const before = JSON.stringify([...yearFlags.keys()].sort());
+    yearFlags.clear();
+    flags.forEach((v, k) => yearFlags.set(k, v));
+    return before !== JSON.stringify([...yearFlags.keys()].sort());
+  }
+  function yearBannerHtml(flag, withButton = true) {
+    if (!flag) return '';
+    const fmtN = (n) => Number(n || 0).toLocaleString('en-US');
+    const why = flag.owed > 0 ? `mtoto anadaiwa ${flag.year} TSh ${fmtN(flag.owed)} tu, malipo ni TSh ${fmtN(flag.amount)}` : `ada ya ${flag.year} imeshalipwa`;
+    return `<div style="border:2px solid #ef4444;background:rgba(239,68,68,.18);color:#fecaca;border-radius:14px;padding:10px 14px"><b>MWAKA? Malipo haya yamewekwa ${flag.year}</b>, lakini ${why}. Yameingizwa baada ya kuanza kwa mwaka mpya wa ada: ni ya ${flag.toYear}. Kuidhinisha kumezuiwa mpaka yarekebishwe.${withButton ? `<div style="margin-top:8px"><button type="button" data-move-year="${flag.toYear}" style="background:#ef4444;color:#fff;border:0;border-radius:999px;padding:6px 14px;font-weight:700;cursor:pointer">Hamishia ${flag.toYear}</button></div>` : ''}</div>`;
+  }
+  async function moveRecordToYear(record, toYear) {
+    const fromYear = feePaymentYear(record);
+    const ok = await Swal.fire({ icon: 'question', title: `Hamishia ${toYear}?`, html: `Malipo ya <b>${escapeHtml(record.studentName || '')}</b> (${Number(record.amountPaidNow || 0).toLocaleString('en-US')}) yataingia tena kwenye approvals kama ada ya <b>${toYear}</b>. Ya ${fromYear} itakataliwa: "${WRONG_YEAR_REASON}". Hakuna kinachoidhinishwa sasa.`, showCancelButton: true, confirmButtonText: `Hamishia ${toYear}`, cancelButtonText: 'Acha' });
+    if (!ok.isConfirmed) return;
+    const key = pendingKey(record);
+    if (processingApprovals.has(key)) return;
+    processingApprovals.add(key);
+    showLoader(true);
+    try {
+      if (!(await ensureStillPending(record))) return;
+      const lockedSchoolId = resolveSchoolId();
+      const newRef = sref('approvalsPending').push();
+      const { pendingPath, _ref, _fingerprint, ...rest } = record;
+      const breakdown = Array.isArray(rest.modulePayload?.breakdown) ? rest.modulePayload.breakdown.map((b) => (b && b.label === 'Academic Year' ? { ...b, value: String(toYear) } : b)) : rest.modulePayload?.breakdown;
+      const moved = {
+        ...rest, approvalId: newRef.key, status: 'pending', academicYear: String(toYear), forYear: Number(toYear), financeYear: Number(toYear),
+        totalRequired: 0, totalPaidBefore: 0, newBalanceAfterThis: 0,
+        notes: `[Imehamishwa kutoka ${fromYear}: ${WRONG_YEAR_REASON}] ${rest.notes || ''}`.trim(),
+        movedFromApprovalId: record.approvalId, movedFromYear: fromYear, movedAt: Date.now(), movedBy: actorEmail(),
+        createdAt: Number(record.createdAt || Date.now()),
+        modulePayload: { ...(rest.modulePayload || {}), breakdown },
+      };
+      await moveApprovalToHistory({ ...record, status: 'REJECTED_WRONG_YEAR', rejectedReason: WRONG_YEAR_REASON, movedToApprovalId: newRef.key, movedToYear: Number(toYear), rejectedAt: Date.now(), rejectedBy: actorEmail() }, 'rejected', lockedSchoolId);
+      await newRef.set(moved);
+      handledPendingKeys.add(key);
+      yearFlags.delete(record.approvalId);
+      if (record.modulePayload?.parentSubmission) {
+        // The parent's submission now points at the re-queued approval (no rejection SMS: nothing was refused).
+        window.SomapPayApprovals?.requeued?.(record, newRef.key).catch(() => {});
+      } else {
+        window.SomapPayApprovals?.decided(record, 'rejected', '').catch(() => {});
+      }
+      removePendingLocally(record);
+      hideDetailModal();
+      toast(`Imehamishiwa ${toYear}. Sasa inasubiri idhini kama ada ya ${toYear}.`, 'success', 7000);
+    } catch (err) {
+      console.error('Approvals: move to year failed', err);
+      toast(err?.message || 'Imeshindwa kuhamisha', 'danger');
+    } finally {
+      processingApprovals.delete(key);
+      showLoader(false);
+    }
   }
   async function autoRejectDuplicates(rejects, restore, lockedSchoolId) {
     const RD = window.SomapRefDupes;
@@ -583,6 +693,17 @@
   }
   // Before ANY approval: the ref is checked again (older waiting copy, Worker index: approved + pending).
   async function refGuard(record) {
+    // Wrong fee year: fresh check for this payment (with the older waiting payments of the same child).
+    if (String(record?.sourceModule || '') === 'finance') {
+      const flags = await yearFlagsFor(flattenPendingTree(state.pending, state.selectedYear).map((r) => (r.approvalId === record.approvalId ? { ...r, ...record } : r))).catch(() => new Map());
+      const flag = flags.get(record.approvalId);
+      if (flag) {
+        yearFlags.set(record.approvalId, flag);
+        renderPendingTable();
+        await Swal.fire({ icon: 'error', title: 'MWAKA?', html: yearBannerHtml(flag, false) + '<p style="margin-top:8px">Fungua malipo haya (View) na ubonyeze "Hamishia".</p>' });
+        return false;
+      }
+    }
     const RD = window.SomapRefDupes;
     if (!RD || !RD.isPayment(record) || !RD.refOf(record)) return true;
     const lockedSchoolId = resolveSchoolId();
@@ -980,6 +1101,7 @@
         <td>${formatDate(row.datePaid || row.createdAt)}</td>
         <td>
           <div class="font-semibold text-slate-100">${isConfig ? configDisplay.studentName : (row.studentName || row.configTarget || '--')}</div>
+          ${yearFlags.has(row.approvalId) ? `<div class="mt-1 inline-block rounded-full px-2 py-0.5 text-[0.65rem] font-bold bg-rose-700/70 text-rose-50">MWAKA? ${yearFlags.get(row.approvalId).year} &rarr; ${yearFlags.get(row.approvalId).toYear}</div>` : ''}
           ${refConflicts.has(row.approvalId) ? `<div class="mt-1 inline-block rounded-full px-2 py-0.5 text-[0.65rem] font-bold ${refConflicts.get(row.approvalId).sameParent ? 'bg-amber-700/60 text-amber-100' : 'bg-rose-700/70 text-rose-50'}">REF IMETUMIKA KWA MTOTO MWINGINE</div>` : ''}
           <div class="text-xs text-slate-400">${isConfig ? configDisplay.studentAdm : (row.studentAdm || '')}</div>
         </td>
@@ -1008,7 +1130,7 @@
         </td>`;
 
       const [viewBtn, approveBtn] = tr.querySelectorAll('button');
-      const refBlocked = refConflicts.has(row.approvalId) && !refConflicts.get(row.approvalId).sameParent;
+      const refBlocked = (refConflicts.has(row.approvalId) && !refConflicts.get(row.approvalId).sameParent) || yearFlags.has(row.approvalId);
       if (refBlocked && approveBtn) { approveBtn.disabled = true; approveBtn.title = 'REF IMETUMIKA KWA MTOTO MWINGINE: Mkuu wa Fedha aamue'; approveBtn.style.opacity = '0.4'; approveBtn.style.cursor = 'not-allowed'; }
       viewBtn?.addEventListener('click', () => openDetailModal(row));
       approveBtn?.addEventListener('click', () => approveRecord(row));
@@ -1316,9 +1438,10 @@
     const moduleMessage = buildModuleReminder(viewModel.sourceModule);
 
     const refConflict = refConflicts.get(record?.approvalId);
-    const refBanner = window.SomapRefDupes ? window.SomapRefDupes.bannerHtml(refConflict) : '';
+    const yearFlag = yearFlags.get(record?.approvalId);
+    const refBanner = yearBannerHtml(yearFlag) + (window.SomapRefDupes ? window.SomapRefDupes.bannerHtml(refConflict) : '');
     if (els.approveBtn) {
-      const blocked = Boolean(refConflict && !refConflict.sameParent);
+      const blocked = Boolean(refConflict && !refConflict.sameParent) || Boolean(yearFlag);
       els.approveBtn.disabled = blocked;
       els.approveBtn.style.opacity = blocked ? '0.4' : '';
       els.approveBtn.style.cursor = blocked ? 'not-allowed' : '';
@@ -1334,6 +1457,8 @@
         ${buildLedgerPreview(viewModel)}
       </div>`;
 
+    const moveBtn = els.detailContent.querySelector('[data-move-year]');
+    if (moveBtn) moveBtn.addEventListener('click', () => moveRecordToYear(record, Number(moveBtn.dataset.moveYear)));
     els.detailModal.classList.add('active');
     els.detailModal.classList.remove('hidden');
   }

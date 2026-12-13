@@ -358,6 +358,27 @@ export async function syncPendingRefs(env, fb) {
 }
 
 // ------------------------------------------------------------------ public: Lipa sasa
+/** The school's fee-year switch day (Finance setting settings/feeYearSwitch, e.g. { month: 12, day: 1 }). */
+const switchCaches = new WeakMap();
+export async function feeYearSwitch(env, fb, schoolId) {
+  if (!switchCaches.has(env)) switchCaches.set(env, new Map());
+  const switchCache = switchCaches.get(env);
+  const hit = switchCache.get(schoolId);
+  if (hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.v;
+  const path = schoolId === SOCRATES_ID ? 'settings/feeYearSwitch' : `schools/${schoolId}/settings/feeYearSwitch`;
+  const v = fb ? await fb.get(path).catch(() => null) : null;
+  const sw = stCore.parseSwitch(v);
+  switchCache.set(schoolId, { at: Date.now(), v: sw });
+  return sw;
+}
+/** The year of a bus month: the one whose month is nearest to now (December paid in January = last year). */
+export function transportYear(now, month) {
+  const y = new Date(now + 3 * 3600 * 1000).getUTCFullYear();
+  let best = y; let gap = Infinity;
+  for (const c of [y - 1, y, y + 1]) { const g = Math.abs(Date.UTC(c, month - 1, 15) - now); if (g < gap) { gap = g; best = c; } }
+  return best;
+}
+
 export async function submitPayment(request, env, ctx, fb, body) {
   const key = s(body.k, 20);
   const link = await guardedLink(request, env, ctx, key);
@@ -366,8 +387,8 @@ export async function submitPayment(request, env, ctx, fb, body) {
   const children = JSON.parse(link.children || '[]');
   const child = children.find((c) => c.studentId === s(body.studentId, 64));
   if (!child) throw new HttpError(404, 'NO_CHILD', 'Mtoto huyu hayupo kwenye kiungo hiki.', 'Child not on link.');
-  const year = Number(link.year);
-  const snap = await env.DB.prepare('SELECT data FROM st_snapshots WHERE school_id = ?1 AND year = ?2 AND student_id = ?3').bind(link.school_id, year, child.studentId).first();
+  const linkYear = Number(link.year);
+  const snap = await env.DB.prepare('SELECT data FROM st_snapshots WHERE school_id = ?1 AND year = ?2 AND student_id = ?3').bind(link.school_id, linkYear, child.studentId).first();
   const snapshot = snap ? JSON.parse(snap.data) : {};
   const module = body.module === 'transport' ? 'transport' : 'fees';
   if (module === 'transport' && !(snapshot.transport && snapshot.transport.uses)) throw new HttpError(400, 'NO_TRANSPORT', 'Mtoto huyu hayumo kwenye usafiri.', 'Not on transport.');
@@ -391,6 +412,9 @@ export async function submitPayment(request, env, ctx, fb, body) {
   const siblings = new Set(children.flatMap((c) => [c.studentId, c.adm]).filter(Boolean));
   const check = await checkRef(env, { schoolId: link.school_id, ref: body.ref, studentKey: child.studentId, studentAdm: child.adm, siblings });
   if (!check.ok) throw new HttpError(409, check.code, check.message, check.code);
+  // Year rule (all schools): school fees from the switch day (default 1 December) go to the next fee year;
+  // a bus month stays in the year of that month (December 2026 bus = 2026, even on a 2027 link).
+  const year = module === 'fees' ? Math.max(linkYear, stCore.feeYearFor(now, await feeYearSwitch(env, fb, link.school_id))) : transportYear(now, month);
   const id = 'p' + newKey();
   await env.DB.batch([
     env.DB.prepare(`INSERT INTO pay_submissions (id, school_id, year, link_key, student_id, adm, name, cls, module, amount, paid_date, method, ref, paid_by, payer_contact, note, transport_month, status, created_at, updated_at)
