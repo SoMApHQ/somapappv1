@@ -1,6 +1,6 @@
 // Kazi ya likizo: the teacher's page. One personal link per teacher with all their papers.
 // The teacher checks every question and its answer, can change answers, add accepted answers, remove questions,
-// then presses Idhinisha (approve) or Rudisha (return, with a reason). After approval: results and written answers to mark.
+// edit the "learn" note under each question, then press Approve or Return (with a reason). After approval: results and written answers to mark.
 (function () {
   'use strict';
   var P = new URLSearchParams(location.search);
@@ -30,7 +30,7 @@
       .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { d.__status = r.status; return d; }); })
       .catch(function () {
         if (tries > 1) return new Promise(function (ok) { setTimeout(ok, 1200); }).then(function () { return api(method, path, body, tries - 1); });
-        return { __status: 0, __offline: true, message: 'Hakuna mtandao. Jaribu tena.' };
+        return { __status: 0, __offline: true, message: 'No internet. Please try again.' };
       });
   }
   function toast(t, bad) {
@@ -40,14 +40,15 @@
   }
   function message(title, text) { app.innerHTML = '<section class="card lift center"><h2>' + esc(title) + '</h2><p class="lead">' + esc(text) + '</p></section>'; }
 
-  var STATUS = { draft: ['Inasubiri', ''], waiting: ['Inasubiri ukaguzi wako', 'go'], approved: ['Umeidhinisha ✓', 'ok'], returned: ['Umeirudisha', 'bad'] };
+  var STATUS = { draft: ['Waiting', ''], waiting: ['Waiting for your check', 'go'], approved: ['Approved ✓', 'ok'], returned: ['Returned', 'bad'] };
+  function scaled(p, score, total) { return p.scale ? score + '/' + total + ' × ' + p.scale.factor + ' = ' + Math.round(score * p.scale.factor) + '/' + p.scale.to : score + '/' + total + ' = ' + (total ? Math.round(score * 100 / total) : 0) + '%'; }
 
   function answerOf(i) {
     if (i.type === 'parts') return i.parts.map(function (p, k) { return '<div class="pa"><b>' + (p.label ? fmt(p.label) : '(' + (k + 1) + ')') + '</b> → ' + answerOf(p) + '</div>'; }).join('');
     if (i.type === 'choice') { var o = (i.options || []).filter(function (x) { return String(x.key) === String(i.answer); })[0]; return '<b>' + esc(i.answer) + '</b>' + (o && o.text ? ' (' + fmt(o.text) + ')' : ''); }
     if (i.type === 'number') return '<b>' + esc(i.answer) + '</b>' + (i.unit ? ' ' + esc(i.unit) : '');
-    if (i.type === 'list') return '<b>' + esc((i.answer || []).join(', ')) + '</b>' + (i.ordered ? ' <small>(kwa mpangilio huu)</small>' : '');
-    return (i.accept || []).map(function (a) { return '<b>' + esc(a) + '</b>'; }).join(' <small>au</small> ');
+    if (i.type === 'list') return '<b>' + esc((i.answer || []).join(', ')) + '</b>' + (i.ordered ? ' <small>(in this order)</small>' : '');
+    return (i.accept || []).map(function (a) { return '<b>' + esc(a) + '</b>'; }).join(' <small>or</small> ');
   }
   function options(i) {
     if (!i.options) return '';
@@ -57,45 +58,47 @@
   }
 
   function render() {
-    var html = '<section class="card lift"><div class="eyebrow">Ukaguzi wa kazi za likizo</div><h2>Mwalimu ' + esc(D.teacher) + '</h2>' +
-      (D.test ? '<p class="note gold">JARIBIO: hiki ni kiungo cha majaribio.</p>' : '') +
-      '<p class="lead">Kagua kila swali na jibu lake. Unaweza kubadilisha jibu, kuongeza jibu jingine linalokubalika, au kuondoa swali. Ukiridhika bonyeza <b>Idhinisha</b>; kama kuna tatizo bonyeza <b>Rudisha</b> na uandike sababu.</p>' +
+    var html = '<section class="card lift"><div class="eyebrow">Holiday homework check</div><h2>Teacher ' + esc(D.teacher) + '</h2>' +
+      (D.test ? '<p class="note gold">TEST: this is a test link.</p>' : '') +
+      '<p class="lead">Check every question, its answer and its <b>Learn</b> note (the child sees it only after sending, under a wrong or empty answer). You can change an answer, add another accepted answer, change the note or remove a question. When you are happy, press <b>Approve</b>; if there is a problem, press <b>Return</b> and write the reason.</p>' +
       '<div class="sum">' + D.papers.map(function (p) { var s = STATUS[p.status] || [p.status, '']; return '<a href="#p-' + esc(p.id) + '" class="chip ' + s[1] + '">' + esc(p.cls) + ' · ' + esc(p.subject) + '</a>'; }).join('') + '</div></section>';
-    if (!D.papers.length) html += '<section class="card center"><p class="lead">Hakuna kazi ya kukagua kwa sasa.</p></section>';
+    if (!D.papers.length) html += '<section class="card center"><p class="lead">There is no homework to check now.</p></section>';
     D.papers.forEach(function (p) {
       var s = STATUS[p.status] || [p.status, ''];
       var r = p.results;
       var open = openIds[p.id] != null ? openIds[p.id] : p.status !== 'approved';
       html += '<section class="card" id="p-' + esc(p.id) + '"><div class="ph"><div><div class="eyebrow">' + esc(p.cls) + '</div><h3>' + esc(p.subject) + '</h3><div class="muted">' +
-        p.questions.filter(function (q) { return !q.removed; }).length + ' maswali · alama ' + p.totalMarks + '</div></div><span class="chip ' + s[1] + '">' + s[0] + '</span></div>' +
-        (p.status === 'returned' && p.returnReason ? '<p class="note red">Sababu: ' + esc(p.returnReason) + '</p>' : '');
+        p.questions.filter(function (q) { return !q.removed; }).length + ' questions · ' + p.totalMarks + ' marks' + (p.scale ? ' (× ' + p.scale.factor + ' = out of ' + p.scale.to + ')' : '') + '</div></div><span class="chip ' + s[1] + '">' + s[0] + '</span></div>' +
+        (p.status === 'returned' && p.returnReason ? '<p class="note red">Reason: ' + esc(p.returnReason) + '</p>' : '');
       if (r.waiting.length) {
-        html += '<div class="box wait"><b>Majibu ya kuandika yanayosubiri alama zako (' + r.waiting.length + ')</b>' + r.waiting.map(function (w) {
-          return '<div class="wrow"><span><b>' + esc(w.name) + '</b> · Swali ' + w.n + ': “' + esc(w.given) + '”</span><span class="markin"><input type="number" min="0" max="' + w.marks + '" step="0.5" inputmode="decimal" value="0" data-p="' + esc(p.id) + '" data-s="' + esc(w.studentId) + '" data-n="' + w.n + '"> / ' + w.marks +
-            ' <button class="btn small" data-mark="1">Hifadhi</button></span></div>';
+        html += '<div class="box wait"><b>Written answers waiting for your marks (' + r.waiting.length + ')</b>' + r.waiting.map(function (w) {
+          return '<div class="wrow"><span><b>' + esc(w.name) + '</b> · Question ' + w.n + ': “' + esc(w.given) + '”</span><span class="markin"><input type="number" min="0" max="' + w.marks + '" step="0.5" inputmode="decimal" value="0" data-p="' + esc(p.id) + '" data-s="' + esc(w.studentId) + '" data-n="' + w.n + '"> / ' + w.marks +
+            ' <button class="btn small" data-mark="1">Save</button></span></div>';
         }).join('') + '</div>';
       }
       if (r.started) {
-        html += '<div class="box"><div class="stats"><div><b>' + r.finished + '</b><span>wamemaliza</span></div><div><b>' + r.started + '</b><span>wameanza</span></div><div><b>' + (r.average == null ? '–' : r.average + '%') + '</b><span>wastani</span></div></div>' +
-          (r.hardest.length ? '<div class="muted">Maswali magumu zaidi: ' + r.hardest.map(function (h) { return 'Swali ' + h.n + ' (' + h.wrong + ' wamekosea)'; }).join(', ') + '</div>' : '') +
-          (r.children.length ? '<details><summary>Alama za wanafunzi (' + r.children.length + ')</summary><ol class="kids">' + r.children.map(function (c) { return '<li>' + esc(c.name) + ' <b>' + c.score + '/' + c.total + '</b></li>'; }).join('') + '</ol></details>' : '') + '</div>';
+        html += '<div class="box"><div class="stats"><div><b>' + r.finished + '</b><span>finished</span></div><div><b>' + r.started + '</b><span>started</span></div><div><b>' + (r.average == null ? '–' : r.average + '%') + '</b><span>average</span></div></div>' +
+          (r.hardest.length ? '<div class="muted">Hardest questions: ' + r.hardest.map(function (h) { return 'Question ' + h.n + ' (' + h.wrong + ' wrong)'; }).join(', ') + '</div>' : '') +
+          (r.children.length ? '<details><summary>Pupils\' marks (' + r.children.length + ')</summary><ol class="kids">' + r.children.map(function (c) { return '<li>' + esc(c.name) + ' <b>' + scaled(p, c.score, c.total) + '</b></li>'; }).join('') + '</ol></details>' : '') + '</div>';
       }
       if (p.parentNote) html += '<p class="note gold">' + fmt(p.parentNote) + '</p>';
-      html += '<details class="qs" data-id="' + esc(p.id) + '"' + (open ? ' open' : '') + '><summary>Maswali na majibu</summary>' + p.questions.map(function (q) {
+      html += '<details class="qs" data-id="' + esc(p.id) + '"' + (open ? ' open' : '') + '><summary>Questions and answers</summary>' + p.questions.map(function (q) {
         var canAlt = ['text', 'fraction', 'time'].indexOf(q.input.type) >= 0 || (q.input.type === 'parts' && q.input.parts.some(function (x) { return ['text', 'fraction', 'time'].indexOf(x.type) >= 0; }));
-        return '<div class="q' + (q.removed ? ' removed' : '') + '"><div class="qh"><span class="qn">' + q.n + '</span>' + (q.section ? '<span class="sec">' + esc(q.section) + '</span>' : '') + '<span class="mk">alama ' + q.marks + '</span></div>' +
-          (q.passage ? '<details class="passage"><summary>Habari ya kusoma</summary>' + fmt(q.passage) + '</details>' : '') +
+        return '<div class="q' + (q.removed ? ' removed' : '') + '"><div class="qh"><span class="qn">' + q.n + '</span>' + (q.section ? '<span class="sec">' + esc(q.section) + '</span>' : '') + '<span class="mk">' + q.marks + (q.marks === 1 ? ' mark' : ' marks') + '</span></div>' +
+          (q.passage ? '<details class="passage"><summary>Passage</summary>' + fmt(q.passage) + '</details>' : '') +
           '<div class="qt">' + fmt(q.text) + '</div>' + img(q.figure) + options(q.input) +
-          '<div class="ans">Jibu: ' + answerOf(q.input) + '</div>' +
-          (q.scheme ? '<div class="muted">Mwongozo: ' + fmt(q.scheme) + '</div>' : '') + (q.source ? '<div class="src">Chanzo: ' + esc(q.source) + '</div>' : '') +
+          '<div class="ans">Answer: ' + answerOf(q.input) + '</div>' +
+          (q.scheme ? '<div class="muted">Marking guide: ' + fmt(q.scheme) + '</div>' : '') +
+          '<div class="learn"><b>Learn</b> (shown under a wrong answer): ' + (q.learn ? fmt(q.learn) : '<i>none</i>') + '</div>' +
+          (q.source ? '<div class="src">Source: ' + esc(q.source) + '</div>' : '') +
           '<div class="acts" data-p="' + esc(p.id) + '" data-n="' + q.n + '">' +
-          (q.removed ? '<button class="btn small" data-op="restore">Rudisha swali</button>' :
-            '<button class="btn small" data-op="answer">Badilisha jibu</button>' + (canAlt ? '<button class="btn small" data-op="accept">Ongeza jibu jingine</button>' : '') + '<button class="btn small ghost" data-op="remove">Ondoa swali</button>') +
+          (q.removed ? '<button class="btn small" data-op="restore">Restore question</button>' :
+            '<button class="btn small" data-op="answer">Change answer</button>' + (canAlt ? '<button class="btn small" data-op="accept">Add another answer</button>' : '') + '<button class="btn small" data-op="learn">Edit note</button><button class="btn small ghost" data-op="remove">Remove question</button>') +
           '</div><div class="ed" hidden></div></div>';
       }).join('') + '</details>';
-      html += '<div class="decide" data-p="' + esc(p.id) + '">' + (p.status === 'approved' ? '<p class="note green">Umeidhinisha kazi hii. Ukibadilisha jibu, alama za wanafunzi zinasahihishwa upya.</p>' :
-        '<button class="btn primary" data-d="approve">Idhinisha</button><button class="btn" data-d="return">Rudisha</button>') +
-        '<div class="why" hidden><textarea rows="3" placeholder="Andika sababu ya kurudisha (mf. swali la 4 lina jibu lisilo sahihi)"></textarea><button class="btn primary" data-d="send-return">Tuma sababu</button></div></div></section>';
+      html += '<div class="decide" data-p="' + esc(p.id) + '">' + (p.status === 'approved' ? '<p class="note green">You approved this homework. If you change an answer, the pupils\' marks are corrected again.</p>' :
+        '<button class="btn primary" data-d="approve">Approve</button><button class="btn" data-d="return">Return</button>') +
+        '<div class="why" hidden><textarea rows="3" placeholder="Write why you are returning it (e.g. question 4 has a wrong answer)"></textarea><button class="btn primary" data-d="send-return">Send the reason</button></div></div></section>';
     });
     app.innerHTML = html;
     wire();
@@ -104,7 +107,7 @@
   function after(r, ok) {
     busy = false;
     if (r && r.ok) { D = r; render(); toast(ok); return true; }
-    toast((r && r.message) || 'Imeshindikana. Jaribu tena.', true);
+    toast((r && (r.messageEn || r.message)) || 'It did not work. Please try again.', true);
     return false;
   }
 
@@ -114,12 +117,14 @@
     var parts = i.type === 'parts' ? i.parts : null;
     if (parts) partSel = '<select data-part>' + parts.map(function (x, k) { return op === 'accept' && ['text', 'fraction', 'time'].indexOf(x.type) < 0 ? '' : '<option value="' + k + '">' + esc(x.label || '(' + (k + 1) + ')') + '</option>'; }).join('') + '</select>';
     box.hidden = false;
-    box.innerHTML = partSel + '<div data-field></div><div class="row"><button class="btn primary small" data-save>Hifadhi</button><button class="btn small ghost" data-cancel>Acha</button></div>';
+    if (op === 'learn') { parts = null; partSel = ''; }
+    box.innerHTML = partSel + '<div data-field></div><div class="row"><button class="btn primary small" data-save>Save</button><button class="btn small ghost" data-cancel>Cancel</button></div>';
     function field() {
+      if (op === 'learn') { box.querySelector('[data-field]').innerHTML = '<textarea data-v rows="3" maxlength="400" placeholder="1 or 2 short, kind sentences that teach the method. Never the answer.">' + esc(q.learn || '') + '</textarea>'; return; }
       var target = parts ? parts[+(box.querySelector('[data-part]') || { value: 0 }).value] : i;
       var f = box.querySelector('[data-field]');
       if (op === 'answer' && target.type === 'choice') f.innerHTML = '<select data-v>' + target.options.map(function (o) { return '<option value="' + esc(o.key) + '"' + (String(o.key) === String(target.answer) ? ' selected' : '') + '>' + esc(o.key) + (o.text ? ' – ' + esc(o.text) : '') + '</option>'; }).join('') + '</select>';
-      else f.innerHTML = '<input data-v placeholder="' + (op === 'accept' ? 'Jibu jingine linalokubalika' : target.type === 'list' ? 'mf. 3, 5, 7' : 'Jibu sahihi') + '" value="' + (op === 'answer' ? esc(target.type === 'list' ? (target.answer || []).join(', ') : target.type === 'number' ? target.answer : (target.accept || [])[0] || '') : '') + '">';
+      else f.innerHTML = '<input data-v placeholder="' + (op === 'accept' ? 'Another accepted answer' : target.type === 'list' ? 'e.g. 3, 5, 7' : 'Correct answer') + '" value="' + (op === 'answer' ? esc(target.type === 'list' ? (target.answer || []).join(', ') : target.type === 'number' ? target.answer : (target.accept || [])[0] || '') : '') + '">';
     }
     field();
     var ps = box.querySelector('[data-part]'); if (ps) ps.onchange = field;
@@ -128,7 +133,7 @@
       if (busy) return; busy = true;
       var body = { k: K, paperId: p, op: op, n: q.n, value: box.querySelector('[data-v]').value };
       if (ps) body.part = +ps.value;
-      api('POST', '/kazi/t/edit', body).then(function (r) { after(r, 'Imehifadhiwa ✓'); });
+      api('POST', '/kazi/t/edit', body).then(function (r) { after(r, 'Saved ✓'); });
     };
   }
 
@@ -140,9 +145,9 @@
         var paper = D.papers.filter(function (x) { return x.id === p; })[0];
         var q = paper.questions.filter(function (x) { return x.n === n; })[0];
         if (op === 'remove' || op === 'restore') {
-          if (op === 'remove' && !confirm('Ondoa swali la ' + n + '? Wanafunzi hawataliona.')) return;
+          if (op === 'remove' && !confirm('Remove question ' + n + '? The pupils will not see it.')) return;
           if (busy) return; busy = true;
-          return api('POST', '/kazi/t/edit', { k: K, paperId: p, op: op, n: n }).then(function (r) { after(r, op === 'remove' ? 'Swali limeondolewa' : 'Swali limerudishwa'); });
+          return api('POST', '/kazi/t/edit', { k: K, paperId: p, op: op, n: n }).then(function (r) { after(r, op === 'remove' ? 'Question removed' : 'Question restored'); });
         }
         editor(a.nextElementSibling, p, q, op);
       };
@@ -155,12 +160,12 @@
           if (d === 'return') { box.querySelector('.why').hidden = false; box.querySelector('textarea').focus(); return; }
           if (busy) return;
           if (d === 'approve') {
-            if (!confirm('Idhinisha kazi hii? Itatumwa kwa wazazi shule itakapobonyeza "Tuma kwa wazazi".')) return;
-            busy = true; return api('POST', '/kazi/t/decide', { k: K, paperId: p, decision: 'approve' }).then(function (r) { after(r, 'Umeidhinisha. Asante!'); });
+            if (!confirm('Approve this homework? It goes to the parents when the school presses "Send to parents".')) return;
+            busy = true; return api('POST', '/kazi/t/decide', { k: K, paperId: p, decision: 'approve' }).then(function (r) { after(r, 'Approved. Thank you!'); });
           }
           var why = box.querySelector('textarea').value.trim();
-          if (why.length < 3) return toast('Andika sababu kwanza.', true);
-          busy = true; api('POST', '/kazi/t/decide', { k: K, paperId: p, decision: 'return', reason: why }).then(function (r) { after(r, 'Imerudishwa na sababu yako.'); });
+          if (why.length < 3) return toast('Write the reason first.', true);
+          busy = true; api('POST', '/kazi/t/decide', { k: K, paperId: p, decision: 'return', reason: why }).then(function (r) { after(r, 'Returned with your reason.'); });
         };
       });
     });
@@ -168,16 +173,16 @@
       b.onclick = function () {
         var inp = b.parentNode.querySelector('input');
         if (busy) return; busy = true;
-        api('POST', '/kazi/t/mark', { k: K, paperId: inp.dataset.p, studentId: inp.dataset.s, n: +inp.dataset.n, got: Number(inp.value) }).then(function (r) { after(r, 'Alama zimehifadhiwa'); });
+        api('POST', '/kazi/t/mark', { k: K, paperId: inp.dataset.p, studentId: inp.dataset.s, n: +inp.dataset.n, got: Number(inp.value) }).then(function (r) { after(r, 'Marks saved'); });
       };
     });
   }
 
-  if (!/^[A-Za-z0-9]{14}$/.test(K)) return message('Kiungo si sahihi', 'Fungua kiungo kamili ulichotumiwa kwa SMS.');
+  if (!/^[A-Za-z0-9]{14}$/.test(K)) return message('This link is not complete', 'Open the full link from the SMS.');
   var get = function () { return api('GET', '/kazi/t?k=' + encodeURIComponent(K), null, 3); };
   (window.__ktReq ? window.__ktReq.then(function (d) { return d && (d.__offline || d.__status >= 500) ? get() : d; }) : get()).then(function (d) {
-    if (d && d.__offline) return message('Hakuna mtandao', 'Washa data au WiFi, kisha fungua kiungo tena.');
-    if (!d || !d.ok) return message('Kiungo hakipatikani', (d && d.message) || 'Wasiliana na shule.');
+    if (d && d.__offline) return message('No internet', 'Turn on data or WiFi, then open the link again.');
+    if (!d || !d.ok) return message('Link not found', (d && (d.messageEn || d.message)) || 'Please contact the school.');
     D = d;
     document.getElementById('school').textContent = d.school || '';
     render();

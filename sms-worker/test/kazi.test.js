@@ -379,9 +379,9 @@ test('step 2: learn under wrong or empty answers only, Class 4-7 shown x 2 out o
 
 test('the year profile wins when one worker record holds another person in that year', async () => {
   const w = await world();
-  w.rtdb['years/2026/workers/T1/profile'] = { firstName: 'Elineka', phone: '0686 000 009' };
+  w.rtdb['years/2026/workers/T1/profile'] = { firstName: 'Yearname', phone: '0686 000 009' };
   const r = await call(worker, w, 'GET', `/kazi/admin?school=${SOC}&round=${ROUND}`, { email: ADMIN });
   const c3 = r.data.papers.find((p) => p.id === 'p-c3-math');
-  assert.ok(c3.teachers.some((t) => t.name === 'Elineka' && t.phone.endsWith('009')));
+  assert.ok(c3.teachers.some((t) => t.name === 'Yearname' && t.phone.endsWith('009')));
   assert.ok(!c3.teachers.some((t) => t.name === 'Rehema'));
 });

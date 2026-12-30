@@ -10,6 +10,7 @@
   var WHOLE = /^Class [3-7]$/;
   var app = document.getElementById('app');
   var S = { data: null, child: null, paper: null, i: 0, answers: {}, dirty: false, saving: null, sending: false, saveState: '' };
+  var AMPM = /^Class [4-7]$/; // 12-hour times are taught from Class 4: the am/pm buttons show for the whole class, never only where needed
 
   // ---------------------------------------------------------------- helpers
   function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -45,7 +46,7 @@
   }
   function storeKey() { return 'kazi:' + K + ':' + S.child.studentId + ':' + S.paper.id; }
   function loadLocal() { try { return JSON.parse(localStorage.getItem(storeKey()) || 'null'); } catch (_) { return null; } }
-  function saveLocal() { try { localStorage.setItem(storeKey(), JSON.stringify({ answers: S.answers, at: Date.now() })); } catch (_) {} }
+  function saveLocal() { try { localStorage.setItem(storeKey(), JSON.stringify({ answers: S.answers, pos: S.i, at: Date.now() })); } catch (_) {} }
   function clearLocal() { try { localStorage.removeItem(storeKey()); } catch (_) {} }
   function filled(v) { return Array.isArray(v) ? v.some(function (x) { return String(x || '').trim() !== ''; }) : String(v == null ? '' : v).trim() !== ''; }
   function answeredCount(paper, answers) { return paper.questions.filter(function (q) { return filled(answers[q.n]); }).length; }
@@ -58,15 +59,15 @@
 
   // ---------------------------------------------------------------- load
   function start() {
-    if (!/^[A-Za-z0-9]{14}$/.test(K)) return message('Kiungo si sahihi', 'Fungua kiungo kamili ulichotumiwa kwa SMS.');
+    if (!/^[A-Za-z0-9]{14}$/.test(K)) return message('This link is not complete', 'Open the full link from the SMS.');
     var get = function () { return api('GET', '/kazi/c?k=' + encodeURIComponent(K), null, 3); };
     var req = window.__kzReq ? window.__kzReq.then(function (d) { return d && (d.__offline || d.__status >= 500) ? get() : d; }) : get();
     req.then(function (d) {
-      if (d && d.__offline) return message('Hakuna mtandao', 'Washa data au WiFi, kisha fungua kiungo tena.');
-      if (!d || !d.ok) return message(d && d.__status === 429 ? 'Subiri kidogo' : 'Kiungo hakipatikani', (d && d.message) || 'Wasiliana na shule.');
+      if (d && d.__offline) return message('No internet', 'Turn on data or WiFi, then open the link again.');
+      if (!d || !d.ok) return message(d && d.__status === 429 ? 'Please wait a little' : 'Link not found', (d && (d.messageEn || d.message)) || 'Please contact the school.');
       S.data = d;
       document.getElementById('school').textContent = d.school || '';
-      if (!d.open) return message(d.why === 'STOPPED' ? 'Kazi imesimamishwa kwa muda' : 'Kazi bado haijafunguliwa', 'Shule itakujulisha. Tunza kiungo hiki.');
+      if (!d.open) return message(d.why === 'STOPPED' ? 'Homework is paused for now' : 'Homework is not open yet', 'The school will tell you. Keep this link.');
       home();
     });
   }
@@ -74,26 +75,25 @@
 
   // ---------------------------------------------------------------- home: children and their papers
   function paperStatus(c, p) {
-    if (p.result) return '<span class="chip ok">' + p.result.score + ' / ' + p.result.total + '</span>';
+    if (p.result) return '<span class="chip ok">' + (p.result.scale ? Math.round(p.result.score * p.result.scale.factor) + ' / ' + p.result.scale.to : p.result.percent + '%') + '</span>';
     var local = null; try { local = JSON.parse(localStorage.getItem('kazi:' + K + ':' + c.studentId + ':' + p.id) || 'null'); } catch (_) {}
     var a = (local && local.answers) || p.draft || {};
     var n = answeredCount(p, a);
-    return n ? '<span class="chip go">Inaendelea ' + n + '/' + p.questions.length + '</span>' : '<span class="chip">Anza</span>';
+    return n ? '<span class="chip go">Started ' + n + '/' + p.questions.length + '</span>' : '<span class="chip">Start</span>';
   }
   function home() {
     setYoung('');
     S.paper = null;
     var d = S.data;
-    var kids = d.children.filter(function (c) { return c.papers.length; });
-    var html = '<section class="card lift"><div class="eyebrow">Kazi ya likizo</div><h2>' + (d.children.length > 1 ? 'Chagua mtoto' : 'Habari ' + esc(d.children[0].name) + '!') + '</h2>' +
-      '<p class="lead">Mtoto afanye mwenyewe. Akimaliza na kutuma, anapata alama papo hapo.</p>' +
-      (d.closed ? '<p class="note red">Muda wa kazi umekwisha. Unaweza kuona matokeo tu.</p>' : d.closesAt ? '<p class="note">Mwisho: <b>' + esc(new Date(d.closesAt).toLocaleDateString('sw-TZ', { day: 'numeric', month: 'long', year: 'numeric' })) + '</b></p>' : '') + '</section>';
-    if (!kids.length) html += '<section class="card center"><p class="lead">Kazi za darasa la mtoto wako bado hazijatolewa. Fungua kiungo hiki tena baadaye.</p></section>';
+    var html = '<section class="card lift"><div class="eyebrow">Holiday homework</div><h2>' + (d.children.length > 1 ? 'Choose a child' : d.children.length ? 'Hello ' + esc(d.children[0].name) + '!' : 'Hello!') + '</h2>' +
+      '<p class="lead">Let the child do it alone. After sending, the marks come at once.</p>' +
+      (d.closed ? '<p class="note red">The time for this homework has ended. You can only see the results.</p>' : d.closesAt ? '<p class="note">Last day: <b>' + esc(new Date(d.closesAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })) + '</b></p>' : '') + '</section>';
+    if (!d.children.length) html += '<section class="card center"><p class="lead">There is no homework for this link yet. Open it again later.</p></section>';
     d.children.forEach(function (c, ci) {
-      if (!c.papers.length) return;
       html += '<section class="card"><div class="kid"><span class="avatar">' + esc((c.name || '?')[0]) + '</span><div><h3>' + esc(c.name) + '</h3><div class="muted">' + esc(c.cls) + '</div></div></div>';
+      if (!c.papers.length) html += '<div class="paper wait"><span><b>Not ready yet</b><small>The teacher is still checking this homework. Open this link again later.</small></span><span class="chip soft">Soon</span></div>';
       c.papers.forEach(function (p, pi) {
-        html += '<button class="paper" data-c="' + ci + '" data-p="' + pi + '"><span><b>' + esc(p.subject) + '</b><small>' + p.questions.length + ' maswali · alama ' + p.totalMarks + '</small></span>' + paperStatus(c, p) + '</button>';
+        html += '<button class="paper" data-c="' + ci + '" data-p="' + pi + '"><span><b>' + esc(p.subject) + '</b><small>' + p.questions.length + ' questions · ' + (p.scale ? 'marks out of ' + p.scale.to : p.totalMarks + ' marks') + '</small></span>' + paperStatus(c, p) + '</button>';
       });
       html += '</section>';
     });
@@ -111,27 +111,33 @@
     if (paper.result) return result(paper.result);
     var local = loadLocal();
     S.answers = Object.assign({}, paper.draft || {}, (local && local.answers) || {});
+    var pos = local && typeof local.pos === 'number' ? local.pos : Number(paper.draftPos || 0);
+    S.i = Math.max(0, Math.min(paper.questions.length - 1, pos || 0));
     intro();
   }
   function intro() {
     var p = S.paper; var n = answeredCount(p, S.answers);
-    var html = '<section class="card lift"><button class="back" id="bk">‹ Orodha</button><div class="eyebrow">' + esc(S.child.name) + ' · ' + esc(S.child.cls) + '</div><h2>' + esc(p.subject) + '</h2>' +
-      '<p class="lead">' + p.questions.length + ' maswali · alama ' + p.totalMarks + '</p>' +
+    var html = '<section class="card lift"><button class="back" id="bk">‹ All homework</button><div class="eyebrow">' + esc(S.child.name) + ' · ' + esc(S.child.cls) + '</div><h2>' + esc(p.subject) + '</h2>' +
+      '<p class="lead">' + p.questions.length + ' questions · ' + p.totalMarks + ' marks' + (p.scale ? ' (× ' + p.scale.factor + ' = out of ' + p.scale.to + ')' : '') + '</p>' +
       (p.parentNote ? '<p class="note gold">👪 ' + fmt(p.parentNote) + '</p>' : '') +
       (p.instructions ? '<p class="note">' + fmt(p.instructions) + '</p>' : '') +
-      '<button class="btn primary wide" id="go">' + (n ? 'Endelea (' + n + '/' + p.questions.length + ')' : 'Anza') + '</button></section>';
+      '<p class="muted">You can stop at any time and close the page. Your answers are kept, and you will come back to the same question.</p>' +
+      '<button class="btn primary wide" id="go">' + (n ? 'Continue at question ' + (S.i + 1) + ' (' + n + '/' + p.questions.length + ' done)' : 'Start') + '</button>' +
+      '<button class="btn wide" id="qp">⬇ Download the question paper (PDF)</button><p class="err" id="perr" hidden></p></section>';
     if (p.notebook && p.notebook.length) {
-      html += '<section class="card"><div class="eyebrow">Fanya kwenye daftari</div><p class="muted">Hizi hazina alama kwenye simu. Mtoto afanye kwenye daftari lake.</p>';
+      html += '<section class="card"><div class="eyebrow">Do in the exercise book</div><p class="muted">These have no marks on the phone. Do them in the exercise book.</p>';
       p.notebook.forEach(function (x) { html += '<div class="nb">' + fmt(x.text) + img(x.figure) + '</div>'; });
       html += '</section>';
     }
     app.innerHTML = html;
     document.getElementById('bk').onclick = function () { flush(); home(); };
-    document.getElementById('go').onclick = function () { var first = p.questions.findIndex(function (q) { return !filled(S.answers[q.n]); }); S.i = first < 0 ? 0 : first; question(); };
+    document.getElementById('go').onclick = function () { question(); };
+    document.getElementById('qp').onclick = function () { pdf(null, this); };
     scrollTop();
   }
 
   function setAnswer(n, v) { S.answers[n] = v; S.dirty = true; saveLocal(); scheduleSave(); }
+  function goTo(i) { if (i !== S.i) { S.i = i; S.dirty = true; saveLocal(); } }
 
   function widget(input, value, onChange, small) {
     var t = input.type;
@@ -155,9 +161,9 @@
     if (t === 'fraction') {
       var m = String(value || '').match(/^\s*(?:(\d+)\s+)?(\d*)\s*\/\s*(\d*)\s*$/) || [];
       var whole = WHOLE.test(S.child.cls);
-      wrap.innerHTML = (whole ? '<input class="ans whole" inputmode="numeric" aria-label="Namba nzima" placeholder=" " value="' + esc(m[1] || '') + '">' : '') +
-        '<span class="frin"><input class="ans num" inputmode="numeric" aria-label="Juu" value="' + esc(m[2] || '') + '"><input class="ans den" inputmode="numeric" aria-label="Chini" value="' + esc(m[3] || '') + '"></span>' +
-        (whole ? '<small class="hint">Namba nzima (kama ipo), kisha juu na chini.</small>' : '');
+      wrap.innerHTML = (whole ? '<input class="ans whole" inputmode="numeric" pattern="[0-9]*" aria-label="Whole number" placeholder=" " value="' + esc(m[1] || '') + '">' : '') +
+        '<span class="frin"><input class="ans num" inputmode="numeric" pattern="[0-9]*" aria-label="Top number" value="' + esc(m[2] || '') + '"><input class="ans den" inputmode="numeric" pattern="[0-9]*" aria-label="Bottom number" value="' + esc(m[3] || '') + '"></span>' +
+        (whole ? '<small class="hint">Whole number (if there is one), then the top and the bottom.</small>' : '');
       var read = function () {
         var w = whole ? wrap.querySelector('.whole').value.trim() : '';
         var a = wrap.querySelector('.num').value.trim(), b = wrap.querySelector('.den').value.trim();
@@ -166,19 +172,61 @@
       wrap.querySelectorAll('input').forEach(function (x) { x.oninput = read; });
       return wrap;
     }
+    if (t === 'time') {
+      var tm = String(value || '').match(/^\s*(\d{0,2})\s*[:.]?\s*(\d{0,2})\s*(am|pm)?\s*$/i) || [];
+      var half = AMPM.test(S.child.cls);
+      wrap.innerHTML = '<span class="tm"><input class="ans hh" inputmode="numeric" pattern="[0-9]*" maxlength="2" aria-label="Hours" placeholder="hh" value="' + esc(tm[1] || '') + '"><b>:</b>' +
+        '<input class="ans mm" inputmode="numeric" pattern="[0-9]*" maxlength="2" aria-label="Minutes" placeholder="mm" value="' + esc(tm[2] || '') + '"></span>' +
+        (half ? '<span class="chips"><button type="button" class="kb ap" data-v="am">am</button><button type="button" class="kb ap" data-v="pm">pm</button></span>' : '') +
+        '<small class="hint">Hours, then minutes.' + (half ? ' Tap am or pm if the time needs it.' : '') + '</small>';
+      var ap = (tm[3] || '').toLowerCase();
+      var paint = function () { wrap.querySelectorAll('.ap').forEach(function (x) { x.classList.toggle('on', x.dataset.v === ap); }); };
+      var readT = function () {
+        var h = wrap.querySelector('.hh').value.replace(/\D/g, ''), mi = wrap.querySelector('.mm').value.replace(/\D/g, '');
+        onChange(h || mi ? h + ':' + mi + (ap ? ' ' + ap : '') : '');
+      };
+      wrap.querySelector('.hh').oninput = function () { readT(); if (this.value.length === 2) wrap.querySelector('.mm').focus(); };
+      wrap.querySelector('.mm').oninput = readT;
+      wrap.querySelectorAll('.ap').forEach(function (x) { x.onclick = function () { ap = ap === x.dataset.v ? '' : x.dataset.v; paint(); readT(); }; });
+      paint();
+      return wrap;
+    }
     var inp = document.createElement('input');
     inp.className = 'ans';
-    inp.autocomplete = 'off'; inp.setAttribute('autocapitalize', 'off'); inp.spellcheck = false;
+    inp.autocomplete = 'off'; inp.setAttribute('autocapitalize', 'off'); inp.setAttribute('autocorrect', 'off'); inp.spellcheck = false;
     inp.value = value == null ? '' : value;
-    if (t === 'number') inp.inputMode = 'decimal';
-    if (t === 'time') inp.placeholder = 'mf. 7:30';
-    if (t === 'list') { inp.inputMode = 'text'; inp.placeholder = 'mf. 3, 5, 7'; }
-    if (t === 'text') inp.placeholder = 'Andika jibu';
-    inp.oninput = function () { onChange(inp.value); };
+    var numeric = t === 'number' || t === 'list';
+    if (numeric) inp.inputMode = 'decimal';
+    if (t === 'list') inp.placeholder = 'e.g. 3, 5, 7';
+    if (t === 'text') inp.placeholder = 'Write the answer';
+    // A decimal comma (3,5) is read as a decimal point; a thousands comma (3,500) is kept.
+    var tidy = function (v) { v = String(v).replace(/[−–]/g, '-'); return t === 'number' ? v.replace(/^(\s*-?\d+),(\d{1,2})\s*$/, '$1.$2') : v; };
+    var push = function () { onChange(tidy(inp.value)); };
+    inp.oninput = push;
     inp.onkeydown = function (e) { if (e.key === 'Enter') { e.preventDefault(); inp.blur(); } };
-    wrap.appendChild(inp);
-    if (input.unit) { var u = document.createElement('span'); u.className = 'unit'; u.textContent = input.unit; wrap.appendChild(u); }
-    if (t === 'list') { var h = document.createElement('small'); h.className = 'hint'; h.textContent = 'Tenganisha namba kwa koma.'; wrap.appendChild(h); }
+    var row = document.createElement('div'); row.className = 'inrow';
+    // The minus button shows on every number question of the paper when the paper needs it (Class 5 up, or any negative answer): never a hint.
+    if (numeric && S.paper && S.paper.minus) {
+      var mb = document.createElement('button'); mb.type = 'button'; mb.className = 'kb minus'; mb.textContent = '−'; mb.setAttribute('aria-label', 'Add or remove the minus sign');
+      var paintM = function () { mb.classList.toggle('on', t === 'number' ? /^\s*-/.test(inp.value) : false); };
+      mb.onclick = function () {
+        if (t === 'number') inp.value = /^\s*-/.test(inp.value) ? inp.value.replace(/^\s*-\s*/, '') : '-' + inp.value.trim();
+        else inp.value = inp.value.replace(/\s+$/, '') + (/(^|,\s*)$/.test(inp.value.trim()) || !inp.value.trim() ? '' : ', ') + '-';
+        paintM(); push(); inp.focus();
+      };
+      row.appendChild(mb); paintM();
+      inp.addEventListener('input', paintM);
+    }
+    row.appendChild(inp);
+    if (t === 'list') {
+      var cb = document.createElement('button'); cb.type = 'button'; cb.className = 'kb'; cb.textContent = ','; cb.setAttribute('aria-label', 'Next number');
+      cb.onclick = function () { if (inp.value.trim() && !/,\s*$/.test(inp.value)) { inp.value = inp.value.replace(/\s+$/, '') + ', '; push(); } inp.focus(); };
+      row.appendChild(cb);
+    }
+    if (input.unit) { var u = document.createElement('span'); u.className = 'unit'; u.textContent = input.unit; row.appendChild(u); }
+    wrap.appendChild(row);
+    if (t === 'list') { var h = document.createElement('small'); h.className = 'hint'; h.textContent = 'Separate the numbers with the comma button.'; wrap.appendChild(h); }
+    if (t === 'number' && S.paper && S.paper.minus) { var h2 = document.createElement('small'); h2.className = 'hint'; h2.textContent = 'Tap − to make the number negative. Tap again to remove it.'; wrap.appendChild(h2); }
     return wrap;
   }
 
@@ -187,16 +235,16 @@
     var pct = Math.round(((S.i + 1) / total) * 100);
     var prevPassage = S.i > 0 && p.questions[S.i - 1].passage === q.passage;
     app.innerHTML = '<section class="card lift q">' +
-      '<div class="qtop"><button class="back" id="bk">‹ Orodha</button><span class="save" id="sv">' + esc(S.saveState) + '</span></div>' +
+      '<div class="qtop"><button class="back" id="bk">‹ All homework</button><span class="save" id="sv">' + esc(S.saveState) + '</span></div>' +
       '<div class="bar"><span style="width:' + pct + '%"></span></div>' +
-      '<div class="qmeta"><span>Swali <b>' + (S.i + 1) + '</b> kati ya ' + total + '</span><span>alama ' + q.marks + '</span></div>' +
+      '<div class="qmeta"><span>Question <b>' + (S.i + 1) + '</b> of ' + total + '</span><span>' + q.marks + (q.marks === 1 ? ' mark' : ' marks') + '</span></div>' +
       (q.section ? '<div class="eyebrow">' + esc(q.section) + '</div>' : '') +
-      (q.passage ? '<details class="passage"' + (prevPassage ? '' : ' open') + '><summary>Habari ya kusoma</summary><div>' + fmt(q.passage) + '</div></details>' : '') +
+      (q.passage ? '<details class="passage"' + (prevPassage ? '' : ' open') + '><summary>Read the passage</summary><div>' + fmt(q.passage) + '</div></details>' : '') +
       '<div class="qtext">' + fmt(q.text) + '</div>' + img(q.figure) +
       '<div id="inp"></div>' +
-      '<div class="nav"><button class="btn" id="pv"' + (S.i ? '' : ' disabled') + '>‹ Nyuma</button>' +
-      (S.i < total - 1 ? '<button class="btn primary" id="nx">Mbele ›</button>' : '<button class="btn primary" id="nx">Angalia na utume</button>') + '</div>' +
-      '<div class="dots">' + p.questions.map(function (x, i) { return '<button class="dot' + (i === S.i ? ' cur' : '') + (filled(S.answers[x.n]) ? ' done' : '') + '" data-i="' + i + '" aria-label="Swali ' + (i + 1) + '">' + (i + 1) + '</button>'; }).join('') + '</div>' +
+      '<div class="nav"><button class="btn" id="pv"' + (S.i ? '' : ' disabled') + '>‹ Back</button>' +
+      (S.i < total - 1 ? '<button class="btn primary" id="nx">Next ›</button>' : '<button class="btn primary" id="nx">Check and send</button>') + '</div>' +
+      '<div class="dots">' + p.questions.map(function (x, i) { return '<button class="dot' + (i === S.i ? ' cur' : '') + (filled(S.answers[x.n]) ? ' done' : '') + '" data-i="' + i + '" aria-label="Question ' + (i + 1) + '">' + (i + 1) + '</button>'; }).join('') + '</div>' +
       '</section>';
     var box = document.getElementById('inp');
     if (q.input.type === 'parts') {
@@ -213,9 +261,9 @@
     }
     function markDot() { var d = app.querySelector('.dot.cur'); if (d) d.classList.toggle('done', filled(S.answers[q.n])); }
     document.getElementById('bk').onclick = function () { flush(); home(); };
-    document.getElementById('pv').onclick = function () { if (S.i) { S.i--; flush(); question(); } };
-    document.getElementById('nx').onclick = function () { flush(); if (S.i < total - 1) { S.i++; question(); } else review(); };
-    app.querySelectorAll('.dot').forEach(function (b) { b.onclick = function () { S.i = +b.dataset.i; flush(); question(); }; });
+    document.getElementById('pv').onclick = function () { if (S.i) { goTo(S.i - 1); flush(); question(); } };
+    document.getElementById('nx').onclick = function () { if (S.i < total - 1) { goTo(S.i + 1); flush(); question(); } else { flush(); review(); } };
+    app.querySelectorAll('.dot').forEach(function (b) { b.onclick = function () { goTo(+b.dataset.i); flush(); question(); }; });
     scrollTop();
     var first = box.querySelector('input.ans');
     if (first && !first.value && !matchMedia('(pointer:coarse)').matches) first.focus();
@@ -229,10 +277,10 @@
     clearTimeout(timer);
     if (!S.dirty || !S.paper || S.paper.result) return Promise.resolve();
     S.dirty = false;
-    var body = { k: K, studentId: S.child.studentId, paperId: S.paper.id, answers: S.answers };
+    var body = { k: K, studentId: S.child.studentId, paperId: S.paper.id, answers: S.answers, pos: S.i };
     return api('POST', '/kazi/c/save', body).then(function (r) {
-      if (r && r.ok) { S.paper.draft = JSON.parse(JSON.stringify(S.answers)); showSave('Imehifadhiwa ✓'); }
-      else if (r && r.__offline) { S.dirty = true; showSave('Imehifadhiwa kwenye simu'); }
+      if (r && r.ok) { S.paper.draft = JSON.parse(JSON.stringify(S.answers)); showSave('Saved ✓'); }
+      else if (r && r.__offline) { S.dirty = true; showSave('Saved on this phone'); }
       else showSave('');
     });
   }
@@ -243,53 +291,97 @@
   function review() {
     var p = S.paper;
     var empty = p.questions.filter(function (q) { return !filled(S.answers[q.n]); });
-    app.innerHTML = '<section class="card lift"><button class="back" id="bk">‹ Rudi kwenye maswali</button><div class="eyebrow">Kabla ya kutuma</div><h2>' + esc(p.subject) + '</h2>' +
-      (empty.length ? '<p class="note red">Maswali <b>' + empty.length + '</b> bado hayana jibu. Gusa namba kuyajibu:</p>' : '<p class="note green">Maswali yote yamejibiwa. Vizuri!</p>') +
+    app.innerHTML = '<section class="card lift"><button class="back" id="bk">‹ Back to the questions</button><div class="eyebrow">Before sending</div><h2>' + esc(p.subject) + '</h2>' +
+      (empty.length ? '<p class="note red"><b>' + empty.length + '</b> ' + (empty.length === 1 ? 'question has' : 'questions have') + ' no answer yet. Tap a number to answer it:</p>' : '<p class="note green">All questions are answered. Well done!</p>') +
       '<div class="dots big">' + p.questions.map(function (q, i) { return '<button class="dot' + (filled(S.answers[q.n]) ? ' done' : ' empty') + '" data-i="' + i + '">' + (i + 1) + '</button>'; }).join('') + '</div>' +
-      '<p class="muted">Ukishatuma, majibu hayabadiliki tena.</p>' +
-      '<button class="btn primary wide" id="send">Tuma majibu</button><p class="err" id="err" hidden></p></section>';
+      '<p class="muted">After sending, the answers cannot be changed.</p>' +
+      '<button class="btn primary wide" id="send">Send the answers</button><p class="err" id="err" hidden></p></section>';
     document.getElementById('bk').onclick = function () { question(); };
-    app.querySelectorAll('.dot').forEach(function (b) { b.onclick = function () { S.i = +b.dataset.i; question(); }; });
+    app.querySelectorAll('.dot').forEach(function (b) { b.onclick = function () { goTo(+b.dataset.i); question(); }; });
     var btn = document.getElementById('send');
     btn.onclick = function () {
       if (S.sending) return;
-      if (empty.length && !confirm('Maswali ' + empty.length + ' hayana jibu. Utume hivyo hivyo?')) return;
-      S.sending = true; btn.disabled = true; btn.textContent = 'Inatuma…';
+      if (empty.length && !confirm(empty.length + (empty.length === 1 ? ' question has' : ' questions have') + ' no answer. Send anyway?')) return;
+      S.sending = true; btn.disabled = true; btn.textContent = 'Sending…';
       clearTimeout(timer);
       api('POST', '/kazi/c/send', { k: K, studentId: S.child.studentId, paperId: p.id, answers: S.answers }, 3).then(function (r) {
         S.sending = false;
         if (r && r.ok && r.result) { p.result = r.result; p.draft = null; clearLocal(); return result(r.result); }
-        btn.disabled = false; btn.textContent = 'Jaribu kutuma tena';
+        btn.disabled = false; btn.textContent = 'Try sending again';
         var e = document.getElementById('err'); e.hidden = false;
-        e.textContent = r && r.__offline ? 'Hakuna mtandao. Majibu yako yamehifadhiwa kwenye simu. Washa data kisha bonyeza tena.' : (r && r.message) || 'Imeshindikana. Jaribu tena.';
+        e.textContent = r && r.__offline ? 'No internet. Your answers are kept on this phone. Turn on data, then tap again.' : (r && (r.messageEn || r.message)) || 'It did not work. Please try again.';
       });
     };
     scrollTop();
   }
 
   // ---------------------------------------------------------------- result
+  function scoreLine(r) {
+    return r.scale ? r.score + ' / ' + r.total + ' × ' + r.scale.factor + ' = <b>' + Math.round(r.score * r.scale.factor) + ' / ' + r.scale.to + '</b>' : r.score + ' / ' + r.total + ' = <b>' + r.percent + '%</b>';
+  }
+  function givenHtml(q, v) {
+    if (!filled(v)) return '<i>No answer</i>';
+    if (q.input.type === 'choice') { var o = (q.input.options || []).filter(function (x) { return String(x.key) === String(v); })[0]; return esc(v) + (o && o.text ? '. ' + fmt(o.text) : ''); }
+    if (q.input.type === 'parts') return (q.input.parts || []).map(function (p, i) { return (p.label ? fmt(p.label) + ' ' : '') + '<b>' + esc(Array.isArray(v) && filled(v[i]) ? v[i] : '-') + '</b>'; }).join('<br>');
+    return esc(v) + (q.input.unit ? ' ' + esc(q.input.unit) : '');
+  }
   function result(r) {
     var p = S.paper;
     var byN = {}; r.items.forEach(function (i) { byN[i.n] = i; });
+    var big = r.scale ? Math.round(r.score * r.scale.factor) : r.percent;
     var ring = 'conic-gradient(var(--gold) ' + (r.percent * 3.6) + 'deg, #eee6d3 0)';
     var waiting = r.items.some(function (i) { return i.waiting; });
     var showAns = r.items.some(function (i) { return i.answer; });
+    var fix = p.questions.filter(function (q) { var it = byN[q.n]; return it && !it.correct && !it.waiting; });
     app.innerHTML = '<section class="card lift center result">' +
       '<div class="eyebrow">' + esc(S.child.name) + ' · ' + esc(p.subject) + '</div>' +
-      '<div class="ring" style="background:' + ring + '"><div><b>' + r.score + '</b><span>kati ya ' + r.total + '</span></div></div>' +
-      '<h2>' + esc(r.sentence) + '</h2><p class="lead">' + r.percent + '%</p>' +
-      (r.practise && r.practise.length ? '<p class="note gold">Jizoeze zaidi: <b>' + r.practise.map(esc).join(', ') + '</b></p>' : '') +
-      (waiting ? '<p class="note">⏳ Majibu ya kuandika yatakaguliwa na mwalimu; alama zinaweza kuongezeka.</p>' : '') +
+      '<div class="ring" style="background:' + ring + '"><div><b>' + big + '</b><span>' + (r.scale ? 'out of ' + r.scale.to : 'percent') + '</span></div></div>' +
+      '<p class="lead sc">' + scoreLine(r) + '</p><h2>' + esc(r.sentence) + '</h2>' +
+      (r.practise && r.practise.length ? '<p class="note gold">Practise more: <b>' + r.practise.map(esc).join(', ') + '</b></p>' : '') +
+      (waiting ? '<p class="note">⏳ Written answers will be checked by the teacher; the marks can go up.</p>' : '') +
+      '<button class="btn primary wide" id="pdf">⬇ Download PDF</button><p class="err" id="perr" hidden></p>' +
       '<div class="marks">' + p.questions.map(function (q) {
         var it = byN[q.n] || { got: 0, marks: q.marks };
         var cls = it.waiting ? 'wait' : it.correct ? 'right' : it.got > 0 ? 'half' : 'wrong';
-        return '<div class="mk ' + cls + '"><span class="n">' + q.n + '</span><span class="g">' + it.got + '/' + it.marks + '</span>' + (it.answer ? '<span class="a">' + fmt(it.answer) + '</span>' : '') + '</div>';
+        return '<div class="mk ' + cls + '"><span class="n">' + q.n + '</span><span class="g">' + (it.waiting ? 'Teacher' : it.got + '/' + it.marks) + '</span></div>';
       }).join('') + '</div>' +
-      (showAns ? '' : '<p class="muted">Majibu sahihi yataonekana hapa baada ya kazi kufungwa.</p>') +
-      '<div class="nav"><button class="btn" id="bk">‹ Orodha</button><button class="btn primary" id="pr">Chapisha</button></div></section>';
+      (showAns ? '' : '<p class="muted">The correct answers will show here after the homework closes.</p>') + '</section>' +
+      (fix.length ? '<section class="card"><div class="eyebrow">Learn from your mistakes</div>' + fix.map(function (q) {
+        var it = byN[q.n];
+        return '<div class="fix"><div class="fq"><span class="fn">' + q.n + '</span>' + fmt(q.text) + '</div>' +
+          '<div class="fa">Your answer: ' + givenHtml(q, it.given) + ' <span class="x">✗ ' + it.got + '/' + it.marks + '</span></div>' +
+          (it.learn ? '<div class="learn">💡 ' + fmt(it.learn) + '</div>' : '') +
+          (it.answer ? '<div class="right">Correct answer: <b>' + fmt(it.answer) + '</b></div>' : '') + '</div>';
+      }).join('') + '</section>' : '') +
+      '<section class="card"><div class="nav"><button class="btn" id="bk">‹ All homework</button><button class="btn primary" id="pdf2">⬇ Download PDF</button></div></section>';
     document.getElementById('bk').onclick = function () { refresh().then(home); };
-    document.getElementById('pr').onclick = function () { window.print(); };
+    document.getElementById('pdf').onclick = function () { pdf(r, this); };
+    document.getElementById('pdf2').onclick = function () { pdf(r, this); };
     scrollTop();
+  }
+
+  // ---------------------------------------------------------------- PDF (the tool loads only when tapped)
+  var pdfTool = null;
+  function pdf(r, btn) {
+    if (btn.disabled) return;
+    var label = btn.textContent; btn.disabled = true; btn.textContent = 'Making the PDF…';
+    var err = document.getElementById('perr'); if (err) err.hidden = true;
+    pdfTool = pdfTool || new Promise(function (ok, bad) {
+      if (window.KaziPdf) return ok();
+      var s = document.createElement('script'); s.src = 'kazi-pdf.js?v=1'; s.onload = function () { ok(); }; s.onerror = function () { pdfTool = null; bad(new Error('load')); };
+      document.head.appendChild(s);
+    });
+    var d = S.data;
+    pdfTool.then(function () {
+      return window.KaziPdf.make({ paper: S.paper, child: { name: S.child.name, cls: S.child.cls }, result: r, school: d.school, schoolId: d.schoolId, letterhead: d.letterhead,
+        date: new Date(r && r.sentAt ? r.sentAt : Date.now()).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }), picUrl: picSrc });
+    }).then(function (doc) {
+      doc.save(window.KaziPdf.fileName({ name: S.child.name, cls: S.child.cls }, S.paper, !r));
+      btn.disabled = false; btn.textContent = label;
+    }).catch(function () {
+      btn.disabled = false; btn.textContent = label;
+      if (err) { err.hidden = false; err.textContent = 'The PDF could not be made. Check the internet and try again.'; }
+    });
   }
 
   start();

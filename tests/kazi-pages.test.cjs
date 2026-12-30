@@ -21,6 +21,18 @@ for (const page of ['kazi/index.html', 'kazi/t/index.html']) {
 
 test('no paper, answer or picture file of Kazi in the repo', () => {
   const files = fs.readdirSync(path.join(ROOT, 'kazi'), { recursive: true }).map(String);
-  assert.deepEqual(files.filter((f) => /\.(json|sql|jpg|jpeg|png)$/i.test(f) || /PRIVATE/i.test(f)), []);
+  // Only the school crests for the PDF letterhead (public school art, one per school id) may be pictures here.
+  const crest = (f) => /^crest[\\/][a-z0-9-]+\.jpg$/.test(f);
+  assert.deepEqual(files.filter((f) => !crest(f) && (/\.(json|sql|jpg|jpeg|png)$/i.test(f) || /PRIVATE/i.test(f))), []);
+  assert.ok(files.filter(crest).every((f) => fs.statSync(path.join(ROOT, 'kazi', f)).size < 40000), 'a crest is small');
   assert.ok(fs.existsSync(path.join(ROOT, 'kazi/font/OFL.txt')), 'Andika ships with its licence');
+});
+
+test('the PDF tool loads only when tapped, and the page allows it', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'kazi/index.html'), 'utf8');
+  const js = fs.readFileSync(path.join(ROOT, 'kazi/kazi.js'), 'utf8');
+  assert.equal(/<script[^>]+kazi-pdf\.js/.test(html), false, 'not in the first screen');
+  assert.ok(/s\.src = 'kazi-pdf\.js/.test(js));
+  assert.ok(/script-src[^;]*https:\/\/cdnjs\.cloudflare\.com/.test(html));
+  assert.ok(fs.existsSync(path.join(ROOT, 'kazi/font/andika-400-pdf.ttf')) && fs.existsSync(path.join(ROOT, 'kazi/font/andika-700-pdf.ttf')));
 });

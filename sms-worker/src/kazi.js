@@ -158,7 +158,7 @@ function resultView(paper, attempt, showAnswers, cls) {
   const score = Number(attempt.score || 0); const total = Number(attempt.total || 0);
   const pct = total ? Math.round((score / total) * 100) : 0;
   const weak = [];
-  items.forEach((i) => { const q = byN.get(i.n); if (q && !i.correct && q.section && !weak.includes(q.section)) weak.push(q.section); });
+  items.forEach((i) => { const q = byN.get(i.n); const topic = q && q.section ? String(q.section).replace(/^\s*(section|unit|part)\s+[\w\d]+\s*[:.-]\s*/i, '').trim() : ''; if (q && !i.correct && topic && !weak.includes(topic)) weak.push(topic); });
   return {
     score, total, percent: pct, sentence: kindSentence(pct), sentAt: Number(attempt.sent_at), scale: scaleOf(cls, paper, total),
     practise: weak.slice(0, 4),
@@ -273,6 +273,8 @@ async function familiesOf(db, schoolId, year) {
 }
 
 // ------------------------------------------------------------------ SMS texts (one part each)
+// The school's letterhead for the PDF (public school details only).
+const letterhead = (schoolId) => { const c = fomuCore.schoolConfig(schoolId) || {}; return { name: c.name || '', reg: c.reg || '', box: c.box || '', phones: c.phones || [], email: c.email || '' }; };
 const schoolSms = (schoolId) => ((fomuCore.schoolConfig(schoolId) || {}).smsName || 'Shule');
 const onePart = (t) => smsCore.countSmsParts(t).parts === 1;
 export function teacherText(schoolId, name, key, reminder) {
@@ -762,7 +764,7 @@ async function familyView(env, link, now) {
   const attOf = new Map((atts || []).map((a) => [`${a.paper_id}|${a.student_id}`, a]));
   const show = answersVisible(st, now);
   return {
-    ok: true, school: schoolSms(link.school_id), open: open.open, why: open.why || null, closed: Boolean(open.closed), closesAt: st.closesAt || 0, showAnswers: st.showAnswers,
+    ok: true, school: schoolSms(link.school_id), schoolId: link.school_id, letterhead: letterhead(link.school_id), open: open.open, why: open.why || null, closed: Boolean(open.closed), closesAt: st.closesAt || 0, showAnswers: st.showAnswers,
     // A child whose class has no paper at all in this round (e.g. last year's leavers) is not shown.
     children: kids.filter((c) => withPapers.has(c.cls)).map((c) => ({
       studentId: c.studentId, name: c.name, cls: c.cls, notReady: !papers.some((p) => p.cls === c.cls),
