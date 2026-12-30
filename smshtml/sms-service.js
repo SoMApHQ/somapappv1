@@ -249,6 +249,7 @@
       kaziSettings: (schoolId, body) => api('POST', '/kazi/settings', { schoolId, ...body }),
       kaziSend: (schoolId, body) => api('POST', '/kazi/send', { schoolId, ...body }),
       kaziPump: (schoolId, round) => api('POST', '/kazi/pump', { schoolId, round }),
+      kaziOfficeLink: (schoolId, round, mode) => api('POST', '/kazi/office-link', { schoolId, round, mode }),
       kaziTest: (schoolId, body) => api('POST', '/kazi/test', { schoolId, ...body }),
       ratibaList: (schoolId) => api('GET', '/ratiba?' + q(schoolId)),
       ratibaSettings: (schoolId, body) => api('POST', '/ratiba/settings', { schoolId, ...body }),

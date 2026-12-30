@@ -31,7 +31,7 @@ const randomId = () => { const a = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqr
 function picsOf(paper) {
   const names = new Set();
   const walk = (v) => { if (typeof v === 'string' && v.startsWith('pic:')) names.add(v.slice(4)); else if (v && typeof v === 'object') Object.values(v).forEach(walk); };
-  walk(paper.questions); walk(paper.notebook);
+  walk(paper.questions); walk(paper.notebook); walk(paper.bookTest); // bookTest: photo of the book's own test, shown to the school office only
   return [...names];
 }
 function sampleAnswer(i) {
@@ -62,10 +62,12 @@ WHERE kazi_papers.status IN ('draft', 'returned');`);
   const names = picsOf(p);
   lines.push(`DELETE FROM kazi_pictures WHERE school_id = ${q(schoolId)} AND paper_id = ${q(p.id)} AND EXISTS (SELECT 1 FROM kazi_papers WHERE school_id = ${q(schoolId)} AND id = ${q(p.id)} AND status = 'draft' AND updated_at = ${now});`);
   for (const name of names) {
-    const file = join(dir, 'papers', 'pics', name);
-    if (!existsSync(file)) throw new Error(`${f}: missing picture ${name}`);
+    const book = p.bookTest === 'pic:' + name;
+    const file = [join(dir, 'papers', 'pics', name), join(dir, 'papers', 'photos', name)].find((x) => existsSync(x));
+    if (!file) throw new Error(`${f}: missing picture ${name}`);
     const size = statSync(file).size;
-    if (size > 40 * 1024) throw new Error(`${f}: picture ${name} is ${size} bytes (max 40 KB)`);
+    const max = book ? 300 * 1024 : 40 * 1024; // a book photo is for the office only, never sent to a phone with the paper
+    if (size > max) throw new Error(`${f}: picture ${name} is ${size} bytes (max ${max / 1024} KB)`);
     const mime = MIME[extname(name).toLowerCase()];
     if (!mime) throw new Error(`${f}: picture type ${name}`);
     lines.push(`INSERT INTO kazi_pictures (id, school_id, paper_id, name, mime, data, bytes, created_at) VALUES (${q(randomId())}, ${q(schoolId)}, ${q(p.id)}, ${q(name)}, ${q(mime)}, X'${readFileSync(file).toString('hex')}', ${size}, ${now}) ON CONFLICT(school_id, paper_id, name) DO NOTHING;`);

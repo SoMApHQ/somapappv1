@@ -58,18 +58,24 @@
   }
 
   function render() {
-    var html = '<section class="card lift"><div class="eyebrow">Holiday homework check</div><h2>Teacher ' + esc(D.teacher) + '</h2>' +
+    var staff = D.mode === 'office' || D.mode === 'review';
+    var until = D.expiresAt ? new Date(D.expiresAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+    var html = '<section class="card lift"><div class="eyebrow">Holiday homework check</div><h2>' + (D.mode === 'office' ? 'School office' : D.mode === 'review' ? 'Review: all papers' : 'Teacher ' + esc(D.teacher)) + '</h2>' +
       (D.test ? '<p class="note gold">TEST: this is a test link.</p>' : '') +
-      '<p class="lead">Check every question, its answer and its <b>Learn</b> note (the child sees it only after sending, under a wrong or empty answer). You can change an answer, add another accepted answer, change the note or remove a question. When you are happy, press <b>Approve</b>; if there is a problem, press <b>Return</b> and write the reason.</p>' +
+      (D.mode === 'office' ? '<p class="mode">All papers of this round, as the teachers see them. You can change an answer or a note here. Only the teachers approve.</p>' : '') +
+      (D.mode === 'review' ? '<p class="mode">Read only, with the answers. This link ends ' + esc(until) + '.</p>' : '') +
+      (staff ? '' : '<p class="lead">Check every question, its answer and its <b>Learn</b> note (the child sees it only after sending, under a wrong or empty answer). You can change an answer, add another accepted answer, change the note or remove a question. When you are happy, press <b>Approve</b>; if there is a problem, press <b>Return</b> and write the reason.</p>') +
       '<div class="sum">' + D.papers.map(function (p) { var s = STATUS[p.status] || [p.status, '']; return '<a href="#p-' + esc(p.id) + '" class="chip ' + s[1] + '">' + esc(p.cls) + ' · ' + esc(p.subject) + '</a>'; }).join('') + '</div></section>';
     if (!D.papers.length) html += '<section class="card center"><p class="lead">There is no homework to check now.</p></section>';
     D.papers.forEach(function (p) {
       var s = STATUS[p.status] || [p.status, ''];
       var r = p.results;
-      var open = openIds[p.id] != null ? openIds[p.id] : p.status !== 'approved';
+      var open = openIds[p.id] != null ? openIds[p.id] : (staff || p.status !== 'approved');
+      var start = html.length;
       html += '<section class="card" id="p-' + esc(p.id) + '"><div class="ph"><div><div class="eyebrow">' + esc(p.cls) + '</div><h3>' + esc(p.subject) + '</h3><div class="muted">' +
         p.questions.filter(function (q) { return !q.removed; }).length + ' questions · ' + p.totalMarks + ' marks' + (p.scale ? ' (× ' + p.scale.factor + ' = out of ' + p.scale.to + ')' : '') + '</div></div><span class="chip ' + s[1] + '">' + s[0] + '</span></div>' +
         (p.status === 'returned' && p.returnReason ? '<p class="note red">Reason: ' + esc(p.returnReason) + '</p>' : '') +
+        (p.checkers ? '<div class="muted">Checked by: ' + (p.checkers.length ? esc(p.checkers.join(', ')) : 'no teacher') + '</div>' : '') +
         (p.asAcademic ? '<p class="note gold">This class and subject has no teacher now, so it comes to you as the academic teacher. Please check and approve it.</p>' : '');
       if (r.waiting.length) {
         html += '<div class="box wait"><b>Written answers waiting for your marks (' + r.waiting.length + ')</b>' + r.waiting.map(function (w) {
@@ -92,14 +98,21 @@
           (q.scheme ? '<div class="muted">Marking guide: ' + fmt(q.scheme) + '</div>' : '') +
           '<div class="learn"><b>Learn</b> (shown under a wrong answer): ' + (q.learn ? fmt(q.learn) : '<i>none</i>') + '</div>' +
           (q.source ? '<div class="src">Source: ' + esc(q.source) + '</div>' : '') +
-          '<div class="acts" data-p="' + esc(p.id) + '" data-n="' + q.n + '">' +
+          (D.mode === 'review' ? '<div>' : '<div class="acts" data-p="' + esc(p.id) + '" data-n="' + q.n + '">' +
           (q.removed ? '<button class="btn small" data-op="restore">Restore question</button>' :
-            '<button class="btn small" data-op="answer">Change answer</button>' + (canAlt ? '<button class="btn small" data-op="accept">Add another answer</button>' : '') + '<button class="btn small" data-op="learn">Edit note</button><button class="btn small ghost" data-op="remove">Remove question</button>') +
+            '<button class="btn small" data-op="answer">Change answer</button>' + (canAlt ? '<button class="btn small" data-op="accept">Add another answer</button>' : '') + '<button class="btn small" data-op="learn">Edit note</button><button class="btn small ghost" data-op="remove">Remove question</button>')) +
           '</div><div class="ed" hidden></div></div>';
       }).join('') + '</details>';
-      html += '<div class="decide" data-p="' + esc(p.id) + '">' + (p.status === 'approved' ? '<p class="note green">You approved this homework. If you change an answer, the pupils\' marks are corrected again.</p>' :
+      html += '<div class="row"><button class="btn small" data-sample="' + esc(p.id) + '">⬇ Sample marked PDF</button></div>';
+      if (staff) html += '</section>';
+      else html += '<div class="decide" data-p="' + esc(p.id) + '">' + (p.status === 'approved' ? '<p class="note green">You approved this homework. If you change an answer, the pupils\' marks are corrected again.</p>' :
         '<button class="btn primary" data-d="approve">Approve</button><button class="btn" data-d="return">Return</button>') +
         '<div class="why" hidden><textarea rows="3" placeholder="Write why you are returning it (e.g. question 4 has a wrong answer)"></textarea><button class="btn primary" data-d="send-return">Send the reason</button></div></div></section>';
+      if (p.bookTest) {
+        var piece = html.slice(start);
+        html = html.slice(0, start) + piece.replace('<section class="card"', '<section class="card withbook"').replace(/<div class="ph">/, '<div><div class="ph">').replace(/<\/section>$/,
+          '</div><div class="bookside"><div class="eyebrow">The book\'s own test</div><div class="booktest">' + img(p.bookTest, 'bt') + '</div></div></section>');
+      }
     });
     app.innerHTML = html;
     wire();
@@ -138,7 +151,59 @@
     };
   }
 
+  // ---------------------------------------------------------------- sample marked PDF (made in the browser from the answers on this page)
+  function keyOf(i) {
+    if (i.type === 'number') return String(i.answer);
+    if (i.type === 'list') return (i.answer || []).join(', ');
+    if (i.type === 'choice') return i.answer;
+    if (i.type === 'parts') return i.parts.map(keyOf);
+    return (i.accept || [])[0] || '';
+  }
+  function wrongOf(i) {
+    if (i.type === 'choice') { var o = (i.options || []).filter(function (x) { return String(x.key) !== String(i.answer); })[0]; return o ? o.key : ''; }
+    if (i.type === 'number') return String(Number(i.answer) + 2);
+    if (i.type === 'parts') return i.parts.map(function (x, k) { return k === 0 ? wrongOf(x) : keyOf(x); });
+    if (i.type === 'list') return '1, 2';
+    if (i.type === 'fraction') return '1/9';
+    if (i.type === 'time') return '3:15';
+    return 'not sure';
+  }
+  function sample(p) {
+    var qs = p.questions.filter(function (q) { return !q.removed; });
+    var items = qs.map(function (q, i) {
+      var kind = i % 4 === 2 ? 'wrong' : i % 9 === 5 ? 'empty' : 'right';
+      var got = kind === 'right' ? q.marks : (q.input.type === 'parts' && kind === 'wrong' ? Math.max(0, q.marks - Math.ceil(q.marks / q.input.parts.length)) : 0);
+      var it = { n: q.n, got: got, marks: q.marks, correct: kind === 'right', waiting: false, given: kind === 'right' ? keyOf(q.input) : kind === 'wrong' ? wrongOf(q.input) : null };
+      if (kind !== 'right') { if (q.learn) it.learn = q.learn; if (q.scheme) it.answer = q.scheme; }
+      return it;
+    });
+    var score = items.reduce(function (a, x) { return a + x.got; }, 0), total = items.reduce(function (a, x) { return a + x.marks; }, 0);
+    var pct = total ? Math.round(score * 100 / total) : 0;
+    var weak = [];
+    items.forEach(function (x, i) { var t = String(qs[i].section || '').replace(/^\s*(section|unit|part)\s+[\w\d]+\s*[:.-]\s*/i, ''); if (!x.correct && t && weak.indexOf(t) < 0) weak.push(t); });
+    return { paper: { id: p.id, kind: 'holiday', subject: p.subject, cls: p.cls, parentNote: p.parentNote, questions: qs },
+      result: { score: score, total: total, percent: pct, scale: p.scale || null, practise: weak.slice(0, 4), items: items, sentAt: Date.now(),
+        sentence: pct >= 80 ? 'Excellent work! Well done.' : pct >= 60 ? 'Good work! Keep it up.' : pct >= 40 ? 'Good try. Read the notes under the questions you missed, then try them again.' : 'Do not give up. Read the notes below and practise with your parent. You will do better.' } };
+  }
+  var pdfTool = null;
+  function samplePdf(id, btn) {
+    var p = D.papers.filter(function (x) { return x.id === id; })[0]; if (!p || btn.disabled) return;
+    var label = btn.textContent; btn.disabled = true; btn.textContent = 'Making the PDF…';
+    pdfTool = pdfTool || new Promise(function (ok, bad) {
+      if (window.KaziPdf) return ok();
+      var s = document.createElement('script'); s.src = '../kazi-pdf.js?v=2'; s.onload = function () { ok(); }; s.onerror = function () { pdfTool = null; bad(new Error('load')); };
+      document.head.appendChild(s);
+    });
+    var sm = sample(p);
+    pdfTool.then(function () {
+      return window.KaziPdf.make({ paper: sm.paper, child: { name: 'Sample', cls: p.cls }, result: sm.result, school: D.school, schoolId: D.schoolId, letterhead: D.letterhead,
+        date: new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }), picUrl: picSrc });
+    }).then(function (doc) { doc.save(window.KaziPdf.fileName({ name: 'Sample', cls: p.cls }, sm.paper, false)); btn.disabled = false; btn.textContent = label; })
+      .catch(function () { btn.disabled = false; btn.textContent = label; toast('The PDF could not be made. Try again.', true); });
+  }
+
   function wire() {
+    app.querySelectorAll('[data-sample]').forEach(function (b) { b.onclick = function () { samplePdf(b.dataset.sample, b); }; });
     app.querySelectorAll('details.qs').forEach(function (d) { d.ontoggle = function () { openIds[d.dataset.id] = d.open; }; });
     app.querySelectorAll('.acts button').forEach(function (b) {
       b.onclick = function () {
@@ -186,6 +251,10 @@
     if (!d || !d.ok) return message('Link not found', (d && (d.messageEn || d.message)) || 'Please contact the school.');
     D = d;
     document.getElementById('school').textContent = d.school || '';
+    if (d.mode === 'office' || d.mode === 'review') document.body.classList.add('wide');
     render();
+    var go = P.get('p'), pdfId = P.get('pdf');
+    if (go || pdfId) { var el = document.getElementById('p-' + (go || pdfId)); if (el) el.scrollIntoView(); }
+    if (pdfId) { var b = app.querySelector('[data-sample="' + pdfId.replace(/"/g, '') + '"]'); if (b) b.click(); }
   });
 })();

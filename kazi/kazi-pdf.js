@@ -14,6 +14,8 @@
   'use strict';
   var JSPDF = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
   var YOUNG = /^(Baby Class|Middle Class|Pre Unit Class|Class 1)$/;
+  // Fonts and crests sit beside this file (kazi/), also when the teacher page (kazi/t/) loads it.
+  var BASE = (document.currentScript && document.currentScript.src || '').replace(/[^/?#]*([?#].*)?$/, '');
 
   var NAVY = [10, 26, 63], NAVY2 = [21, 46, 99], GOLD = [196, 150, 48], GOLD2 = [232, 197, 110], GOLDL = [250, 240, 214];
   var CREAM = [251, 247, 238], LINE = [228, 216, 186], INK = [24, 31, 52], MUTED = [104, 110, 128];
@@ -47,7 +49,7 @@
     libs = libs || script(JSPDF).catch(function (e) { libs = null; throw e; });
     if (!young) return libs;
     fonts = fonts || Promise.all(['font/andika-400-pdf.ttf', 'font/andika-700-pdf.ttf'].map(function (u) {
-      return fetch(u).then(function (r) { if (!r.ok) throw new Error('font'); return r.arrayBuffer(); }).then(b64);
+      return fetch(BASE + u).then(function (r) { if (!r.ok) throw new Error('font'); return r.arrayBuffer(); }).then(b64);
     })).catch(function () { fonts = null; return null; });
     return Promise.all([libs, fonts]);
   }
@@ -404,7 +406,7 @@
       if (q.figure) jobs.push(picture(q.figure, o.picUrl).then(function (p) { q.__pic = p; }));
       ((q.input && q.input.options) || []).forEach(function (x) { if (x.picture) jobs.push(picture(x.picture, o.picUrl).then(function (p) { x.__pic = p; })); });
     });
-    var crest = loadImg('crest/' + encodeURIComponent(o.schoolId || '') + '.jpg').then(function (im) { return im ? toPng(im, 360, true, 0.03) : null; });
+    var crest = loadImg(BASE + 'crest/' + encodeURIComponent(o.schoolId || '') + '.jpg').then(function (im) { return im ? toPng(im, 360, true, 0.03) : null; });
     var logo = Promise.resolve(null);
     return Promise.all([ready(young), crest, logo, Promise.all(jobs)]).then(function (res) {
       var f = young && Array.isArray(res[0]) ? res[0][1] : null;

@@ -417,3 +417,51 @@ test('no active teacher: the paper goes to the academic teacher(s) of the year, 
   r = await admin(w, 'POST', '/kazi/send', { who: 'parents', confirm: true });
   assert.ok(r.data.queued >= 1);
 });
+
+test('office link: every paper with answers and notes, may correct, never approve; review link: read only, 24 hours; the book photo only for them', async () => {
+  const w = await world();
+  // a book photo on the Class 3 paper
+  const p3 = JSON.parse(w.env.DB.one("SELECT paper FROM kazi_papers WHERE id = 'p-c3-math'").paper); p3.bookTest = 'pic:book.png';
+  w.env.DB.sqlite.prepare("UPDATE kazi_papers SET paper = ? WHERE id = 'p-c3-math'").run(JSON.stringify(p3));
+  w.env.DB.sqlite.prepare("INSERT INTO kazi_pictures (id, school_id, paper_id, name, mime, data, bytes, created_at) VALUES ('BookPic0123456789AB', ?, 'p-c3-math', 'book.png', 'image/png', X'89504E47', 4, 1)").run(SOC);
+  // staff only
+  let r = await call(worker, w, 'POST', '/kazi/office-link', { email: 'nobody@example.com', body: { schoolId: SOC, round: ROUND, mode: 'office' } });
+  assert.notEqual(r.status, 200);
+  r = await admin(w, 'POST', '/kazi/office-link', { mode: 'office' });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const ok = r.data.key;
+  const again = await admin(w, 'POST', '/kazi/office-link', { mode: 'office' });
+  assert.equal(again.data.key, ok, 'one office link per staff member');
+  let v = await pub(w, 'GET', `/kazi/t?k=${ok}`);
+  assert.equal(v.status, 200);
+  assert.equal(v.data.mode, 'office');
+  assert.deepEqual(v.data.papers.map((p) => p.id).sort(), ['p-c3-math', 'p-c4-sci', 'p-c6-math'], 'all papers, drafts too');
+  const c3 = v.data.papers.find((p) => p.id === 'p-c3-math');
+  assert.equal(c3.bookTest, 'pic:BookPic0123456789AB');
+  assert.ok(c3.questions[0].input.answer !== undefined || c3.questions[0].input.accept, 'answers shown');
+  const pic = await pub(w, 'GET', `/kazi/pic?k=${ok}&p=BookPic0123456789AB`);
+  assert.equal(pic.status, 200);
+  // correct a note, but never approve
+  r = await pub(w, 'POST', '/kazi/t/edit', { k: ok, paperId: 'p-c6-math', op: 'learn', n: 1, value: 'Count carefully, one by one.' });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  r = await pub(w, 'POST', '/kazi/t/decide', { k: ok, paperId: 'p-c6-math', decision: 'approve' });
+  assert.equal(r.status, 404);
+  assert.equal(w.env.DB.one("SELECT status FROM kazi_papers WHERE id = 'p-c6-math'").status, 'draft');
+  // a teacher link never sees the book photo
+  await admin(w, 'POST', '/kazi/send', { who: 'teachers', confirm: true });
+  const tv = await pub(w, 'GET', `/kazi/t?k=${linkOf(w, 'teacher', '255712000001')}`);
+  assert.equal(tv.data.papers.find((p) => p.id === 'p-c3-math').bookTest, null);
+  assert.equal(tv.data.papers.some((p) => p.id === 'p-c6-math'), false, 'a teacher still sees only their own papers');
+  // review: read only, ends after 24 hours, a new link each time
+  r = await admin(w, 'POST', '/kazi/office-link', { mode: 'review' });
+  const rk = r.data.key;
+  assert.ok(Math.abs(r.data.expiresAt - (w.env.KAZI_NOW + 24 * 3600 * 1000)) < 1000);
+  assert.notEqual((await admin(w, 'POST', '/kazi/office-link', { mode: 'review' })).data.key, rk);
+  v = await pub(w, 'GET', `/kazi/t?k=${rk}`);
+  assert.equal(v.data.mode, 'review'); assert.equal(v.data.papers.length, 3);
+  assert.equal(v.data.papers.find((p) => p.id === 'p-c6-math').questions[0].learn, 'Count carefully, one by one.');
+  r = await pub(w, 'POST', '/kazi/t/edit', { k: rk, paperId: 'p-c6-math', op: 'learn', n: 1, value: 'Changed by review link.' });
+  assert.equal(r.status, 404, 'read only');
+  w.env.DB.sqlite.prepare('UPDATE kazi_links SET expires_at = ? WHERE key = ?').run(Date.now() - 1, rk);
+  assert.equal((await pub(w, 'GET', `/kazi/t?k=${rk}`)).status, 404, 'ended');
+});
