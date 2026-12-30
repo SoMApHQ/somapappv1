@@ -368,7 +368,7 @@
     var err = document.getElementById('perr'); if (err) err.hidden = true;
     pdfTool = pdfTool || new Promise(function (ok, bad) {
       if (window.KaziPdf) return ok();
-      var s = document.createElement('script'); s.src = 'kazi-pdf.js?v=1'; s.onload = function () { ok(); }; s.onerror = function () { pdfTool = null; bad(new Error('load')); };
+      var s = document.createElement('script'); s.src = 'kazi-pdf.js?v=3'; s.onload = function () { ok(); }; s.onerror = function () { pdfTool = null; bad(new Error('load')); };
       document.head.appendChild(s);
     });
     var d = S.data;

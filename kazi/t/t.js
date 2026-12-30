@@ -45,7 +45,7 @@
 
   function answerOf(i) {
     if (i.type === 'parts') return i.parts.map(function (p, k) { return '<div class="pa"><b>' + (p.label ? fmt(p.label) : '(' + (k + 1) + ')') + '</b> → ' + answerOf(p) + '</div>'; }).join('');
-    if (i.type === 'choice') { var o = (i.options || []).filter(function (x) { return String(x.key) === String(i.answer); })[0]; return '<b>' + esc(i.answer) + '</b>' + (o && o.text ? ' (' + fmt(o.text) + ')' : ''); }
+    if (i.type === 'choice') { var o = (i.options || []).filter(function (x) { return String(x.key) === String(i.answer); })[0]; return '<b>' + esc(i.answer) + '</b>' + (o && o.text ? ' (' + fmt(o.text) + ')' : '') + (o && o.picture ? ' ' + img(o.picture, 'opic sm') : ''); }
     if (i.type === 'number') return '<b>' + esc(i.answer) + '</b>' + (i.unit ? ' ' + esc(i.unit) : '');
     if (i.type === 'list') return '<b>' + esc((i.answer || []).join(', ')) + '</b>' + (i.ordered ? ' <small>(in this order)</small>' : '');
     return (i.accept || []).map(function (a) { return '<b>' + esc(a) + '</b>'; }).join(' <small>or</small> ');
@@ -55,6 +55,16 @@
     return '<div class="opts">' + i.options.map(function (o) {
       return '<span class="o' + (String(o.key) === String(i.answer) ? ' right' : '') + '"><b>' + esc(o.key) + '</b> ' + (o.picture ? img(o.picture, 'opic') : '') + (o.text ? fmt(o.text) : '') + '</span>';
     }).join('') + '</div>';
+  }
+
+  // A question with parts (matching, two-part questions): its choices too, with letters, words and pictures.
+  function choicesOf(i) {
+    if (i.type !== 'parts') return options(i);
+    var sig = function (os) { return JSON.stringify((os || []).map(function (x) { return [x.key, x.text || '', x.picture || '']; })); };
+    var cps = (i.parts || []).filter(function (p) { return p.type === 'choice'; });
+    if (cps.length > 1 && cps.length === i.parts.length && cps.every(function (p) { return sig(p.options) === sig(cps[0].options); }))
+      return '<div class="plabel">Choices</div>' + options({ options: cps[0].options, answer: null });
+    return (i.parts || []).map(function (p, k) { return p.type === 'choice' ? '<div class="plabel">' + (p.label ? fmt(p.label) : '(' + (k + 1) + ')') + '</div>' + options(p) : ''; }).join('');
   }
 
   function render() {
@@ -93,7 +103,7 @@
         var canAlt = ['text', 'fraction', 'time'].indexOf(q.input.type) >= 0 || (q.input.type === 'parts' && q.input.parts.some(function (x) { return ['text', 'fraction', 'time'].indexOf(x.type) >= 0; }));
         return '<div class="q' + (q.removed ? ' removed' : '') + '"><div class="qh"><span class="qn">' + q.n + '</span>' + (q.section ? '<span class="sec">' + esc(q.section) + '</span>' : '') + '<span class="mk">' + q.marks + (q.marks === 1 ? ' mark' : ' marks') + '</span></div>' +
           (q.passage ? '<details class="passage"><summary>Passage</summary>' + fmt(q.passage) + '</details>' : '') +
-          '<div class="qt">' + fmt(q.text) + '</div>' + img(q.figure) + options(q.input) +
+          '<div class="qt">' + fmt(q.text) + '</div>' + img(q.figure) + choicesOf(q.input) +
           '<div class="ans">Answer: ' + answerOf(q.input) + '</div>' +
           (q.scheme ? '<div class="muted">Marking guide: ' + fmt(q.scheme) + '</div>' : '') +
           '<div class="learn"><b>Learn</b> (shown under a wrong answer): ' + (q.learn ? fmt(q.learn) : '<i>none</i>') + '</div>' +
@@ -191,7 +201,7 @@
     var label = btn.textContent; btn.disabled = true; btn.textContent = 'Making the PDF…';
     pdfTool = pdfTool || new Promise(function (ok, bad) {
       if (window.KaziPdf) return ok();
-      var s = document.createElement('script'); s.src = '../kazi-pdf.js?v=2'; s.onload = function () { ok(); }; s.onerror = function () { pdfTool = null; bad(new Error('load')); };
+      var s = document.createElement('script'); s.src = '../kazi-pdf.js?v=3'; s.onload = function () { ok(); }; s.onerror = function () { pdfTool = null; bad(new Error('load')); };
       document.head.appendChild(s);
     });
     var sm = sample(p);
