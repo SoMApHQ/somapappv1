@@ -1,0 +1,323 @@
+// Kazi ya likizo: teacher link, family link, marking by the Worker, SMS never twice. Invented questions only.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import worker from '../src/index.js';
+import { _resetSenderCacheForTests } from '../src/send.js';
+import { parentText, teacherText, canonClass, subjectKey, runKazi } from '../src/kazi.js';
+import { call, makeWorld } from './helpers.js';
+import smsCore from '../../shared/sms_core.js';
+
+const SOC = 'socrates-school';
+const ADMIN = 'admin.socrates@example.com';
+const HQ = 'hq@example.com';
+const ROUND = 'likizo-2026';
+const EAT = 3 * 3600 * 1000;
+const at = (iso) => Date.parse(iso + '+03:00');
+const HOUR = 3600 * 1000;
+
+const PAPER = (cls, subject, extra = {}) => ({
+  title: `${cls} ${subject} (jaribio)`, language: 'en', questions: [
+    { n: 1, section: 'Addition', text: 'Add 2 + 3', marks: 2, input: { type: 'number', answer: 5 }, scheme: '5', source: 'invented' },
+    { n: 2, section: 'Shapes', text: 'Which has 3 sides?', marks: 2, input: { type: 'choice', options: [{ key: 'A', text: 'square' }, { key: 'B', text: 'triangle' }], answer: 'B' }, scheme: 'B', source: 'invented' },
+    { n: 3, section: 'Words', text: 'Write 12 in words', marks: 2, input: { type: 'text', accept: ['twelve'] }, scheme: 'twelve', source: 'invented' },
+    { n: 4, section: 'Fractions', text: 'Half of a cake', marks: 2, input: { type: 'fraction', accept: ['1/2'] }, scheme: '1/2', source: 'invented' },
+    { n: 5, section: 'Place value', text: 'Tens and ones of 47', marks: 2, input: { type: 'parts', parts: [{ type: 'number', label: 'tens', answer: 4 }, { type: 'number', label: 'ones', answer: 7 }] }, scheme: '4, 7', source: 'invented' },
+  ], ...extra,
+});
+const RIGHT = { 1: '5', 2: 'B', 3: 'Twelve', 4: '2/4', 5: ['4', '7'] };
+
+async function world() {
+  const w = await makeWorld();
+  _resetSenderCacheForTests();
+  w.rtdb.users = { 'admin_socrates@example_com': { role: 'admin', schoolId: '' } };
+  w.rtdb['years/2026/teachers_config'] = {
+    T1: { active: true, classSubjectMappings: [{ class: 'Class 3', subjects: ['Math', 'English'] }] },
+    T2: { active: true, classSubjectMappings: [{ class: 'Class 6', subjects: ['Mathematics'] }, { class: '3B', subjects: ['Math'] }] },
+    T3: { active: false, classSubjectMappings: [{ class: 'Class 4', subjects: ['Science'] }] },
+  };
+  w.rtdb['workers/T1/profile'] = { firstName: 'Rehema', phone: '0712 000 001' };
+  w.rtdb['workers/T2/profile'] = { firstName: 'Juma', phone: '0712 000 002' };
+  w.rtdb['workers/T3/profile'] = { firstName: 'Old', phone: '0712 000 003' };
+  w.sent = [];
+  w.swala = async (url, init, body) => {
+    if (url.endsWith('/v1/sender-ids')) return { status: 200, json: { success: true, data: [] } };
+    for (const r of body.recipients || []) w.sent.push({ to: r.to || r, text: body.message || r.message });
+    return { status: 202, json: { success: true, data: { messages: (body.recipients || []).map((r) => ({ to: r.to || r, message_uid: 'u-' + Math.random(), status: 'queued', units: 1 })) } } };
+  };
+  await call(worker, w, 'POST', '/hq/config', { email: HQ, body: { mode: 'sandbox', sandboxSenderId: 'UPDATE' } });
+  const r = await call(worker, w, 'POST', '/hq/wallet/adjust', { email: HQ, body: { schoolId: SOC, bucket: 'test', units: 100, note: 'test' } });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  w.env.KAZI_NOW = at('2026-12-30T10:00:00');
+  w.env.KAZI_TEST_PHONES = '0686000111';
+  const now = Date.now();
+  const ins = (id, cls, subject, key) => w.env.DB.sqlite.prepare(`INSERT INTO kazi_papers (school_id, id, round, kind, year, cls, subject, subject_key, title, language, paper, original, status, teacher_ids, created_at, updated_at)
+    VALUES (?, ?, ?, 'likizo', 2026, ?, ?, ?, ?, 'en', ?, ?, 'draft', '[]', ?, ?)`).run(SOC, id, ROUND, cls, subject, key, `${cls} ${subject}`, JSON.stringify(PAPER(cls, subject)), JSON.stringify(PAPER(cls, subject)), now, now);
+  ins('p-c3-math', 'Class 3', 'Mathematics', 'math');
+  ins('p-c6-math', 'Class 6', 'Mathematics', 'math');
+  ins('p-c4-sci', 'Class 4', 'Science', 'science');
+  const snap = (id, name, cls, phones) => w.env.DB.sqlite.prepare("INSERT INTO st_snapshots (school_id, year, student_id, data, made_at, brief) VALUES (?, 2026, ?, '{}', ?, ?)")
+    .run(SOC, id, now, JSON.stringify({ name, fullName: name, cls, phones }));
+  snap('S1', 'AMANI TEST ONE', 'Class 3', ['255713000001']);
+  snap('S2', 'NEEMA TEST TWO', 'Class 6', ['255713000001']); // same family as S1
+  snap('S3', 'BARAKA TEST', '3B', ['255713000003']); // stream -> Class 3
+  snap('S4', 'ZAWADI TEST', 'Class 4', ['255713000004']);
+  return w;
+}
+async function pub(w, method, path, body, ip = '10.9.9.9') {
+  const later = [];
+  const res = await worker.fetch(new Request('https://w.test' + path, { method, headers: { 'CF-Connecting-IP': ip, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined }), w.env, { waitUntil(p) { later.push(p); } });
+  await Promise.all(later);
+  return { status: res.status, data: res.headers.get('content-type')?.includes('json') ? await res.json() : null, headers: res.headers };
+}
+const admin = async (w, method, path, body) => {
+  const r = await call(worker, w, method, path, { email: ADMIN, body: body ? { schoolId: SOC, round: ROUND, ...body } : undefined });
+  return r;
+};
+async function pumpAll(w) { for (let i = 0; i < 10; i++) { const r = await admin(w, 'POST', '/kazi/pump', {}); assert.equal(r.status, 200, JSON.stringify(r.data)); if (!r.data.left) return; } }
+const linkOf = (w, kind, phone) => w.env.DB.one('SELECT key FROM kazi_links WHERE kind = ? AND phone = ? AND is_test = 0', kind, phone)?.key;
+
+test('names: classes, streams and subjects become one key', () => {
+  assert.equal(canonClass('3B'), 'Class 3');
+  assert.equal(canonClass('2 B'), 'Class 2');
+  assert.equal(canonClass('Standard Five'), 'Class 5');
+  assert.equal(canonClass('Pre-Unit'), 'Pre Unit Class');
+  assert.equal(canonClass('Pre Unit Class'), 'Pre Unit Class');
+  assert.equal(subjectKey('Math'), subjectKey('Mathematics'));
+  assert.equal(subjectKey('Science and Technology'), 'science');
+  assert.equal(subjectKey('Arithmetic'), 'arithmetic');
+});
+
+test('SMS texts: the director\'s words, one part each, plural for two children', () => {
+  const k = 'A'.repeat(14);
+  const t = teacherText(SOC, 'Rehema', k, false);
+  assert.match(t, /Mwalimu Rehema, kagua kazi za likizo za wanafunzi wako na majibu, kisha uidhinishe: somapv2i\.com\/kazi\/t\/\?k=A{14}$/);
+  assert.equal(smsCore.countSmsParts(t).parts, 1);
+  const p1 = parentText(SOC, [{ name: 'Amani' }], k);
+  assert.match(p1, /Kazi ya likizo ya Amani iko hapa\. Afanye mwenyewe, atapata alama papo hapo: somapv2i\.com\/kazi\/\?k=A{14}$/);
+  const p2 = parentText(SOC, [{ name: 'Amani' }, { name: 'Neema' }], k);
+  assert.match(p2, /ya watoto wako/);
+  for (const x of [p1, p2, teacherText(SOC, 'Bartholomayo', k, true), parentText(SOC, [{ name: 'Christopherson' }], k)]) assert.equal(smsCore.countSmsParts(x).parts, 1, x);
+});
+
+test('only the school admin or HQ sees the card; teachers per class+subject, none or two flagged', async () => {
+  const w = await world();
+  const no = await call(worker, w, 'GET', `/kazi/admin?school=${SOC}&round=${ROUND}`, { email: 'someone@example.com' });
+  assert.notEqual(no.status, 200);
+  const r = await call(worker, w, 'GET', `/kazi/admin?school=${SOC}&round=${ROUND}`, { email: ADMIN });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const by = Object.fromEntries(r.data.papers.map((p) => [p.id, p]));
+  assert.deepEqual(by['p-c3-math'].teachers.map((t) => t.name), ['Rehema', 'Juma']);
+  assert.equal(by['p-c3-math'].twoTeachers, true);
+  assert.equal(by['p-c6-math'].teachers.length, 1);
+  assert.equal(by['p-c4-sci'].noTeacher, true, 'an inactive teacher does not count');
+  assert.equal(by['p-c3-math'].pupils, 2, 'stream 3B counts in Class 3');
+  assert.equal(r.data.families.total, 3);
+  assert.equal(r.data.teachersToSendNow, 2);
+  assert.equal(JSON.stringify(r.data).includes('0712000001'), false, 'phones are masked');
+});
+
+test('full flow: teachers once, approve, parents once, child marked by the Worker, no answer leaks', async () => {
+  const w = await world();
+  let r = await admin(w, 'POST', '/kazi/send', { who: 'teachers' });
+  assert.equal(r.status, 400, 'confirm is required');
+  r = await admin(w, 'POST', '/kazi/send', { who: 'teachers', confirm: true });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.queued, 2);
+  await pumpAll(w);
+  assert.equal(w.sent.length, 2);
+  r = await admin(w, 'POST', '/kazi/send', { who: 'teachers', confirm: true });
+  assert.equal(r.data.queued, 0, 'a second press reaches nobody: no new papers');
+  await pumpAll(w);
+  assert.equal(w.sent.length, 2);
+
+  // Parents button: Class 4 has no teacher -> released by the press; Class 3/6 wait for approval.
+  const tk = linkOf(w, 'teacher', '255712000002');
+  let t = await pub(w, 'GET', `/kazi/t?k=${tk}`);
+  assert.equal(t.status, 200);
+  assert.equal(t.headers.get('x-robots-tag'), 'noindex, nofollow');
+  assert.deepEqual(t.data.papers.map((p) => p.id).sort(), ['p-c3-math', 'p-c6-math']);
+  assert.equal(t.data.papers[0].questions[0].input.answer, 5, 'the teacher sees answers');
+  t = await pub(w, 'POST', '/kazi/t/decide', { k: tk, paperId: 'p-c6-math', decision: 'return' });
+  assert.equal(t.status, 400, 'a reason is required');
+  t = await pub(w, 'POST', '/kazi/t/decide', { k: tk, paperId: 'p-c6-math', decision: 'approve' });
+  assert.equal(t.status, 200);
+  r = await admin(w, 'POST', '/kazi/send', { who: 'parents', confirm: true });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.queued, 2, 'family of S1+S2 (Class 6) and of S4 (Class 4, no teacher)');
+  await pumpAll(w);
+  const famSms = w.sent.filter((m) => /kazi\/\?k=/.test(m.text));
+  assert.equal(famSms.length, 2);
+  assert.match(famSms.find((m) => String(m.to).endsWith('000001')).text, /watoto wako/);
+  r = await admin(w, 'POST', '/kazi/send', { who: 'parents', confirm: true });
+  assert.equal(r.data.queued, 0, 'never twice');
+
+  // Class 3 approved later: a second parents press reaches only the new family (S3), not S1's family again.
+  const tk1 = linkOf(w, 'teacher', '255712000001');
+  await pub(w, 'POST', '/kazi/t/decide', { k: tk1, paperId: 'p-c3-math', decision: 'approve' });
+  r = await admin(w, 'POST', '/kazi/send', { who: 'parents', confirm: true });
+  assert.equal(r.data.queued, 1);
+  await pumpAll(w);
+  assert.equal(w.sent.filter((m) => /kazi\/\?k=/.test(m.text)).length, 3);
+
+  // The family page: two children, their own class papers, nothing that marks.
+  const fk = linkOf(w, 'family', '255713000001');
+  const f = await pub(w, 'GET', `/kazi/c?k=${fk}`);
+  assert.equal(f.status, 200);
+  assert.deepEqual(f.data.children.map((c) => [c.name, c.cls, c.papers.map((p) => p.id)]), [['Amani', 'Class 3', ['p-c3-math']], ['Neema', 'Class 6', ['p-c6-math']]]);
+  const raw = JSON.stringify(f.data);
+  for (const leak of ['"answer"', '"accept"', '"scheme"', '"source"', 'twelve', '255713']) assert.equal(raw.includes(leak), false, `leak: ${leak}`);
+
+  // All right -> full marks; the second press gives the same result and changes nothing.
+  let s = await pub(w, 'POST', '/kazi/c/send', { k: fk, studentId: 'S1', paperId: 'p-c3-math', answers: RIGHT });
+  assert.equal(s.status, 200, JSON.stringify(s.data));
+  assert.equal(s.data.result.score, 10);
+  assert.equal(s.data.result.total, 10);
+  assert.match(s.data.result.sentence, /Hongera/);
+  assert.equal(s.data.result.items[0].answer, undefined, 'answers hidden until the round closes');
+  s = await pub(w, 'POST', '/kazi/c/send', { k: fk, studentId: 'S1', paperId: 'p-c3-math', answers: {} });
+  assert.equal(s.data.already, true);
+  assert.equal(s.data.result.score, 10, 'final once sent');
+  // None right -> 0, and what to practise.
+  s = await pub(w, 'POST', '/kazi/c/send', { k: fk, studentId: 'S2', paperId: 'p-c6-math', answers: { 1: '6', 2: 'A', 4: '1/3', 5: ['1', '1'] } });
+  assert.equal(s.data.result.score, 0);
+  assert.ok(s.data.result.practise.length >= 3);
+
+  // Teacher sees results; a new accepted answer re-marks.
+  t = await pub(w, 'GET', `/kazi/t?k=${tk}`);
+  const c6 = t.data.papers.find((p) => p.id === 'p-c6-math');
+  assert.equal(c6.results.finished, 1);
+  assert.equal(c6.results.average, 0);
+  assert.ok(c6.results.hardest.length > 0);
+});
+
+test('keys refused: none, wrong, another family\'s child, unreleased paper, closed, stopped; wrong keys are limited', async () => {
+  const w = await world();
+  await admin(w, 'POST', '/kazi/send', { who: 'parents', confirm: true }); // Class 4 (no teacher) released
+  const fk = linkOf(w, 'family', '255713000004');
+  const other = linkOf(w, 'family', '255713000001');
+  assert.equal((await pub(w, 'GET', '/kazi/c')).status, 404);
+  assert.equal((await pub(w, 'GET', '/kazi/c?k=AAAAAAAAAAAAAA')).status, 404);
+  assert.equal((await pub(w, 'GET', `/kazi/t?k=${fk}`)).status, 404, 'a family key is not a teacher key');
+  let r = await pub(w, 'POST', '/kazi/c/send', { k: other, studentId: 'S4', paperId: 'p-c4-sci', answers: RIGHT });
+  assert.equal(r.status, 404, 'another family\'s child');
+  r = await pub(w, 'POST', '/kazi/c/send', { k: other, studentId: 'S1', paperId: 'p-c3-math', answers: RIGHT });
+  assert.equal(r.status, 404, 'Class 3 not approved yet');
+  await admin(w, 'POST', '/kazi/settings', { settings: { stopped: true } });
+  r = await pub(w, 'POST', '/kazi/c/save', { k: fk, studentId: 'S4', paperId: 'p-c4-sci', answers: { 1: '5' } });
+  assert.equal(r.status, 409);
+  await admin(w, 'POST', '/kazi/settings', { settings: { stopped: false, opensAt: w.env.KAZI_NOW - 1000, closesAt: w.env.KAZI_NOW - 10 } });
+  r = await pub(w, 'POST', '/kazi/c/send', { k: fk, studentId: 'S4', paperId: 'p-c4-sci', answers: RIGHT });
+  assert.equal(r.status, 409);
+  assert.equal(r.data.code, 'CLOSED');
+  let last;
+  for (let i = 0; i < 40; i++) { last = await pub(w, 'GET', `/kazi/c?k=BBBBBBBBBBBB${String(i).padStart(2, '0')}`, null, '10.1.1.1'); if (last.status === 429) break; }
+  assert.equal(last.status, 429, 'too many wrong keys');
+});
+
+test('network loss and reopening: the draft is kept on the server; two children on one phone stay apart', async () => {
+  const w = await world();
+  const tk = (await admin(w, 'POST', '/kazi/send', { who: 'teachers', confirm: true }), linkOf(w, 'teacher', '255712000002'));
+  await pub(w, 'POST', '/kazi/t/decide', { k: tk, paperId: 'p-c3-math', decision: 'approve' });
+  await pub(w, 'POST', '/kazi/t/decide', { k: tk, paperId: 'p-c6-math', decision: 'approve' });
+  await admin(w, 'POST', '/kazi/send', { who: 'parents', confirm: true });
+  const fk = linkOf(w, 'family', '255713000001');
+  await pub(w, 'POST', '/kazi/c/save', { k: fk, studentId: 'S1', paperId: 'p-c3-math', answers: { 1: '5', 2: 'B', 99: 'x' } });
+  await pub(w, 'POST', '/kazi/c/save', { k: fk, studentId: 'S2', paperId: 'p-c6-math', answers: { 1: '4' } });
+  const f = await pub(w, 'GET', `/kazi/c?k=${fk}`);
+  assert.deepEqual(f.data.children[0].papers[0].draft, { 1: '5', 2: 'B' });
+  assert.deepEqual(f.data.children[1].papers[0].draft, { 1: '4' });
+  // Two presses at once: one final attempt.
+  const [a, b] = await Promise.all([
+    pub(w, 'POST', '/kazi/c/send', { k: fk, studentId: 'S1', paperId: 'p-c3-math', answers: RIGHT }),
+    pub(w, 'POST', '/kazi/c/send', { k: fk, studentId: 'S1', paperId: 'p-c3-math', answers: {} }),
+  ]);
+  assert.equal(a.data.result.score, b.data.result.score);
+  assert.equal(w.env.DB.rows("SELECT * FROM kazi_attempts WHERE student_id = 'S1'").length, 1);
+  // A save after sending changes nothing.
+  await pub(w, 'POST', '/kazi/c/save', { k: fk, studentId: 'S1', paperId: 'p-c3-math', answers: { 1: '0' } });
+  assert.equal(w.env.DB.one("SELECT score FROM kazi_attempts WHERE student_id = 'S1'").score, a.data.result.score);
+});
+
+test('teacher edits: accept another answer re-marks; written answers wait for the teacher; remove keeps a paper non-empty', async () => {
+  const w = await world();
+  await admin(w, 'POST', '/kazi/send', { who: 'teachers', confirm: true });
+  const tk = linkOf(w, 'teacher', '255712000002');
+  await pub(w, 'POST', '/kazi/t/decide', { k: tk, paperId: 'p-c6-math', decision: 'approve' });
+  await admin(w, 'POST', '/kazi/send', { who: 'parents', confirm: true });
+  const fk = linkOf(w, 'family', '255713000001');
+  await pub(w, 'POST', '/kazi/c/send', { k: fk, studentId: 'S2', paperId: 'p-c6-math', answers: { ...RIGHT, 3: 'twelf' } });
+  let t = await pub(w, 'GET', `/kazi/t?k=${tk}`);
+  let c6 = t.data.papers.find((p) => p.id === 'p-c6-math');
+  assert.deepEqual(c6.results.waiting.map((x) => [x.studentId, x.n, x.given]), [['S2', 3, 'twelf']]);
+  t = await pub(w, 'POST', '/kazi/t/edit', { k: tk, paperId: 'p-c6-math', op: 'accept', n: 3, value: 'twelf' });
+  assert.equal(t.status, 200, JSON.stringify(t.data));
+  c6 = t.data.papers.find((p) => p.id === 'p-c6-math');
+  assert.equal(c6.results.children[0].score, 10, 're-marked');
+  t = await pub(w, 'POST', '/kazi/t/edit', { k: tk, paperId: 'p-c6-math', op: 'answer', n: 1, value: 'abc' });
+  assert.equal(t.status, 400);
+  t = await pub(w, 'POST', '/kazi/t/edit', { k: tk, paperId: 'p-c6-math', op: 'remove', n: 2 });
+  c6 = t.data.papers.find((p) => p.id === 'p-c6-math');
+  assert.equal(c6.totalMarks, 8);
+  assert.equal(c6.results.children[0].score, 8);
+  const tOther = linkOf(w, 'teacher', '255712000001');
+  t = await pub(w, 'POST', '/kazi/t/edit', { k: tOther, paperId: 'p-c6-math', op: 'remove', n: 1 });
+  assert.equal(t.status, 404, 'not this teacher\'s paper');
+});
+
+test('second SMS after the set hours, never at night; still no answer -> released by the parents press', async () => {
+  const w = await world();
+  await admin(w, 'POST', '/kazi/send', { who: 'teachers', confirm: true });
+  await pumpAll(w);
+  const before = w.sent.length;
+  let r = await runKazi(w.env, w.env.KAZI_NOW + HOUR);
+  assert.equal(r.reminders, 0, 'too early');
+  r = await runKazi(w.env, at('2026-12-30T22:00:00'));
+  assert.equal(r.reminders, 0, 'never at night');
+  assert.equal(w.sent.length, before);
+  r = await runKazi(w.env, at('2026-12-31T08:00:00'));
+  assert.equal(r.reminders, 2, 'one per paper waiting');
+  const rem = w.sent.slice(before);
+  assert.equal(rem.length, 2, 'one SMS per teacher, not per paper');
+  assert.ok(rem.every((m) => /Kumbusho/.test(m.text)));
+  r = await runKazi(w.env, at('2026-12-31T10:30:00'));
+  assert.equal(r.noAnswer, 2);
+  assert.equal(w.sent.length, before + 2, 'no third SMS');
+  const send = await admin(w, 'POST', '/kazi/send', { who: 'parents', confirm: true });
+  assert.equal(send.data.released, 3);
+});
+
+test('full test: only a test phone; copies go to that phone; approval opens the test family at once', async () => {
+  const w = await world();
+  let r = await admin(w, 'POST', '/kazi/test', { papers: ['p-c3-math', 'p-c6-math'], phone: '0713000001' });
+  assert.equal(r.status, 403);
+  r = await admin(w, 'POST', '/kazi/test', { papers: ['p-c3-math', 'p-c6-math'], phone: '0686000111' });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(w.sent.length, 2);
+  assert.ok(w.sent.every((m) => String(m.to).endsWith('686000111')));
+  let f = await pub(w, 'GET', `/kazi/c?k=${r.data.familyKey}`);
+  assert.equal(f.data.children.every((c) => c.papers.length === 0), true, 'waits for the teacher');
+  await pub(w, 'POST', '/kazi/t/decide', { k: r.data.teacherKey, paperId: 'p-c3-math~jaribio', decision: 'approve' });
+  f = await pub(w, 'GET', `/kazi/c?k=${r.data.familyKey}`);
+  assert.deepEqual(f.data.children.map((c) => c.papers.length), [1, 0]);
+  const real = await call(worker, w, 'GET', `/kazi/admin?school=${SOC}&round=${ROUND}`, { email: ADMIN });
+  assert.equal(real.data.papers.find((p) => p.id === 'p-c3-math').status, 'draft', 'the real paper is untouched');
+});
+
+test('a list typed without spaces is still marked as a list', async () => {
+  const w = await world();
+  const p = JSON.parse(w.env.DB.one("SELECT paper FROM kazi_papers WHERE id = 'p-c4-sci'").paper);
+  p.questions.push({ n: 6, section: 'Expanded', text: 'Write 3470 in expanded form', marks: 2, input: { type: 'list', answer: [3000, 400, 70] }, scheme: '3000, 400, 70', source: 'invented' });
+  w.env.DB.sqlite.prepare("UPDATE kazi_papers SET paper = ? WHERE id = 'p-c4-sci'").run(JSON.stringify(p));
+  await admin(w, 'POST', '/kazi/send', { who: 'parents', confirm: true });
+  const fk = linkOf(w, 'family', '255713000004');
+  const s = await pub(w, 'POST', '/kazi/c/send', { k: fk, studentId: 'S4', paperId: 'p-c4-sci', answers: { ...RIGHT, 6: '3000,400,70' } });
+  assert.equal(s.data.result.score, 12);
+});
+
+test('the card opens the newest round when none is named', async () => {
+  const w = await world();
+  const r = await call(worker, w, 'GET', `/kazi/admin?school=${SOC}`, { email: ADMIN });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.round, ROUND);
+  assert.deepEqual(r.data.rounds.map((x) => x.round), [ROUND]);
+});

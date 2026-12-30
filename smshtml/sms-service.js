@@ -244,6 +244,12 @@
       // Taarifa ya malipo (statement): links and the saved finance.html snapshots.
       createStatementLinks: (schoolId, { year, preview, families }) => api('POST', '/s/links', { schoolId, year, preview: preview === true, families }),
       // Ratiba (scheduled automatic sends): prepared jobs, sent by the Worker's cron when allowed.
+      // Kazi ya likizo (homework by SMS link): the card's figures, settings, the two buttons, sending, a full test.
+      kaziAdmin: (schoolId, round) => api('GET', '/kazi/admin?' + q(schoolId) + (round ? '&round=' + encodeURIComponent(round) : '')),
+      kaziSettings: (schoolId, body) => api('POST', '/kazi/settings', { schoolId, ...body }),
+      kaziSend: (schoolId, body) => api('POST', '/kazi/send', { schoolId, ...body }),
+      kaziPump: (schoolId, round) => api('POST', '/kazi/pump', { schoolId, round }),
+      kaziTest: (schoolId, body) => api('POST', '/kazi/test', { schoolId, ...body }),
       ratibaList: (schoolId) => api('GET', '/ratiba?' + q(schoolId)),
       ratibaSettings: (schoolId, body) => api('POST', '/ratiba/settings', { schoolId, ...body }),
       ratibaDecide: (schoolId, body) => api('POST', '/ratiba/decide', { schoolId, ...body }),
