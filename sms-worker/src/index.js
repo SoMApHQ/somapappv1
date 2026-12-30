@@ -21,6 +21,7 @@
 //  GET  /vyeti/settings?school=ID       Vyeti settings (award depths, categories, automatic, delay, approval)
 //  POST /vyeti/settings                 { schoolId, settings }
 //  POST /vyeti/batches/create|messages|update, GET /vyeti/batches, /vyeti/batches/get   scheduled certificate batches (cron every 10 min)
+//  /kazi/t, /kazi/c, /kazi/pic          public homework pages (teacher link, family link); /kazi/admin|settings|send|pump|test staff card (src/kazi.js)
 //  HQ only:
 //  GET  /hq/overview
 //  POST /hq/config                      { mode, fallbackSenderId, sandboxSenderId, buyPricePerSms }
@@ -46,9 +47,10 @@ import { cleanupAda, createAdaLinks, getAda } from './ada.js';
 import { handleFomu, runFomu } from './fomu.js';
 import { decideJob, listJobs, runRatiba, saveSettings as saveRatibaSettings } from './ratiba.js';
 import { auditRefs, listSnapshots, assignReceipt, cleanupStatement, createStatementLinks, getReceipt, getStatement, noteStatement, pendingSubmissions, refStatus, reserveRef, runStatement, saveSnapshots, submissionDecided, submissionsQueued, submitPayment } from './statement.js';
+import { decideTeacher, editTeacher, getFamily, getPicture, getTeacher, kaziAdmin, kaziPumpStaff, kaziSend, kaziSettings, kaziTest, markTeacher, runKazi, saveFamily, sendFamily } from './kazi.js';
 import { choosePlan, cleanupPlan, createPlanLinks, getPlan, notePlan, planAdmin, planDecided, planQueued, runPlan } from './plan.js';
 
-export const VERSION = 'ratiba-2026-12-13';
+export const VERSION = 'kazi-2026-12-30';
 
 // /me only DISPLAYS the mode, so it may reuse the settings read in the last 15 s (one database trip less,
 // ~0.4 s from Dar es Salaam). Sending always reads them fresh (send.js).
@@ -133,6 +135,15 @@ export async function handle(request, env, ctx) {
   if (method === 'POST' && path === '/s/pay') return submitPayment(request, env, ctx, createFirebaseReader(env), await readJson(request));
   if (method === 'POST' && path === '/s/note') return noteStatement(request, env, ctx, createFirebaseReader(env), await readJson(request));
   if (method === 'GET' && path === '/rc') return getReceipt(request, env, ctx);
+  // Kazi (homework by SMS link): public teacher and family pages (personal keys). D1 only.
+  if (method === 'GET' && path === '/kazi/t') return getTeacher(request, env, ctx);
+  if (method === 'POST' && path === '/kazi/t/edit') return editTeacher(request, env, ctx, await readJson(request));
+  if (method === 'POST' && path === '/kazi/t/decide') return decideTeacher(request, env, ctx, await readJson(request));
+  if (method === 'POST' && path === '/kazi/t/mark') return markTeacher(request, env, ctx, await readJson(request));
+  if (method === 'GET' && path === '/kazi/c') return getFamily(request, env, ctx);
+  if (method === 'POST' && path === '/kazi/c/save') return saveFamily(request, env, ctx, await readJson(request));
+  if (method === 'POST' && path === '/kazi/c/send') return sendFamily(request, env, ctx, await readJson(request));
+  if (method === 'GET' && path === '/kazi/pic') return getPicture(request, env, ctx);
   if (method === 'GET' && path === '/r') return getReport(request, env, (key, t) => findCertForView(env, key, t)); // public: one PDF per key, no login
 
   const claims = await verifyIdToken(bearerToken(request), env);
@@ -183,6 +194,12 @@ export async function handle(request, env, ctx) {
     if (method === 'POST' && path === '/ratiba/settings') return json(await saveRatibaSettings(env, staff, body));
     if (method === 'POST' && path === '/ratiba/decide') return json(await decideJob(env, staff, body));
   }
+  // Kazi ya likizo card (school admin or HQ; checked inside).
+  if (method === 'GET' && path === '/kazi/admin') return json(await kaziAdmin(env, staff, url, fb));
+  if (method === 'POST' && path === '/kazi/settings') return json(await kaziSettings(env, staff, body));
+  if (method === 'POST' && path === '/kazi/send') return json(await kaziSend(env, staff, body, fb));
+  if (method === 'POST' && path === '/kazi/pump') return json(await kaziPumpStaff(env, staff, body));
+  if (method === 'POST' && path === '/kazi/test') return json(await kaziTest(env, staff, body));
   if (method === 'POST' && path === '/s/snapshots') return json(await saveSnapshots(env, staff, body));
   if (method === 'GET' && path === '/s/snapshots') return json(await listSnapshots(env, staff, url));
   if (method === 'GET' && path === '/s/pending') return json(await pendingSubmissions(env, staff, url));
@@ -219,6 +236,7 @@ export default {
     ctx.waitUntil(runRatiba(env).then((r) => { if (r.length) console.log('ratiba', JSON.stringify(r)); }).catch((err) => console.log('ratiba error', String(err && err.message || err))));
     ctx.waitUntil(runStatement(env, createFirebaseReader(env)).then((r) => { if (r.some((x) => x.status && x.status !== 'NOTHING')) console.log('taarifa', JSON.stringify(r)); }).catch((err) => console.log('taarifa error', String(err && err.message || err))));
     ctx.waitUntil(runPlan(env, createFirebaseReader(env)).then((r) => { if (r.length) console.log('mpango', JSON.stringify(r)); }).catch((err) => console.log('mpango error', String(err && err.message || err))));
+    ctx.waitUntil(runKazi(env).then((r) => { if (r.reminders || r.noAnswer || (r.pumped && (r.pumped.sent || r.pumped.failed))) console.log('kazi', JSON.stringify(r)); }).catch((err) => console.log('kazi error', String(err && err.message || err))));
     ctx.waitUntil(runDueBatches(env).then((r) => { if (r.length) console.log('vyeti', JSON.stringify(r)); }).catch((err) => console.log('vyeti error', String(err && err.message || err))));
   },
   async fetch(request, env, ctx) {
