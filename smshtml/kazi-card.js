@@ -32,6 +32,8 @@
 #kaziCard .kz-btn{border:1px solid var(--line);background:var(--card);border-radius:10px;padding:10px 14px;font-weight:700;cursor:pointer;color:var(--ink)}
 #kaziCard .kz-btn.main{background:#13306b;color:#fff;border-color:#13306b}
 #kaziCard .kz-btn:disabled{opacity:.5;cursor:not-allowed}
+#kaziCard .kz-row-acts{white-space:nowrap}#kaziCard .kz-btn.sm{padding:5px 9px;font-size:12px;margin:2px}
+#kaziCard .kz-link{width:100%;font:12px monospace;padding:6px;margin-top:6px}
 #kaziCard .kz-tbl{width:100%;border-collapse:collapse;font-size:13px;margin-top:6px}
 #kaziCard .kz-tbl th{text-align:left;color:var(--muted);font-weight:600;border-bottom:1px solid var(--line);padding:6px 4px;white-space:nowrap}
 #kaziCard .kz-tbl td{border-bottom:1px dashed var(--line);padding:7px 4px;vertical-align:top}
@@ -87,14 +89,16 @@ ${two.length ? `<div class="kz-warn">Walimu wawili: ${two.map((p) => esc(p.cls +
   <button class="kz-btn main" data-act="teachers" ${d.teachersToSendNow && !st.stopped ? '' : 'disabled'}>Tuma kwa walimu (${d.teachersToSendNow})</button>
   <button class="kz-btn main" data-act="parents" ${d.families.toSendNow && !st.stopped ? '' : 'disabled'}>Tuma kwa wazazi (${d.families.toSendNow})</button>
   ${pending ? '<button class="kz-btn" data-act="pump">Endelea kutuma</button>' : ''}
+  <button class="kz-btn" data-act="review" title="Kiungo kimoja cha kusoma tu, chenye majibu, kinaisha baada ya saa 24">Kiungo cha ukaguzi</button>
   <button class="kz-btn" data-act="reload">Onyesha upya</button></div>
-<div class="kz-wrap"><table class="kz-tbl"><thead><tr><th></th><th>Darasa · Somo</th><th>Mwalimu</th><th>Hali</th><th>Wazazi</th><th>Wamefungua</th><th>Wamemaliza</th><th>Wastani</th></tr></thead><tbody>
+<div class="kz-wrap"><table class="kz-tbl"><thead><tr><th></th><th>Darasa · Somo</th><th>Mwalimu</th><th>Hali</th><th>Wazazi</th><th>Wamefungua</th><th>Wamemaliza</th><th>Wastani</th><th></th></tr></thead><tbody>
 ${d.papers.map((p) => { const s = p.noAnswer && p.status === 'waiting' ? ['Mwalimu hajajibu', 'bad'] : STATUS[p.status] || [p.status, ''];
   return `<tr><td><input type="checkbox" data-pick="${esc(p.id)}"${picked.has(p.id) ? ' checked' : ''}${p.test ? ' disabled' : ''} aria-label="Chagua kwa jaribio"></td>
   <td><b>${esc(p.cls)}</b> · ${esc(p.subject)}${p.test ? ' <span class="kz-chip">JARIBIO</span>' : ''}<div class="muted">${p.questions} maswali · alama ${p.totalMarks}${p.scale ? ` × ${p.scale.factor} = ${p.scale.to}` : ''}</div></td>
   <td>${p.noTeacher ? '<span class="kz-flag">Hakuna</span>' : (p.byAcademic ? '<div class="muted">Hakuna mwalimu wa somo: mwalimu wa taaluma</div>' : '') + p.teachers.map((t) => `${esc(t.name)}<div class="muted">${esc(t.phone || 'hana namba')}</div>`).join('')}</td>
   <td><span class="kz-chip ${s[1]}">${esc(s[0])}</span>${p.returnReason ? `<div class="muted">“${esc(p.returnReason)}”</div>` : ''}${p.released ? '<div class="muted">kwa wazazi ✓</div>' : ''}</td>
-  <td>${p.sent} / ${p.pupils}</td><td>${p.opened}</td><td>${p.finished}</td><td>${p.average == null ? '–' : p.scale ? `${Math.round(p.average * p.totalMarks / 100)} / ${p.totalMarks} × ${p.scale.factor} = <b>${Math.round(p.average * p.scale.to / 100)} / ${p.scale.to}</b>` : p.average + '%'}</td></tr>`; }).join('')}
+  <td>${p.sent} / ${p.pupils}</td><td>${p.opened}</td><td>${p.finished}</td><td>${p.average == null ? '–' : p.scale ? `${Math.round(p.average * p.totalMarks / 100)} / ${p.totalMarks} × ${p.scale.factor} = <b>${Math.round(p.average * p.scale.to / 100)} / ${p.scale.to}</b>` : p.average + '%'}</td>
+  <td class="kz-row-acts"><button class="kz-btn sm" data-act="look" data-id="${esc(p.id)}" type="button">Angalia</button><button class="kz-btn sm" data-act="sample" data-id="${esc(p.id)}" type="button">Mfano wa PDF</button></td></tr>`; }).join('')}
 </tbody></table></div>
 <details><summary>Mipangilio</summary><div class="kz-set">
   <label>Siku ya kufungua<input type="date" id="kzOpen" value="${toDate(st.opensAt)}"></label>
@@ -133,10 +137,46 @@ ${d.papers.map((p) => { const s = p.noAnswer && p.status === 'waiting' ? ['Mwali
     return null;
   }
 
+  // The school office page (all papers as the teachers see them; change an answer or a note) and the read-only review link.
+  let office = null; // { url, expiresAt }
+  async function officeUrl() {
+    if (office && office.expiresAt - Date.now() > 30 * 60 * 1000) return office.url;
+    const r = await ctx.svc.kaziOfficeLink(ctx.schoolId, round, 'office');
+    office = { url: r.url, expiresAt: r.expiresAt };
+    return office.url;
+  }
+  async function openOffice(id, what) {
+    const w = window.open('about:blank', '_blank');
+    try {
+      const url = (await officeUrl()) + '&' + what + '=' + encodeURIComponent(id);
+      if (w) w.location.href = url; else location.href = url;
+    } catch (err) { if (w) w.close(); showErr('Imeshindwa kufungua: ' + (err && err.message || err)); }
+  }
+  async function reviewLink(b) {
+    b.disabled = true;
+    try {
+      const r = await ctx.svc.kaziOfficeLink(ctx.schoolId, round, 'review');
+      let copied = false;
+      try { await navigator.clipboard.writeText(r.url); copied = true; } catch (_) {}
+      const el = document.getElementById('kzErr');
+      if (el) {
+        el.hidden = false; el.className = 'kz-warn';
+        el.innerHTML = (copied ? '✓ Kiungo kimenakiliwa. ' : 'Nakili kiungo hiki: ') + 'Kinaonyesha kazi zote na majibu (kusoma tu), kinaisha ' +
+          esc(new Date(r.expiresAt).toLocaleString('sw-TZ', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })) +
+          '.<input class="kz-link" readonly value="' + esc(r.url) + '">';
+        const inp = el.querySelector('input'); inp.onclick = () => inp.select();
+      }
+    } catch (err) { showErr('Imeshindwa: ' + (err && err.message || err)); }
+    b.disabled = false;
+  }
+
   async function onClick(ev) {
     const b = ev.target.closest('[data-act]'); if (!b || busy) return;
     const act = b.dataset.act;
     if (act === 'reload') return load();
+    if (act === 'look') return openOffice(b.dataset.id, 'p');
+    if (act === 'sample') return openOffice(b.dataset.id, 'pdf');
+    if (act === 'review') return reviewLink(b);
     busy = true; b.disabled = true;
     try {
       if (act === 'teachers' || act === 'parents') {

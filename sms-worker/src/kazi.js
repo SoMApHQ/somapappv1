@@ -188,13 +188,14 @@ function assertAdmin(staff) {
   }
 }
 async function guardedLink(request, env, ctx, key, kind) {
+  const kinds = Array.isArray(kind) ? kind : [kind];
   const db = env.DB;
   const t = Date.now();
   const windowStart = Math.floor(t / FAIL_WINDOW_MS) * FAIL_WINDOW_MS;
   const who = await ipHash(request);
   const [guard, row] = await Promise.all([
     db.prepare('SELECT fails FROM report_guard WHERE ip = ?1 AND window_start = ?2').bind(who, windowStart).first(),
-    KEY_RE.test(key) ? db.prepare('SELECT * FROM kazi_links WHERE key = ?1 AND kind = ?2 AND expires_at > ?3').bind(key, kind, t).first() : Promise.resolve(null),
+    KEY_RE.test(key) ? db.prepare('SELECT * FROM kazi_links WHERE key = ?1 AND kind IN (SELECT value FROM json_each(?2)) AND expires_at > ?3').bind(key, JSON.stringify(kinds), t).first() : Promise.resolve(null),
   ]);
   if (Number(guard?.fails || 0) >= MAX_FAILS_PER_WINDOW) throw new HttpError(429, 'TOO_MANY_TRIES', 'Majaribio mengi mno. Jaribu tena baada ya dakika 10.', 'Too many tries. Please wait 10 minutes and try again.');
   if (!row) {
@@ -624,9 +625,12 @@ export async function runKazi(env, now = nowOf(env)) {
 }
 
 // ------------------------------------------------------------------ teacher page
+// The school office (link kind 'office': may change answers and notes, never approve) and a review link
+// (kind 'review': read only, 24 hours) see every paper of the round; a teacher sees only their own.
+const STAFF_KINDS = ['office', 'review'];
 async function teacherPapers(db, link) {
   const { results } = await db.prepare('SELECT * FROM kazi_papers WHERE school_id = ?1 AND round = ?2').bind(link.school_id, link.round).all();
-  return (results || []).filter((p) => JSON.parse(p.teacher_ids || '[]').some((t) => t.id === link.owner))
+  return (results || []).filter((p) => (STAFF_KINDS.includes(link.kind) ? !p.source_id : JSON.parse(p.teacher_ids || '[]').some((t) => t.id === link.owner)))
     .sort((a, b) => classRank(a.cls) - classRank(b.cls) || a.subject.localeCompare(b.subject));
 }
 
@@ -638,7 +642,8 @@ async function teacherView(env, link, now) {
   const ids = papers.map((p) => p.id);
   const { results: atts } = ids.length ? await db.prepare('SELECT * FROM kazi_attempts WHERE school_id = ?1 AND paper_id IN (SELECT value FROM json_each(?2))').bind(link.school_id, JSON.stringify(ids)).all() : { results: [] };
   return {
-    ok: true, school: schoolSms(link.school_id), teacher: link.name || '', test: Boolean(Number(link.is_test)), settings: { closesAt: st.closesAt, showAnswers: st.showAnswers },
+    ok: true, school: schoolSms(link.school_id), schoolId: link.school_id, letterhead: letterhead(link.school_id), mode: link.kind, expiresAt: Number(link.expires_at),
+    teacher: link.name || '', test: Boolean(Number(link.is_test)), settings: { closesAt: st.closesAt, showAnswers: st.showAnswers },
     papers: papers.map((p) => {
       const paper = JSON.parse(p.paper);
       const picIds = pics.get(p.source_id || p.id) || new Map();
@@ -657,6 +662,8 @@ async function teacherView(env, link, now) {
         id: p.id, cls: p.cls, subject: p.subject, title: paper.title || p.title, language: paper.language || p.language, status: p.status,
         returnReason: p.return_reason || null, decidedAt: p.decided_at, totalMarks: totalOf(paper), parentNote: paper.parentNote || null,
         asAcademic: JSON.parse(p.teacher_ids || '[]').some((t) => t.academic && t.id === link.owner),
+        checkers: STAFF_KINDS.includes(link.kind) ? JSON.parse(p.teacher_ids || '[]').map((t) => t.name + (t.academic ? ' (academic)' : '')) : undefined,
+        bookTest: STAFF_KINDS.includes(link.kind) && typeof paper.bookTest === 'string' && paper.bookTest.startsWith('pic:') && picIds.get(paper.bookTest.slice(4)) ? `pic:${picIds.get(paper.bookTest.slice(4))}` : null,
         questions: withPictureIds(paper.questions || [], picIds).map((q) => ({ n: q.n, section: q.section, text: q.text, passage: q.passage || null, figure: q.figure || null,
           marks: q.marks, input: q.input, scheme: q.scheme, learn: q.learn || '', source: q.source, removed: Boolean(q.removed) })),
         scale: scaleOf(p.cls, paper, totalOf(paper)), minus: needsMinus(p.cls, active(paper)),
@@ -671,7 +678,7 @@ async function teacherView(env, link, now) {
 
 export async function getTeacher(request, env, ctx) {
   const key = s(new URL(request.url).searchParams.get('k'), 20);
-  const link = await guardedLink(request, env, ctx, key, 'teacher');
+  const link = await guardedLink(request, env, ctx, key, ['teacher', ...STAFF_KINDS]);
   const now = nowOf(env);
   countView(env, ctx, key, now);
   return json(await teacherView(env, link, now), 200, PUBLIC_HEADERS);
@@ -679,7 +686,7 @@ export async function getTeacher(request, env, ctx) {
 
 async function ownPaper(db, link, paperId) {
   const p = await db.prepare('SELECT * FROM kazi_papers WHERE school_id = ?1 AND id = ?2 AND round = ?3').bind(link.school_id, s(paperId, 80), link.round).first();
-  if (!p || !JSON.parse(p.teacher_ids || '[]').some((t) => t.id === link.owner)) throw new HttpError(404, 'NO_PAPER', 'Kazi hii si yako.', 'This paper is not one of yours.');
+  if (!p || (link.kind === 'office' ? p.source_id : !JSON.parse(p.teacher_ids || '[]').some((t) => t.id === link.owner))) throw new HttpError(404, 'NO_PAPER', 'Kazi hii si yako.', 'This paper is not one of yours.');
   return p;
 }
 
@@ -695,7 +702,7 @@ async function remarkAll(db, schoolId, paperId, paper) {
 
 export async function editTeacher(request, env, ctx, body) {
   const key = s(body.k, 20);
-  const link = await guardedLink(request, env, ctx, key, 'teacher');
+  const link = await guardedLink(request, env, ctx, key, ['teacher', 'office']);
   const db = env.DB; const now = nowOf(env);
   const p = await ownPaper(db, link, body.paperId);
   const paper = JSON.parse(p.paper);
@@ -908,7 +915,7 @@ export async function getPicture(request, env, ctx) {
   if (!link) return guardedLink(request, env, ctx, key, 'family'); // counts the wrong key, throws
   const pic = /^[A-Za-z0-9]{16,40}$/.test(picId) ? await db.prepare('SELECT * FROM kazi_pictures WHERE id = ?1 AND school_id = ?2').bind(picId, link.school_id).first() : null;
   if (!pic) throw new HttpError(404, 'NO_PICTURE', 'Picha haipo.', 'No picture.');
-  const papers = link.kind === 'teacher' ? await teacherPapers(db, link) : (await familyPapers(db, link)).papers;
+  const papers = link.kind === 'family' ? (await familyPapers(db, link)).papers : await teacherPapers(db, link);
   if (!papers.some((p) => (p.source_id || p.id) === pic.paper_id)) throw new HttpError(404, 'NO_PICTURE', 'Picha haipo.', 'Picture not on this link.');
   const bytes = pic.data instanceof Uint8Array ? pic.data : new Uint8Array(pic.data);
   return new Response(bytes, { status: 200, headers: { 'content-type': pic.mime, 'cache-control': 'private, max-age=86400', 'x-robots-tag': 'noindex', 'referrer-policy': 'no-referrer' } });
@@ -922,4 +929,19 @@ export async function kaziStudent(env, staff, url) {
   const { results } = await env.DB.prepare(`SELECT a.paper_id, a.round, a.kind, a.year, a.cls, a.subject, a.score, a.total, a.sent_at, a.saved_at, a.paper_hash, a.teacher_marks IS NOT NULL AS teacher_marked
     FROM kazi_attempts a WHERE a.school_id = ?1 AND a.student_id = ?2 ORDER BY COALESCE(a.sent_at, a.saved_at)`).bind(staff.schoolId, studentId).all();
   return { ok: true, studentId, records: (results || []).map((r) => ({ ...r, percent: r.sent_at && r.total ? Math.round((r.score * 100) / r.total) : null })) };
+}
+
+// ------------------------------------------------------------------ staff: office link (look and correct) and review link (read only, 24 h)
+export async function kaziOfficeLink(env, staff, body) {
+  assertAdmin(staff);
+  const round = s(body.round, 60);
+  if (!ROUND_RE.test(round)) throw new HttpError(400, 'BAD_ROUND', 'Kundi la kazi halijulikani.', 'round required.');
+  const mode = body.mode === 'review' ? 'review' : 'office';
+  const now = nowOf(env);
+  // office: one link per staff member, kept 12 hours from the last use; review: a new link each time, ending after 24 hours.
+  const expiresAt = now + (mode === 'review' ? 24 : 12) * 3600 * 1000;
+  const ref = mode === 'review' ? `review|${staff.email}|${newKey()}` : `office|${staff.email}`;
+  const link = await upsertLink(env.DB, { schoolId: staff.schoolId, round, kind: mode, ref, owner: String(staff.email || ''), name: mode === 'review' ? 'Review' : 'Office', expiresAt, now });
+  await env.DB.prepare('UPDATE kazi_links SET expires_at = ?2 WHERE key = ?1').bind(link.key, expiresAt).run();
+  return { ok: true, mode, key: link.key, url: `https://${SITE}/kazi/t/?k=${link.key}`, expiresAt };
 }
