@@ -321,3 +321,13 @@ test('the card opens the newest round when none is named', async () => {
   assert.equal(r.data.round, ROUND);
   assert.deepEqual(r.data.rounds.map((x) => x.round), [ROUND]);
 });
+
+test('teachers: profile under the year when workers/<id>/profile is missing; stream subjects count for the class', async () => {
+  const w = await world();
+  w.rtdb['years/2026/teachers_config'].T4 = { classSubjectMappings: [{ class: 'Class 4', subjects: [], streams: [{ streamKey: '4b', subjects: ['Science'] }] }] };
+  w.rtdb['years/2026/workers/T4/profile'] = { firstName: 'Upendo', phone: '0712 000 004' };
+  const r = await call(worker, w, 'GET', `/kazi/admin?school=${SOC}&round=${ROUND}`, { email: ADMIN });
+  const c4 = r.data.papers.find((p) => p.id === 'p-c4-sci');
+  assert.deepEqual(c4.teachers.map((t) => t.name), ['Upendo']);
+  assert.ok(c4.teachers[0].phone.endsWith('004'));
+});

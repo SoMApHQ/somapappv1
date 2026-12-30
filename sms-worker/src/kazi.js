@@ -211,10 +211,13 @@ export async function teacherMap(fb, schoolId, year) {
   const cfg = (await fb.get(`${pre}years/${year}/teachers_config`)) || {};
   const ids = Object.keys(cfg).filter((id) => cfg[id] && cfg[id].active !== false);
   const people = await Promise.all(ids.map(async (id) => {
-    const [profile, employment] = await Promise.all([
+    // The profile is kept at workers/<id>/profile or, for many teachers, only under the year.
+    const [rootProfile, yearProfile, employment] = await Promise.all([
       fb.get(`${pre}workers/${id}/profile`).catch(() => null),
+      fb.get(`${pre}years/${year}/workers/${id}/profile`).catch(() => null),
       fb.get(`${pre}years/${year}/workers/${id}/employment`).catch(() => null),
     ]);
+    const profile = { ...(yearProfile || {}), ...Object.fromEntries(Object.entries(rootProfile || {}).filter(([, v]) => v !== '' && v != null)) };
     const left = (profile && profile.active === false) || (employment && /exit|left|ended|terminated/i.test(String(employment.status || '')));
     const phone = smsCore.normalizeTzPhone(String((profile && profile.phone) || ''));
     return left ? null : { id, name: cap(firstName(profile && (profile.firstName || profile.fullNameUpper))), phone: phone.status === 'VALID' ? phone.msisdn : '' };
@@ -226,7 +229,10 @@ export async function teacherMap(fb, schoolId, year) {
     const rows = Object.values(cfg[id].classSubjectMappings || {});
     for (const r of rows) {
       const cls = canonClass(r && r.class);
-      for (const sub of Object.values((r && r.subjects) || {})) {
+      // Subjects of the class, and subjects a teacher has only in one stream (3B...): a class paper is theirs too.
+      const subs = new Set(Object.values((r && r.subjects) || {}));
+      for (const st of Object.values((r && r.streams) || {})) for (const x of Object.values((st && st.subjects) || {})) subs.add(x);
+      for (const sub of subs) {
         const key = `${cls}|${subjectKey(sub)}`;
         if (!map.has(key)) map.set(key, []);
         if (!map.get(key).some((x) => x.id === who.id)) map.get(key).push(who);
