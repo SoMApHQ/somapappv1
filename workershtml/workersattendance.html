@@ -941,14 +941,27 @@
       return null;
     }
 
+    // The identity search needs the whole list (it looks a worker up by name or phone, so
+    // one record is not enough). Both searches below read the same two lists one after
+    // the other; read each list once per visit. A failed read is not kept, so it is retried.
+    const workersListReads = new Map();
+    function readWorkersListOnce(path, scoped) {
+      if (!workersListReads.has(path)) {
+        const read = (scoped ? schoolRef(path) : db.ref(path)).once('value');
+        workersListReads.set(path, read);
+        read.catch(() => workersListReads.delete(path));
+      }
+      return workersListReads.get(path);
+    }
+
     async function findWorkerIdsByIdentity(year) {
       const { fullNames, phones } = currentWorkerIdentityHints();
       if (!fullNames.length && !phones.length) return [];
       const foundIds = [];
       const seen = new Set();
       const candidates = [
-        () => schoolRef(`years/${year}/workers`).once('value'),
-        () => db.ref('workers').once('value')
+        () => readWorkersListOnce(`years/${year}/workers`, true),
+        () => readWorkersListOnce('workers', false)
       ];
       for (const read of candidates) {
         let snap = null;
@@ -1020,8 +1033,8 @@
     async function readWorkerIdentityMap(year) {
       const workersById = new Map();
       const candidates = [
-        () => schoolRef(`years/${year}/workers`).once('value'),
-        () => db.ref('workers').once('value')
+        () => readWorkersListOnce(`years/${year}/workers`, true),
+        () => readWorkersListOnce('workers', false)
       ];
       for (const read of candidates) {
         let snap = null;
@@ -2956,8 +2969,7 @@
         if (result.todayLessons.length > 0) {
           let allTodayPlans = [];
           // Verification errors must BLOCK check-in — no permissive catch here.
-          const allClassesSnap = await schoolRef(`lessonPlans/${year}`).once('value');
-          const allClassesData = allClassesSnap.val() || {};
+          const allClassesData = await readLessonPlansForDates(year, todayDate, todayDate);
           for (const [storedClass, dates] of Object.entries(allClassesData)) {
             const dayPlans = (dates && dates[todayDate]) ? Object.values(dates[todayDate]) : [];
             dayPlans.forEach(p => { if (p && typeof p === 'object') allTodayPlans.push({ ...p, _storedClass: storedClass }); });
@@ -3192,9 +3204,89 @@
       return result;
     }
 
+    // ── Lesson plan reads: only the dates a gate needs ──
+    // lessonPlans/{year} holds every class's plans for the whole year (19 MB in Dec 2026),
+    // and a once() read downloads all of it again every time. The gates only look at a
+    // few dates. So: read the class keys with a REST shallow read (login token), then only
+    // the needed date range of each class, in parallel. The result has the same shape as
+    // the full read, limited to those dates, so every rule below reads it unchanged.
+    // One result is shared by the gates during one check-in or check-out (see
+    // resetLessonPlanReadCache in handleCheck). If anything in this path fails, the old
+    // full read runs instead: same data, same errors, same blocks as before.
+    const LESSON_PLAN_WINDOW_DAYS = 15;
+    const LESSON_PLAN_CACHE_MS = 60000;
+    let lessonPlanReadCache = [];
+
+    function resetLessonPlanReadCache() {
+      lessonPlanReadCache = [];
+    }
+
+    async function readLessonPlanClassKeys(year) {
+      const user = window.firebase?.auth?.().currentUser || null;
+      const token = user && typeof user.getIdToken === 'function' ? await user.getIdToken() : '';
+      const url = `${schoolRef(`lessonPlans/${year}`).toString()}.json?shallow=true${token ? `&auth=${encodeURIComponent(token)}` : ''}`;
+      const response = await fetch(url, { cache: 'no-store' });
+      if (!response.ok) throw new Error(`Lesson plan class list failed (HTTP ${response.status})`);
+      const value = await response.json();
+      return value && typeof value === 'object' ? Object.keys(value) : [];
+    }
+
+    async function readLessonPlanDateRange(year, fromYmd, toYmd) {
+      const classKeys = await readLessonPlanClassKeys(year);
+      const parts = await Promise.all(classKeys.map(async (storedClass) => {
+        const snap = await schoolRef(`lessonPlans/${year}/${storedClass}`).orderByKey().startAt(fromYmd).endAt(toYmd).once('value');
+        return [storedClass, snap.val()];
+      }));
+      const data = {};
+      parts.forEach(([storedClass, value]) => { data[storedClass] = value || {}; });
+      return data;
+    }
+
+    function lessonPlansWithinDates(data, fromYmd, toYmd) {
+      const out = {};
+      Object.entries(data || {}).forEach(([storedClass, dates]) => {
+        const kept = {};
+        if (dates && typeof dates === 'object') {
+          Object.entries(dates).forEach(([dateKey, value]) => {
+            if (dateKey >= fromYmd && dateKey <= toYmd) kept[dateKey] = value;
+          });
+        }
+        out[storedClass] = kept;
+      });
+      return out;
+    }
+
+    // Plans of all classes for dates fromYmd..toYmd, shaped like lessonPlans/{year}.
+    async function readLessonPlansForDates(year, fromYmd, toYmd) {
+      const yearKey = String(year || '');
+      const now = Date.now();
+      lessonPlanReadCache = lessonPlanReadCache.filter((entry) => now - entry.at < LESSON_PLAN_CACHE_MS);
+      let entry = lessonPlanReadCache.find((item) => item.year === yearKey && item.from <= fromYmd && item.to >= toYmd);
+      if (!entry) {
+        // Fetch the last LESSON_PLAN_WINDOW_DAYS days with the first request, so the
+        // check-in gates (yesterday..14 days back, today) share one small read.
+        const today = todayYMD(new Date());
+        const windowFrom = todayYMD(new Date(Date.now() - LESSON_PLAN_WINDOW_DAYS * 86400000));
+        const from = fromYmd < windowFrom ? fromYmd : windowFrom;
+        const to = toYmd > today ? toYmd : today;
+        entry = { year: yearKey, from, to, at: now, data: null };
+        entry.data = readLessonPlanDateRange(yearKey, from, to).catch((error) => {
+          lessonPlanReadCache = lessonPlanReadCache.filter((item) => item !== entry);
+          throw error;
+        });
+        lessonPlanReadCache.push(entry);
+      }
+      try {
+        return lessonPlansWithinDates(await entry.data, fromYmd, toYmd);
+      } catch (error) {
+        console.warn('Fast lesson plan read failed; using the full read', error);
+        const snap = await schoolRef(`lessonPlans/${year}`).once('value');
+        return snap.val() || {};
+      }
+    }
+
     async function loadLessonPlansForDate(year, dateYmd) {
-      const snap = await schoolRef(`lessonPlans/${year}`).once('value');
-      const data = snap.val() || {};
+      const data = await readLessonPlansForDates(year, dateYmd, dateYmd);
       const plans = [];
       Object.entries(data).forEach(([storedClass, dates]) => {
         Object.values((dates && dates[dateYmd]) || {}).forEach((plan) => {
@@ -3359,11 +3451,11 @@
       };
 
       for (const year of years) {
-        const [planSnap, noteSnap] = await Promise.all([
-          schoolRef(`lessonPlans/${year}`).once('value').catch(() => null),
+        const [planData, noteSnap] = await Promise.all([
+          readLessonPlansForDates(year, fromYmd, referenceYmd).catch(() => null),
           schoolRef(`lessonNotes/${year}/${myId}`).once('value').catch(() => null)
         ]);
-        Object.entries(planSnap?.val?.() || {}).forEach(([storedClass, byDate]) => {
+        Object.entries(planData || {}).forEach(([storedClass, byDate]) => {
           Object.entries(byDate || {}).forEach(([dateKey, byId]) => {
             if (!inWindow(dateKey)) return;
             Object.entries(byId || {}).forEach(([id, plan]) => {
@@ -3985,6 +4077,7 @@
     }
 
     async function handleCheck(direction) {
+      resetLessonPlanReadCache();
       if (!state.workerId) {
         toast('Worker session haijapatikana. Tafadhali ingia tena.', 'error');
         return;
