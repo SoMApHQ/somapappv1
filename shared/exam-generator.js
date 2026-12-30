@@ -331,9 +331,28 @@
     return false;
   }
 
+  // Swahili lesson notes write their homework labels in Swahili (lessonnotes.html).
+  // Read them as the same question types. Text without these labels is unchanged.
+  const SWAHILI_HOMEWORK_LABELS = [
+    [/^(\s*(?:Q?\d+[.)]\s*)?)Chagua Jibu Sahihi\s*:/gm, '$1Multiple Choice:'],
+    [/^(\s*(?:Q?\d+[.)]\s*)?)Oanisha\s*:/gm, '$1Matching:'],
+    [/^(\s*)Orodha A\s*:/gm, '$1Column A:'],
+    [/^(\s*)Orodha B\s*:/gm, '$1Column B:'],
+    [/^(\s*(?:Q?\d+[.)]\s*)?)Kweli au Si Kweli\s*:/gm, '$1True or False:'],
+    [/^(\s*(?:Q?\d+[.)]\s*)?)Swali la Kifungu\s*:/gm, '$1Passage Question:'],
+    [/^(\s*)Kifungu\s*:/gm, '$1Passage:'],
+    [/^(\s*)Swali\s*:/gm, '$1Question:'],
+    [/^(\s*(?:Q?\d+[.)]\s*)?)Swali la Hesabu\s*:/gm, '$1Word Problem:'],
+    [/^(\s*(?:Q?\d+[.)]\s*)?)Tafakari\s*:/gm, '$1Reflection:']
+  ];
+
+  function readSwahiliHomeworkLabels(text) {
+    return SWAHILI_HOMEWORK_LABELS.reduce((value, [pattern, replacement]) => value.replace(pattern, replacement), String(text || ''));
+  }
+
   function parseAssessmentItems(text, sourceText, topic, counters) {
     const stats = counters || {};
-    const raw = repairAssessmentText(String(text || '').replace(/\r\n?/g, '\n').trim());
+    const raw = repairAssessmentText(readSwahiliHomeworkLabels(text).replace(/\r\n?/g, '\n').trim());
     if (!raw) return [];
     // Split on type labels first. A "Matching:"/"Passage Question:" block
     // legitimately contains its own internal numbering (Column B is often a

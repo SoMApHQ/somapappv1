@@ -2150,7 +2150,7 @@
       if (!source) return [];
       const normalized = source.replace(/\n+/g, '\n');
       const typedBlocks = normalized
-        .split(/(?=(?:^|\n)(?:Q\d+[.)]|Multiple Choice:|Matching:|True or False:|Passage Question:|Word Problem:|Reflection:))/gm)
+        .split(/(?=(?:^|\n)(?:Q\d+[.)]|Multiple Choice:|Matching:|True or False:|Passage Question:|Word Problem:|Reflection:|Chagua Jibu Sahihi:|Oanisha:|Kweli au Si Kweli:|Swali la Kifungu:|Swali la Hesabu:|Tafakari:))/gm)
         .map((block) => block.trim())
         .filter(Boolean);
       if (typedBlocks.length > 1) return typedBlocks;
@@ -2167,10 +2167,10 @@
         .filter(Boolean);
       if (paragraphBlocks.length > 1) return paragraphBlocks;
 
-      const markers = normalized.match(/(?:Multiple Choice:|Matching:|True or False:|Passage Question:|Word Problem:|Reflection:)/g) || [];
+      const markers = normalized.match(/(?:Multiple Choice:|Matching:|True or False:|Passage Question:|Word Problem:|Reflection:|Chagua Jibu Sahihi:|Oanisha:|Kweli au Si Kweli:|Swali la Kifungu:|Swali la Hesabu:|Tafakari:)/g) || [];
       if (markers.length > 1) {
         return normalized
-          .split(/(?=(?:Multiple Choice:|Matching:|True or False:|Passage Question:|Word Problem:|Reflection:))/g)
+          .split(/(?=(?:Multiple Choice:|Matching:|True or False:|Passage Question:|Word Problem:|Reflection:|Chagua Jibu Sahihi:|Oanisha:|Kweli au Si Kweli:|Swali la Kifungu:|Swali la Hesabu:|Tafakari:))/g)
           .map((block) => block.trim())
           .filter(Boolean);
       }
@@ -2198,10 +2198,10 @@
       return normalizeMultilineText(text)
         .replace(/([.?!])\s*(\d+[\).])/g, '$1\n$2')
         .replace(/([a-z])(\d+[\).])/gi, '$1\n$2')
-        .split(/(?=(?:^|\n)\s*(?:\d+[\).:-]|Multiple Choice:|Matching:|True or False:|Passage Question:|Word Problem:|Reflection:))/gm)
+        .split(/(?=(?:^|\n)\s*(?:\d+[\).:-]|Multiple Choice:|Matching:|True or False:|Passage Question:|Word Problem:|Reflection:|Chagua Jibu Sahihi:|Oanisha:|Kweli au Si Kweli:|Swali la Kifungu:|Swali la Hesabu:|Tafakari:))/gm)
         .filter((block) => {
           const lower = block.toLowerCase();
-          return !/multiple choice:|matching:|true or false:|passage question:|word problem:|reflection:|word power|exercise/.test(lower) &&
+          return !/multiple choice:|matching:|true or false:|passage question:|word problem:|reflection:|chagua jibu sahihi:|oanisha:|kweli au si kweli:|swali la kifungu:|swali la hesabu:|tafakari:|word power|exercise/.test(lower) &&
             !/^\s*\d+[\).:-]/.test(block.trim());
         })
         .join('\n\n')
@@ -4764,208 +4764,528 @@ function splitIntoParagraphs(text) {
       return array;
     }
 
-    function generateGenericDistractor(topic, subjectName) {
-      const baseTopic = topic || 'the lesson';
-      const subject = (subjectName || '').toLowerCase();
-      if (subject.includes('math')) {
-        return `${baseTopic} is solved by guessing without checking.`;
+    // ── Homework built only from the note's own content ──
+    // Every question comes from the teacher's Detailed Content: "word: meaning"
+    // lines and full sentences. When a type has too little real content it is
+    // LEFT OUT (never padded with made-up text) and the teacher is told, in one
+    // line, what is missing. A question or an option is never repeated.
+    // The language follows the note's own words first, then the subject.
+    const HW_TEXT = {
+      en: {
+        mc: 'Multiple Choice', match: 'Matching', colA: 'Column A', colB: 'Column B',
+        tf: 'True or False', passage: 'Passage Question', passageText: 'Passage', question: 'Question',
+        wp: 'Word Problem', refl: 'Reflection'
+      },
+      sw: {
+        mc: 'Chagua Jibu Sahihi', match: 'Oanisha', colA: 'Orodha A', colB: 'Orodha B',
+        tf: 'Kweli au Si Kweli', passage: 'Swali la Kifungu', passageText: 'Kifungu', question: 'Swali',
+        wp: 'Swali la Hesabu', refl: 'Tafakari'
       }
-      if (subject.includes('science')) {
-        return `${baseTopic} only happens in outer space.`;
+    };
+    const HW_TYPE_NAMES = {
+      en: { multiple_choice: 'Multiple Choice', matching: 'Matching Items', true_false: 'True or False', passage: 'Passage Question', word_problem: 'Word Problem', reflection: 'Reflection' },
+      sw: { multiple_choice: 'Chagua Jibu Sahihi', matching: 'Oanisha', true_false: 'Kweli au Si Kweli', passage: 'Swali la Kifungu', word_problem: 'Swali la Hesabu', reflection: 'Tafakari' }
+    };
+    const HW_MISSING_REASONS = {
+      en: {
+        need_pairs: 'needs 4 lines "word: meaning" in Detailed Content',
+        need_match_pairs: 'needs 3 new lines "word: meaning" for each set',
+        need_sentences: 'needs a full sentence of 4 words or more, or a line "word: meaning"',
+        need_passage_sentences: 'needs 3 new full sentences for each passage',
+        not_math: 'only for Mathematics and Arithmetic',
+        need_passage_link: 'the passage has no word of the note to ask about',
+        repeat: 'would repeat an earlier question'
+      },
+      sw: {
+        need_pairs: 'yanahitaji mistari 4 ya "neno: maana" kwenye Maelezo',
+        need_match_pairs: 'yanahitaji mistari 3 mipya ya "neno: maana" kwa kila seti',
+        need_sentences: 'yanahitaji sentensi kamili yenye maneno 4 au zaidi, au mstari "neno: maana"',
+        need_passage_sentences: 'yanahitaji sentensi kamili 3 mpya kwa kila kifungu',
+        not_math: 'ni kwa Hisabati na Hesabu tu',
+        need_passage_link: 'kifungu hakina neno la somo la kuulizia',
+        repeat: 'yangejirudia'
       }
-      if (subject.includes('english') || subject.includes('language')) {
-        return `${baseTopic} means writing without using any words.`;
-      }
-      if (subject.includes('kiswahili')) {
-        return `${baseTopic} ignores all new words from the story.`;
-      }
-      return `${baseTopic} is just for fun and has no rules.`;
-    }
+    };
+    const SW_SUBJECT_HINT = /kiswahili|kusoma|kuandika|kusikiliza|hisabati|sayansi|maarifa|uraia|haiba/i;
+    const FR_SUBJECT_HINT = /french|kifaransa/i;
+    const SW_COMMON_WORDS = new Set(('na ya wa za la kwa ni katika kwenye hii huu hiyo hizi kuhusu sana pia au lakini kama ' +
+      'kila moja mbili tatu yake wake zake cha vya kitu vitu je sasa leo hapa wanafunzi mwanafunzi mwalimu sauti herufi ' +
+      'silabi neno maneno sentensi soma someni andika tamka sikiliza darasa darasani shule nyumbani mtoto watoto').split(' '));
+    const EN_COMMON_WORDS = new Set(('the and of is are to in an that this for with on it be as by from what which we they ' +
+      'pupils pupil teacher read write sound letter word words can will has have was were').split(' '));
 
-    function buildMultipleChoiceQuestion({ age, subjectName, topicName, conceptPairs, keywords, sentences }) {
-      const pair = conceptPairs.length ? conceptPairs[Math.floor(Math.random() * conceptPairs.length)] : null;
-      const promptTopic = pair ? pair.term : topicName;
-      const correct = pair ? pair.description : (sentences[0] || `It is the main idea of ${topicName}.`);
-      const distractors = conceptPairs.filter(p => p !== pair).map(p => p.description);
-      while (distractors.length < 3) {
-        distractors.push(generateGenericDistractor(promptTopic, subjectName));
-      }
-      const options = shuffle([correct, distractors[0], distractors[1], distractors[2]]);
-      const labels = ['A', 'B', 'C', 'D'];
-      const stem = age <= 6
-        ? `What does ${promptTopic} help us do?`
-        : `Which statement best explains ${promptTopic}?`;
-      return `Multiple Choice: ${stem}\n${options.map((opt, idx) => `${labels[idx]}. ${opt}`).join('\n')}`;
-    }
-
-    function buildMatchingQuestion({ age, topicName, conceptPairs }) {
-      const pairs = conceptPairs.slice(0, 4);
-      while (pairs.length < 4) {
-        pairs.push({
-          term: `${topicName} idea ${pairs.length + 1}`,
-          description: `Describe what ${topicName.toLowerCase()} idea ${pairs.length + 1} means in your own words.`
-        });
-      }
-      const columnA = ['A', 'B', 'C', 'D'];
-      const shuffledDescriptions = shuffle(pairs.map(pair => pair.description));
-      const instructions = age <= 6
-        ? 'Match the word with its meaning.'
-        : 'Match Column A with Column B.';
-      return `Matching: ${instructions}\nColumn A:\n${pairs.map((pair, idx) => `${columnA[idx]}. ${pair.term}`).join('\n')}\nColumn B:\n${shuffledDescriptions.map((desc, idx) => `${idx + 1}. ${desc}`).join('\n')}`;
-    }
-
-    function buildTrueFalseQuestion({ age, topicName, sentences, conceptPairs, keywords }) {
-      let statement = sentences.length ? sentences[Math.floor(Math.random() * sentences.length)] : `This statement about ${topicName} is correct.`;
-      if (statement.length < 25 && conceptPairs.length) {
-        statement = `${conceptPairs[0].term} means ${conceptPairs[0].description}.`;
-      }
-      if (!/[.!?]$/.test(statement)) {
-        statement += '.';
-      }
-      if (Math.random() > 0.5) {
-        const words = statement.split(' ');
-        if (words.length > 4) {
-          const index = Math.max(1, Math.floor(words.length / 2));
-          const replacement = keywords.find(word => !statement.toLowerCase().includes(word.toLowerCase()));
-          if (replacement) {
-            words[index] = replacement;
-            statement = words.join(' ');
-          } else {
-            statement = statement.replace(/\bis\b/, 'is not');
-          }
-        } else {
-          statement = statement.replace(/\bis\b/, 'is not');
-        }
-      }
-      const prompt = age <= 6 ? 'Is this right or wrong? Say True or False.' : 'Decide whether the statement is True or False.';
-      return `True or False: ${prompt}\n- ${statement}`;
-    }
-
-    const TZ_NAMES = ['Amina', 'Juma', 'Fatuma', 'Hassan', 'Zawadi', 'Baraka', 'Aisha', 'Hamisi', 'Rehema', 'Saidi'];
-    const TZ_PLACES = ['shambani', 'sokoni', 'mto', 'msituni', 'kijijini', 'shuleni', 'hospitali ndogo'];
-    const TZ_ITEMS = ['mahindi', 'ndizi', 'nazi', 'mayai', 'vitunguu', 'samaki', 'mchele'];
-    function tzName() { return TZ_NAMES[Math.floor(Math.random() * TZ_NAMES.length)]; }
-    function tzPlace() { return TZ_PLACES[Math.floor(Math.random() * TZ_PLACES.length)]; }
-    function tzItem() { return TZ_ITEMS[Math.floor(Math.random() * TZ_ITEMS.length)]; }
-
-    const EN_NAMES = ['Alice', 'John', 'Mary', 'Peter', 'Grace', 'David', 'Emma', 'James', 'Lucy', 'Paul'];
-    const EN_PLACES = ['the market', 'the garden', 'the river', 'the forest', 'the school', 'the hospital', 'the farm'];
-    const EN_ITEMS = ['oranges', 'bananas', 'eggs', 'fish', 'books', 'pencils', 'apples'];
-    function enName() { return EN_NAMES[Math.floor(Math.random() * EN_NAMES.length)]; }
-    function enPlace() { return EN_PLACES[Math.floor(Math.random() * EN_PLACES.length)]; }
-    function enItem() { return EN_ITEMS[Math.floor(Math.random() * EN_ITEMS.length)]; }
-
-    function getLang(subjectName) {
-      const s = (subjectName || '').toLowerCase();
-      if (s.includes('kiswahili') || s.includes('kusoma') || s.includes('listening')) return 'sw';
-      if (s.includes('french')) return 'fr';
+    function getLang(subjectName, text = '') {
+      let sw = 0;
+      let en = 0;
+      String(text || '').toLowerCase().split(/[^a-z']+/).forEach((word) => {
+        if (SW_COMMON_WORDS.has(word)) sw += 1;
+        else if (EN_COMMON_WORDS.has(word)) en += 1;
+      });
+      const subject = String(subjectName || '');
+      // The note's own words decide when they clearly lean one way.
+      if (sw + en >= 4 && sw >= 2 * en) return 'sw';
+      if (sw + en >= 4 && en >= 2 * sw) return FR_SUBJECT_HINT.test(subject) ? 'fr' : 'en';
+      // Too little or mixed text: the subject decides.
+      if (SW_SUBJECT_HINT.test(subject)) return 'sw';
+      if (FR_SUBJECT_HINT.test(subject)) return 'fr';
       return 'en';
     }
 
-    function buildWordProblem({ age, topicName, subjectName, sentences = [], conceptPairs = [], index = 0 }) {
+    function hwTextFor(lang) {
+      return lang === 'sw' ? HW_TEXT.sw : HW_TEXT.en;
+    }
+
+    function hwWordCount(text) {
+      return String(text || '').split(/\s+/).filter(Boolean).length;
+    }
+
+    function hwKey(text) {
+      return normalizeText(text);
+    }
+
+    function uniqueConceptPairs(pairs) {
+      const terms = new Set();
+      const descriptions = new Set();
+      return (pairs || []).filter((pair) => {
+        const term = hwKey(pair && pair.term);
+        const description = hwKey(pair && pair.description);
+        if (!term || !description || terms.has(term) || descriptions.has(description)) return false;
+        terms.add(term);
+        descriptions.add(description);
+        return true;
+      });
+    }
+
+    function uniqueSentenceList(sentences) {
+      const seen = new Set();
+      return (sentences || []).filter((sentence) => {
+        const key = hwKey(sentence);
+        if (!key || seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+    }
+
+    // Same question = same lines, whatever order the options were shuffled into.
+    function homeworkQuestionKey(block) {
+      return String(block || '')
+        .split('\n')
+        .map((line) => hwKey(line.replace(/^\s*(?:[A-D]|\d+)[.)]\s*/, '')))
+        .filter(Boolean)
+        .sort()
+        .join('|');
+    }
+
+    // Story sums are practice only in Mathematics and Arithmetic (Hisabati, Hesabu).
+    function isMathSubject(subjectName) {
+      return /math|arithmetic|hisabati|hesabu/i.test(String(subjectName || ''));
+    }
+
+    // "word: meaning" lines that read as a short word and a real meaning.
+    function hwCleanPairs(ctx) {
+      return ctx.conceptPairs.filter((pair) => {
+        const term = String(pair.term || '').trim();
+        return term && !/^[●•*]/.test(term) && hwWordCount(term) <= 5 && hwWordCount(pair.description) >= 2;
+      });
+    }
+
+    function hwAnswerWord(lang, isTrue) {
+      if (lang === 'sw') return isTrue ? 'Kweli' : 'Si Kweli';
+      return isTrue ? 'True' : 'False';
+    }
+
+
+    function buildMultipleChoiceQuestion(ctx) {
+      const { age, lang, conceptPairs } = ctx;
+      if (conceptPairs.length < 4) return { reason: 'need_pairs' };
+      const t = hwTextFor(lang);
+      const candidates = shuffle(conceptPairs.filter((pair) => !ctx.used.mcPairs.has(pair)));
+      for (const pair of candidates) {
+        const correct = pair.description;
+        const distractors = shuffle(conceptPairs.filter((other) => other !== pair).map((other) => other.description))
+          .filter((option) => hwKey(option) !== hwKey(correct))
+          .slice(0, 3);
+        if (distractors.length < 3) continue;
+        ctx.used.mcPairs.add(pair);
+        const options = shuffle([correct, ...distractors]);
+        const labels = ['A', 'B', 'C', 'D'];
+        let stem;
+        if (lang === 'sw') {
+          stem = age <= 6 ? `${pair.term} inatusaidia kufanya nini?` : `Ni sentensi ipi inaeleza vizuri zaidi ${pair.term}?`;
+        } else {
+          stem = age <= 6 ? `What does ${pair.term} help us do?` : `Which statement best explains ${pair.term}?`;
+        }
+        return { text: `${t.mc}: ${stem}\n${options.map((opt, idx) => `${labels[idx]}. ${opt}`).join('\n')}` };
+      }
+      return { reason: 'repeat' };
+    }
+
+    function buildMatchingQuestion(ctx, index) {
+      const { age, lang, conceptPairs } = ctx;
+      // Each matching set uses its own pairs; a second set never reuses the first one's words.
+      const pairs = conceptPairs.slice(index * 4, index * 4 + 4);
+      if (pairs.length < 3) return { reason: index === 0 ? 'need_pairs_match' : 'need_match_pairs' };
+      const t = hwTextFor(lang);
+      const columnA = ['A', 'B', 'C', 'D'];
+      const shuffledDescriptions = shuffle(pairs.map((pair) => pair.description));
+      let instructions;
+      if (lang === 'sw') {
+        instructions = age <= 6 ? 'Oanisha neno na maana yake.' : `Oanisha maneno ya ${t.colA} na maana zake katika ${t.colB}.`;
+      } else {
+        instructions = age <= 6 ? 'Match the word with its meaning.' : 'Match Column A with Column B.';
+      }
+      return { text: `${t.match}: ${instructions}\n${t.colA}:\n${pairs.map((pair, idx) => `${columnA[idx]}. ${pair.term}`).join('\n')}\n${t.colB}:\n${shuffledDescriptions.map((desc, idx) => `${idx + 1}. ${desc}`).join('\n')}` };
+    }
+
+    // True or False never changes a word inside a sentence of the note.
+    // True: a real sentence of the note as written, or a "word: meaning" line said right.
+    // False: a word of the note joined to the meaning of ANOTHER word of the same note.
+    // If no false statement can be made, the question uses a true one; if neither, it is
+    // left out. The answer goes to the teacher (homeworkMeta.answerKey), never to the child.
+    function hwTfLine(lang, term, description) {
+      const meaning = String(description || '').trim().replace(/[.!?]+$/, '');
+      return lang === 'sw' ? `${term} maana yake ni ${meaning}.` : `${term} means ${meaning}.`;
+    }
+
+    function buildFalseStatement(ctx) {
+      const pairs = hwCleanPairs(ctx);
+      for (const pair of shuffle(pairs.filter((p) => !ctx.used.tfTerms.has(hwKey(p.term))))) {
+        const term = hwKey(pair.term);
+        const other = shuffle(pairs.filter((o) => o !== pair
+          && hwKey(o.term) !== term
+          && hwKey(o.description) !== hwKey(pair.description)
+          && !(` ${hwKey(o.description)} `).includes(` ${term} `)))[0];
+        if (!other) continue;
+        ctx.used.tfTerms.add(term);
+        return hwTfLine(ctx.lang, pair.term, other.description);
+      }
+      return null;
+    }
+
+    function buildTrueStatement(ctx) {
+      const sentence = shuffle(ctx.sentences.filter((s) => !ctx.used.tfSentences.has(s)
+        && !s.includes(':') && hwWordCount(s) >= 4 && hwWordCount(s) <= 30))[0];
+      if (sentence) {
+        ctx.used.tfSentences.add(sentence);
+        return /[.!?]$/.test(sentence) ? sentence : `${sentence}.`;
+      }
+      const pair = shuffle(hwCleanPairs(ctx).filter((p) => !ctx.used.tfTerms.has(hwKey(p.term))))[0];
+      if (!pair) return null;
+      ctx.used.tfTerms.add(hwKey(pair.term));
+      return hwTfLine(ctx.lang, pair.term, pair.description);
+    }
+
+    function buildTrueFalseQuestion(ctx) {
+      const { age, lang } = ctx;
+      const t = hwTextFor(lang);
+      let statement = null;
+      let isTrue = true;
+      if (Math.random() < 0.5) {
+        statement = buildFalseStatement(ctx);
+        isTrue = !statement;
+        if (!statement) statement = buildTrueStatement(ctx);
+      } else {
+        statement = buildTrueStatement(ctx);
+        if (!statement) { statement = buildFalseStatement(ctx); isTrue = false; }
+      }
+      if (!statement) return { reason: 'need_sentences' };
+      let prompt;
+      if (lang === 'sw') {
+        prompt = age <= 6 ? 'Je, hii ni sahihi au si sahihi? Sema Kweli au Si Kweli.' : 'Amua kama sentensi hii ni Kweli au Si Kweli.';
+      } else {
+        prompt = age <= 6 ? 'Is this right or wrong? Say True or False.' : 'Decide whether the statement is True or False.';
+      }
+      return { text: `${t.tf}: ${prompt}\n- ${statement}`, answer: hwAnswerWord(lang, isTrue) };
+    }
+
+    const TZ_NAMES = ['Amina', 'Juma', 'Fatuma', 'Hassan', 'Zawadi', 'Baraka', 'Aisha', 'Hamisi', 'Rehema', 'Saidi'];
+    // Each sum is a scene that makes sense: the place, what is done there and the things.
+    const TZ_SCENES = [
+      { place: 'sokoni', verb: 'akanunua', item: 'machungwa', how: 'mangapi', share: 'Aliyagawa' },
+      { place: 'shambani', verb: 'akavuna', item: 'mahindi', how: 'mangapi', share: 'Aliyagawa' },
+      { place: 'mtoni', verb: 'akavua', item: 'samaki', how: 'wangapi', share: 'Aliwagawa' },
+      { place: 'shuleni', verb: 'akapewa', item: 'penseli', how: 'ngapi', share: 'Alizigawa' },
+      { place: 'bustanini', verb: 'akachuma', item: 'ndizi', how: 'ngapi', share: 'Alizigawa' },
+      { place: 'dukani', verb: 'akanunua', item: 'vitabu', how: 'vingapi', share: 'Alivigawa' }
+    ];
+    function tzName() { return TZ_NAMES[Math.floor(Math.random() * TZ_NAMES.length)]; }
+    function tzScene() { return TZ_SCENES[Math.floor(Math.random() * TZ_SCENES.length)]; }
+
+    const EN_NAMES = ['Alice', 'John', 'Mary', 'Peter', 'Grace', 'David', 'Emma', 'James', 'Lucy', 'Paul'];
+    const EN_SCENES = [
+      { place: 'the market', verb: 'bought', item: 'oranges' },
+      { place: 'the farm', verb: 'collected', item: 'eggs' },
+      { place: 'the river', verb: 'caught', item: 'fish' },
+      { place: 'the school', verb: 'was given', item: 'pencils' },
+      { place: 'the garden', verb: 'picked', item: 'bananas' },
+      { place: 'the shop', verb: 'bought', item: 'books' }
+    ];
+    function enName() { return EN_NAMES[Math.floor(Math.random() * EN_NAMES.length)]; }
+    function enScene() { return EN_SCENES[Math.floor(Math.random() * EN_SCENES.length)]; }
+
+    function buildWordProblem(ctx, index) {
+      const { age, lang, subjectName } = ctx;
+      // A story sum is only real practice in Mathematics and Arithmetic.
+      if (!isMathSubject(subjectName)) return { reason: 'not_math' };
+      const t = hwTextFor(lang);
       const numberA = age <= 6 ? 3 + Math.floor(Math.random() * 4) : 8 + Math.floor(Math.random() * 12);
       const numberB = age <= 6 ? 2 + Math.floor(Math.random() * 3) : 5 + Math.floor(Math.random() * 10);
-      const subject = (subjectName || '').toLowerCase();
-      const lang = getLang(subjectName);
-      // Derive focal concept from the notes content, not the topic field
-      const cleanPairs = conceptPairs.filter(p => p.term.trim() && !p.term.trim().startsWith('●') && p.term.split(' ').length <= 5);
-      const pair = cleanPairs.length ? cleanPairs[index % cleanPairs.length] : null;
-      const focalConcept = pair ? pair.term : topicName;
       let scenario = '';
       let extension = '';
       if (lang === 'sw') {
-        const name1 = tzName(), name2 = tzName();
-        const place = tzPlace(), item = tzItem();
-        if (subject.includes('math') || subject.includes('hisabati')) {
-          scenario = `${name1} alikwenda ${place} na akapata ${numberA * numberB} ${item}. Aligawana kwa usawa kwa vikundi ${numberA}. Kila kikundi kilipata ${item} wangapi?`;
-        } else if (subject.includes('sayansi') || subject.includes('science')) {
-          scenario = `${name1} na ${name2} walichunguza ${focalConcept.toLowerCase()} darasani. Walipata matokeo ${numberA * numberB} na kuyagawana sawa katika vikundi ${numberA}. Kila kikundi kilipata matokeo mangapi?`;
-        } else {
-          scenario = `Katika somo la ${focalConcept.toLowerCase()}, wanafunzi ${numberA} kila mmoja aliandika maelezo ${numberB}. Maelezo yote yalihesabu mangapi?`;
-        }
-        extension = age <= 6 ? 'Onyesha kazi yako kwa michoro midogo ukitaka.' : 'Eleza mawazo yako wazi wazi.';
+        const name1 = tzName();
+        const scene = tzScene();
+        scenario = `${name1} alikwenda ${scene.place} na ${scene.verb} ${scene.item} ${numberA * numberB}. ${scene.share} kwa usawa kwa vikundi ${numberA}. Kila kikundi kilipata ${scene.item} ${scene.how}?`;
+        extension = age <= 6 ? 'Onyesha kazi yako kwa michoro midogo ukitaka.' : 'Onyesha hatua zako zote.';
       } else {
-        const name1 = enName(), name2 = enName();
-        const place = enPlace(), item = enItem();
-        if (subject.includes('math')) {
-          scenario = `${name1} went to ${place} and collected ${numberA * numberB} ${item}. They shared them equally among ${numberA} groups. How many ${item} did each group get?`;
-        } else if (subject.includes('science')) {
-          scenario = `${name1} and ${name2} are studying ${focalConcept.toLowerCase()}. They recorded ${numberA * numberB} observations and shared them equally into ${numberA} groups. How many observations were in each group?`;
-        } else {
-          scenario = `In a lesson about ${focalConcept.toLowerCase()}, ${numberA} pupils each completed ${numberB} tasks. How many tasks were completed altogether?`;
-        }
-        extension = age <= 6 ? 'Show your working with drawings if needed.' : 'Explain your reasoning clearly.';
+        const name1 = enName();
+        const scene = enScene();
+        scenario = `${name1} went to ${scene.place} and ${scene.verb} ${numberA * numberB} ${scene.item}. They shared them equally among ${numberA} groups. How many ${scene.item} did each group get?`;
+        extension = age <= 6 ? 'Show your working with drawings if needed.' : 'Show all your working.';
       }
-      return `Word Problem: ${scenario} ${extension}`;
+      return { text: `${t.wp}: ${scenario} ${extension}`, answer: String(numberB) };
     }
 
-    function buildPassageQuestion({ age, topicName, sentences, subjectName, conceptPairs = [], index = 0 }) {
-      const offset = index * 3;
-      const baseSentences = sentences.length > offset
-        ? sentences.slice(offset, offset + 3)
-        : sentences.slice(0, 3);
-      if (baseSentences.length < 3) {
-        while (baseSentences.length < 3) {
-          baseSentences.push(`This part explains ${topicName.toLowerCase()} in a simple way.`);
-        }
+    // A word of the note (or the topic) that really stands in the passage.
+    function hwTermInPassage(ctx, passage) {
+      const text = ` ${hwKey(passage)} `;
+      const terms = [...hwCleanPairs(ctx).map((pair) => pair.term), ctx.topicName]
+        .map((term) => String(term || '').trim())
+        .filter((term) => term && term !== 'the topic' && hwWordCount(term) <= 5);
+      const found = terms.filter((term) => {
+        const key = hwKey(term);
+        return key && text.includes(` ${key} `);
+      });
+      // A word not asked about in an earlier passage comes first.
+      const term = found.find((t) => !ctx.used.passageTerms.has(hwKey(t))) || found[0] || '';
+      if (term) ctx.used.passageTerms.add(hwKey(term));
+      return term;
+    }
+
+    // Or: one long word taken out of a passage sentence, to be found in the passage.
+    function hwBlankFromPassage(sentences) {
+      for (const sentence of sentences) {
+        const words = sentence.split(/\s+/);
+        const pick = words
+          .map((word, i) => ({ i, bare: word.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, '') }))
+          .filter((w) => w.i > 0 && w.bare.length > 4 && /^[A-Za-z]+$/.test(w.bare)
+            && !SW_COMMON_WORDS.has(w.bare.toLowerCase()) && !EN_COMMON_WORDS.has(w.bare.toLowerCase()))
+          .sort((a, b) => b.bare.length - a.bare.length)[0];
+        if (!pick) continue;
+        const copy = words.slice();
+        copy[pick.i] = copy[pick.i].replace(pick.bare, '_____');
+        return { sentence: copy.join(' '), answer: pick.bare };
       }
+      return null;
+    }
+
+    function buildPassageQuestion(ctx, index) {
+      const { age, lang, sentences } = ctx;
+      // Each passage is three real sentences of the note that no other passage uses.
+      const baseSentences = sentences.slice(index * 3, index * 3 + 3);
+      if (baseSentences.length < 3) return { reason: 'need_passage_sentences' };
+      const t = hwTextFor(lang);
       const passage = baseSentences.join(' ');
-      // Derive focal concept from the notes content, not the topic field
-      const cleanPairs = conceptPairs.filter(p => p.term.trim() && !p.term.trim().startsWith('●') && p.term.split(' ').length <= 6);
-      const pair = cleanPairs.length ? cleanPairs[index % cleanPairs.length] : null;
-      const focalConcept = pair ? pair.term : topicName;
-      const lang = getLang(subjectName);
-      const enPrompts = [
-        (c) => `According to the passage, what is the main role of ${c.toLowerCase()}?`,
-        (c) => `Based on the passage, explain what ${c.toLowerCase()} does in your own words.`,
-        (c) => `What does the passage tell us about ${c.toLowerCase()}? Give one detail from the passage.`,
-      ];
-      const swPrompts = [
-        (c) => `Kulingana na kifungu, ni kazi gani kuu ya ${c.toLowerCase()}?`,
-        (c) => `Kwa maneno yako mwenyewe, eleza ${c.toLowerCase()} kama ilivyoelezwa katika kifungu.`,
-        (c) => `Kifungu kinasema nini kuhusu ${c.toLowerCase()}? Toa maelezo moja kutoka kwenye kifungu.`,
-      ];
+      // The question asks only about what is really in this passage.
+      const term = hwTermInPassage(ctx, passage);
       let question = '';
-      if (lang === 'sw') {
-        question = age <= 6
-          ? `Baada ya kusikia hadithi, sema kitu kimoja kuhusu ${focalConcept.toLowerCase()} unachokumbuka.`
-          : swPrompts[index % swPrompts.length](focalConcept);
+      let answer = '';
+      if (term) {
+        const c = term.toLowerCase();
+        if (lang === 'sw') {
+          question = age <= 6
+            ? `Baada ya kusikiliza, sema jambo moja ambalo kifungu kinasema kuhusu ${c}.`
+            : [`Kifungu kinasema nini kuhusu ${c}? Toa jambo moja kutoka kwenye kifungu.`,
+              `Kwa kutumia kifungu, eleza ${c} kwa maneno yako mwenyewe.`][index % 2];
+        } else {
+          question = age <= 6
+            ? `After listening, say one thing the passage tells us about ${c}.`
+            : [`What does the passage tell us about ${c}? Give one detail from the passage.`,
+              `Using the passage, explain ${c} in your own words.`][index % 2];
+        }
       } else {
-        question = age <= 6
-          ? `After listening, say one thing you remember about ${focalConcept.toLowerCase()}.`
-          : `After reading the passage, answer: ${enPrompts[index % enPrompts.length](focalConcept)}`;
+        const blank = hwBlankFromPassage(baseSentences);
+        if (!blank) return { reason: 'need_passage_link' };
+        question = lang === 'sw'
+          ? `Jaza neno lililokosekana kutoka kwenye kifungu: ${blank.sentence}`
+          : `Fill in the missing word from the passage: ${blank.sentence}`;
+        answer = blank.answer;
       }
-      return `Passage Question:\nPassage: ${passage}\nQuestion: ${question}`;
+      const result = { text: `${t.passage}:\n${t.passageText}: ${passage}\n${t.question}: ${question}` };
+      if (answer) result.answer = answer;
+      return result;
     }
 
-    function buildReflectionQuestion({ age, topicName, subjectName, sentences = [], conceptPairs = [], index = 0 }) {
-      const lang = getLang(subjectName);
-      // Derive varied focal concept from the notes content, not the topic field
-      const cleanPairs = conceptPairs.filter(p => p.term.trim() && !p.term.trim().startsWith('●') && p.term.split(' ').length <= 6);
-      const pair = cleanPairs.length ? cleanPairs[index % cleanPairs.length] : null;
-      const focalConcept = pair ? pair.term : topicName;
+    // Reflection is about the lesson topic itself, at most two per homework.
+    const HW_MAX_REFLECTION = 2;
+    function buildReflectionQuestion(ctx, index) {
+      const { age, lang } = ctx;
+      const t = hwTextFor(lang);
+      const topic = ctx.topicName && ctx.topicName !== 'the topic' ? ctx.topicName.toLowerCase() : '';
+      let prompts;
       if (lang === 'sw') {
-        const place = tzPlace();
-        if (age <= 6) {
-          return `Reflection: Utaonyeshaje unachojua kuhusu ${focalConcept.toLowerCase()} nyumbani au ${place}?`;
+        const c = topic || 'somo la leo';
+        prompts = age <= 6
+          ? [`Ni jambo gani jipya ulilojifunza leo kuhusu ${c}?`, `Mwambie mzazi wako jambo moja ulilojifunza kuhusu ${c}.`]
+          : [`Eleza kwa maneno yako mwenyewe ulichojifunza kuhusu ${c}.`, `Ni wapi katika maisha ya kila siku unaweza kutumia ulichojifunza kuhusu ${c}? Toa mfano mmoja.`];
+      } else {
+        const c = topic || "today's lesson";
+        prompts = age <= 6
+          ? [`What new thing did you learn today about ${c}?`, `Tell your parent one thing you learned about ${c}.`]
+          : [`In your own words, write what you learned about ${c}.`, `Where in everyday life can you use what you learned about ${c}? Give one example.`];
+      }
+      return { text: `${t.refl}: ${prompts[index % prompts.length]}` };
+    }
+
+    function buildHomeworkQuestion(type, ctx, index) {
+      switch (type) {
+        case 'multiple_choice': return buildMultipleChoiceQuestion(ctx);
+        case 'matching': return buildMatchingQuestion(ctx, index);
+        case 'true_false': return buildTrueFalseQuestion(ctx);
+        case 'passage': return buildPassageQuestion(ctx, index);
+        case 'word_problem': return buildWordProblem(ctx, index);
+        case 'reflection': return buildReflectionQuestion(ctx, index);
+        default: return { reason: '' };
+      }
+    }
+
+    function describeSkippedHomework(skipped, lang) {
+      if (!skipped.length) return '';
+      const key = lang === 'sw' ? 'sw' : 'en';
+      const names = HW_TYPE_NAMES[key];
+      const reasons = HW_MISSING_REASONS[key];
+      const total = skipped.reduce((sum, item) => sum + item.count, 0);
+      const parts = skipped.map((item) => `${names[item.type] || item.type} ${item.count} (${reasons[item.reason] || item.reason})`);
+      return key === 'sw'
+        ? `Maswali ${total} yameachwa: ${parts.join('; ')}.`
+        : `Left out ${total} question${total === 1 ? '' : 's'}: ${parts.join('; ')}.`;
+    }
+
+    // One generator for the Generate button, the settings modal and the auto-fill on save.
+    function buildHomeworkSet({ className, subjectName, topicName, detailText, counts }) {
+      const lang = getLang(subjectName, detailText);
+      const ctx = {
+        age: getLearnerAge(className),
+        lang,
+        subjectName,
+        topicName: getQuestionTopicLabel(topicName),
+        conceptPairs: uniqueConceptPairs(parseConcepts(detailText)),
+        // Prose sentences first; "word: meaning" lines only after them.
+        sentences: uniqueSentenceList(extractSentences(detailText)).sort((x, y) => Number(/^[^:]{1,60}:/.test(x)) - Number(/^[^:]{1,60}:/.test(y))),
+        used: { mcPairs: new Set(), tfSentences: new Set(), tfTerms: new Set(), passageTerms: new Set() }
+      };
+      const blocks = [];
+      const answerKey = [];
+      const seen = new Set();
+      const produced = [];
+      const skipped = [];
+      counts.forEach((item) => {
+        let made = 0;
+        const missing = {};
+        const wanted = item.type === 'reflection' ? Math.min(item.count, HW_MAX_REFLECTION) : item.count;
+        for (let i = 0; i < wanted; i++) {
+          const result = buildHomeworkQuestion(item.type, ctx, i);
+          let reason = result.reason;
+          if (result.text) {
+            const key = homeworkQuestionKey(result.text);
+            if (!seen.has(key)) {
+              seen.add(key);
+              blocks.push(result.text);
+              // Q number = place in the list (formatHomeworkBlocks numbers them in this order).
+              if (result.answer) answerKey.push({ q: blocks.length, type: item.type, answer: result.answer });
+              made += 1;
+              continue;
+            }
+            reason = 'repeat';
+          }
+          if (reason === 'need_pairs_match') reason = 'need_match_pairs';
+          missing[reason] = (missing[reason] || 0) + 1;
         }
-        const swPrompts = [
-          (c) => `Eleza hali ya maisha ya kila siku ambapo ${c.toLowerCase()} inatumika.`,
-          (c) => `Kwa nini ni muhimu kuelewa ${c.toLowerCase()}? Toa mfano kutoka maishani mwako.`,
-          (c) => `Maisha yangekuwa tofauti vipi bila ${c.toLowerCase()}? Eleza jibu lako.`,
-        ];
-        return `Reflection: ${swPrompts[index % swPrompts.length](focalConcept)}`;
+        produced.push({ ...item, count: made });
+        Object.entries(missing).forEach(([reason, count]) => skipped.push({ type: item.type, reason, count }));
+      });
+      return { lang, blocks, counts: produced, skipped, answerKey, missingLine: describeSkippedHomework(skipped, lang) };
+    }
+
+    // Answers are for the teacher's eyes: shown in the notice and kept in homeworkMeta,
+    // never written into the homework text the child gets.
+    function describeAnswerKey(answerKey, lang) {
+      if (!answerKey || !answerKey.length) return '';
+      const list = answerKey.map((a) => `Q${a.q} ${a.answer}`).join('; ');
+      return lang === 'sw'
+        ? `Majibu kwa mwalimu tu (usiwaonyeshe wanafunzi): ${list}.`
+        : `Answers for the teacher only (do not show pupils): ${list}.`;
+    }
+
+    // A notice under the homework buttons that stays until the teacher closes it.
+    function showHomeworkNotice(lines, lang) {
+      const textLines = (lines || []).filter(Boolean);
+      let box = document.getElementById('homeworkNotice');
+      if (!textLines.length) {
+        if (box) box.remove();
+        return null;
       }
-      const place = enPlace();
-      if (age <= 6) {
-        return `Reflection: How will you use what you learned about ${focalConcept.toLowerCase()} at home or at ${place}?`;
+      if (!box) {
+        box = document.createElement('div');
+        box.id = 'homeworkNotice';
+        box.setAttribute('role', 'status');
+        box.style.cssText = 'display:flex;gap:10px;align-items:flex-start;margin:8px 0;padding:10px 12px;border-radius:10px;'
+          + 'background:rgba(250,204,21,0.14);border:1px solid rgba(250,204,21,0.55);font-size:0.9rem;line-height:1.4;';
+        const anchor = document.getElementById('practiceQuestions');
+        if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(box, anchor);
+        else document.body.appendChild(box);
       }
-      const enPrompts = [
-        (c, s) => `Describe a real-life situation where knowledge of ${c.toLowerCase()} from ${(s || '').toLowerCase()} is useful.`,
-        (c, s) => `Why is it important to understand ${c.toLowerCase()}? Give one example from everyday life.`,
-        (c, s) => `How does understanding ${c.toLowerCase()} help us in our daily lives? Give a specific example.`,
-      ];
-      return `Reflection: ${enPrompts[index % enPrompts.length](focalConcept, subjectName)}`;
+      while (box.firstChild) box.removeChild(box.firstChild);
+      const body = document.createElement('div');
+      body.style.cssText = 'flex:1;';
+      textLines.forEach((line) => {
+        const row = document.createElement('div');
+        row.textContent = line;
+        body.appendChild(row);
+      });
+      const close = document.createElement('button');
+      close.type = 'button';
+      close.textContent = '×';
+      close.title = lang === 'sw' ? 'Funga' : 'Close';
+      close.setAttribute('aria-label', close.title);
+      close.style.cssText = 'background:none;border:none;color:inherit;font-size:1.2rem;cursor:pointer;line-height:1;';
+      close.addEventListener('click', () => box.remove());
+      box.appendChild(body);
+      box.appendChild(close);
+      return box;
+    }
+
+    function homeworkBreakdown(counts, lang) {
+      const names = HW_TYPE_NAMES[lang === 'sw' ? 'sw' : 'en'];
+      // Only the types that were really written.
+      return counts.filter((c) => c.count > 0).map((c) => `${lang === 'sw' ? names[c.type] : c.label}: ${c.count}`).join(', ');
+    }
+
+    function applyGeneratedHomework(set, { className, subjectName, topicName, summaryPrefix }) {
+      const sw = set.lang === 'sw';
+      if (!set.blocks.length) {
+        // Nothing real to ask: keep whatever the teacher already has.
+        const line = set.missingLine || (sw ? 'Hakuna swali lililoandaliwa.' : 'No questions were prepared.');
+        if (homeworkSummary) homeworkSummary.textContent = '';
+        showHomeworkNotice([line], set.lang);
+        toast(line, 'warning');
+        return false;
+      }
+      if (practiceQuestionsField) practiceQuestionsField.value = formatHomeworkBlocks(set.blocks);
+      if (homeworkSummary) {
+        const breakdown = homeworkBreakdown(set.counts, set.lang);
+        const head = sw
+          ? `Maswali ${set.blocks.length} yameandaliwa (${breakdown}).`
+          : `${summaryPrefix}${set.blocks.length} questions (${breakdown}).`;
+        homeworkSummary.textContent = head;
+      }
+      lessonState.lastHomeworkMeta = { generatedAt: Date.now(), className, subjectName, topicName, counts: set.counts };
+      if (set.skipped.length) lessonState.lastHomeworkMeta.skipped = set.skipped;
+      if (set.answerKey.length) { lessonState.lastHomeworkMeta.answerKey = set.answerKey; lessonState.lastHomeworkMeta.lang = set.lang; }
+      showHomeworkNotice([set.missingLine, describeAnswerKey(set.answerKey, set.lang)], set.lang);
+      toast(sw ? 'Maswali ya kazi ya nyumbani yameandaliwa.' : 'Homework questions generated.', 'success');
+      if (set.missingLine) toast(set.missingLine, 'warning');
+      return true;
     }
 
     function generateHomeworkWithConfig(counts) {
@@ -4974,35 +5294,8 @@ function splitIntoParagraphs(text) {
       const subjectName = noteSubjectField.value;
       const topicName = getResolvedTopicValue() || 'the topic';
       const detailText = detailedContentField?.value || '';
-      const notesText = detailText;
-
-      const age = getLearnerAge(className);
-      const conceptPairs = parseConcepts(detailText);
-      const sentences = extractSentences(detailText);
-      const keywords = Array.from(new Set(tokenize(detailText))).filter(word => word.length > 4).slice(0, 12);
-      const promptTopicName = getQuestionTopicLabel(topicName);
-
-      const blocks = [];
-      counts.forEach(item => {
-        for (let i = 0; i < item.count; i++) {
-          switch (item.type) {
-            case 'multiple_choice': blocks.push(buildMultipleChoiceQuestion({ age, subjectName, topicName: promptTopicName, conceptPairs, keywords, sentences })); break;
-            case 'matching': blocks.push(buildMatchingQuestion({ age, topicName: promptTopicName, conceptPairs })); break;
-            case 'true_false': blocks.push(buildTrueFalseQuestion({ age, topicName: promptTopicName, sentences, conceptPairs, keywords })); break;
-            case 'passage': blocks.push(buildPassageQuestion({ age, topicName: promptTopicName, sentences, subjectName, conceptPairs, index: i })); break;
-            case 'word_problem': blocks.push(buildWordProblem({ age, topicName: promptTopicName, subjectName, sentences, conceptPairs, index: i })); break;
-            case 'reflection': blocks.push(buildReflectionQuestion({ age, topicName: promptTopicName, subjectName, sentences, conceptPairs, index: i })); break;
-          }
-        }
-      });
-
-      if (practiceQuestionsField) practiceQuestionsField.value = formatHomeworkBlocks(blocks);
-      if (homeworkSummary) {
-        const breakdown = counts.map(c => `${c.label}: ${c.count}`).join(', ');
-        homeworkSummary.textContent = `${blocks.length} questions (${breakdown}).`;
-      }
-      lessonState.lastHomeworkMeta = { generatedAt: Date.now(), className, subjectName, topicName, counts };
-      toast('Homework questions generated.', 'success');
+      const set = buildHomeworkSet({ className, subjectName, topicName, detailText, counts });
+      applyGeneratedHomework(set, { className, subjectName, topicName, summaryPrefix: '' });
     }
 
     function generateHomework() {
@@ -5010,66 +5303,20 @@ function splitIntoParagraphs(text) {
       const className = noteClassField.value;
       const subjectName = noteSubjectField.value;
       const topicName = getResolvedTopicValue() || 'the topic';
+      const detailText = detailedContentField && detailedContentField.value ? detailedContentField.value : '';
+      const sw = getLang(subjectName, detailText) === 'sw';
       if (!className || !subjectName || !topicName) {
-        toast('Fill in class, subject, and topic before generating homework.', 'warning');
+        toast(sw ? 'Jaza darasa, somo na mada kabla ya kuandaa kazi ya nyumbani.' : 'Fill in class, subject, and topic before generating homework.', 'warning');
         return;
       }
-      const detailText = detailedContentField && detailedContentField.value ? detailedContentField.value : '';
 
       if (!detailText.trim()) {
-        toast('Add Detailed Content / Explanation before generating homework.', 'warning');
+        toast(sw ? 'Andika Maelezo ya Kina kwanza kabla ya kuandaa kazi ya nyumbani.' : 'Add Detailed Content / Explanation before generating homework.', 'warning');
         return;
       }
 
-      const age = getLearnerAge(className);
-      const conceptPairs = parseConcepts(detailText);
-      const sentences = extractSentences(detailText);
-      const keywords = Array.from(new Set(tokenize(detailText))).filter(word => word.length > 4).slice(0, 12);
-      const promptTopicName = getQuestionTopicLabel(topicName);
-
-      const counts = buildHomeworkCounts(HOMEWORK_TOTAL);
-      const blocks = [];
-
-      counts.forEach(item => {
-        for (let i = 0; i < item.count; i++) {
-          switch (item.type) {
-            case 'multiple_choice':
-              blocks.push(buildMultipleChoiceQuestion({ age, subjectName, topicName: promptTopicName, conceptPairs, keywords, sentences }));
-              break;
-            case 'matching':
-              blocks.push(buildMatchingQuestion({ age, topicName: promptTopicName, conceptPairs }));
-              break;
-            case 'true_false':
-              blocks.push(buildTrueFalseQuestion({ age, topicName: promptTopicName, sentences, conceptPairs, keywords }));
-              break;
-            case 'passage':
-              blocks.push(buildPassageQuestion({ age, topicName: promptTopicName, sentences, subjectName, conceptPairs, index: i }));
-              break;
-            case 'word_problem':
-              blocks.push(buildWordProblem({ age, topicName: promptTopicName, subjectName, sentences, conceptPairs, index: i }));
-              break;
-            case 'reflection':
-              blocks.push(buildReflectionQuestion({ age, topicName: promptTopicName, subjectName, sentences, conceptPairs, index: i }));
-              break;
-            default:
-              break;
-          }
-        }
-      });
-
-      if (practiceQuestionsField) practiceQuestionsField.value = formatHomeworkBlocks(blocks);
-      if (homeworkSummary) {
-        const breakdown = counts.map(c => `${c.label}: ${c.count}`).join(', ');
-        homeworkSummary.textContent = `Prepared ${blocks.length} questions (${breakdown}).`;
-      }
-      lessonState.lastHomeworkMeta = {
-        generatedAt: Date.now(),
-        className,
-        subjectName,
-        topicName,
-        counts
-      };
-      toast('Homework questions generated.', 'success');
+      const set = buildHomeworkSet({ className, subjectName, topicName, detailText, counts: buildHomeworkCounts(HOMEWORK_TOTAL) });
+      applyGeneratedHomework(set, { className, subjectName, topicName, summaryPrefix: 'Prepared ' });
     }
 
     function syncPageRangeLabel() {
@@ -5962,6 +6209,7 @@ function splitIntoParagraphs(text) {
 
       if (homeworkSummary) homeworkSummary.textContent = '';
       lessonState.lastHomeworkMeta = note.homeworkMeta || null;
+      showHomeworkNotice([describeAnswerKey(note.homeworkMeta && note.homeworkMeta.answerKey, note.homeworkMeta && note.homeworkMeta.lang)], note.homeworkMeta && note.homeworkMeta.lang);
       lessonState.previousDetailValue = null;
       lessonState.autoTextSnippet = '';
       lessonState.isRevision = !!note.isRevision;
@@ -6139,49 +6387,23 @@ function splitIntoParagraphs(text) {
         const notesText = detailText;
 
         if (notesText.trim() && className && subjectName && topicName) {
-          const age = getLearnerAge(className);
-          const conceptPairs = parseConcepts(detailText);
-          const sentences = extractSentences(detailText);
-          const keywords = Array.from(new Set(tokenize(detailText))).filter(word => word.length > 4).slice(0, 12);
-          const promptTopicName = getQuestionTopicLabel(topicName);
-          const counts = buildHomeworkCounts(HOMEWORK_TOTAL);
-          const blocks = [];
-
-          counts.forEach(item => {
-            for (let i = 0; i < item.count; i++) {
-              switch (item.type) {
-                case 'multiple_choice':
-                  blocks.push(buildMultipleChoiceQuestion({ age, subjectName, topicName: promptTopicName, conceptPairs, keywords, sentences }));
-                  break;
-                case 'matching':
-                  blocks.push(buildMatchingQuestion({ age, topicName: promptTopicName, conceptPairs }));
-                  break;
-                case 'true_false':
-                  blocks.push(buildTrueFalseQuestion({ age, topicName: promptTopicName, sentences, conceptPairs, keywords }));
-                  break;
-                case 'passage':
-                  blocks.push(buildPassageQuestion({ age, topicName: promptTopicName, sentences, subjectName }));
-                  break;
-                case 'word_problem':
-                  blocks.push(buildWordProblem({ age, topicName: promptTopicName, subjectName }));
-                  break;
-                case 'reflection':
-                  blocks.push(buildReflectionQuestion({ age, topicName: promptTopicName, subjectName }));
-                  break;
-              }
-            }
-          });
-
-          practiceQuestionsValue = formatHomeworkBlocks(blocks);
-          if (practiceQuestionsField) practiceQuestionsField.value = practiceQuestionsValue;
-          lessonState.lastHomeworkMeta = {
-            generatedAt: Date.now(),
-            className,
-            subjectName,
-            topicName,
-            counts,
-            autoGenerated: true
-          };
+          const set = buildHomeworkSet({ className, subjectName, topicName, detailText, counts: buildHomeworkCounts(HOMEWORK_TOTAL) });
+          if (set.blocks.length) {
+            practiceQuestionsValue = formatHomeworkBlocks(set.blocks);
+            if (practiceQuestionsField) practiceQuestionsField.value = practiceQuestionsValue;
+            lessonState.lastHomeworkMeta = {
+              generatedAt: Date.now(),
+              className,
+              subjectName,
+              topicName,
+              counts: set.counts,
+              autoGenerated: true
+            };
+            if (set.skipped.length) lessonState.lastHomeworkMeta.skipped = set.skipped;
+            if (set.answerKey.length) { lessonState.lastHomeworkMeta.answerKey = set.answerKey; lessonState.lastHomeworkMeta.lang = set.lang; }
+          }
+          showHomeworkNotice([set.missingLine, describeAnswerKey(set.answerKey, set.lang)], set.lang);
+          if (set.missingLine) toast(set.missingLine, "warning");
         }
       }
 
@@ -6276,13 +6498,13 @@ function splitIntoParagraphs(text) {
           noteData.updatedAt = Date.now();
           await db.ref(`${scopedPath}/${editingNoteId}`).update(noteData);
           notes[editingNoteId] = normalizeLessonNoteRecord(Object.assign({}, notes[editingNoteId], noteData), { id: editingNoteId, year: saveYear });
-          toast('Lesson notes updated successfully.', 'success');
+          toast(getLang(noteSubjectField ? noteSubjectField.value : '', detailedContentField ? detailedContentField.value : '') === 'sw' ? 'Maelezo ya somo yamesasishwa.' : 'Lesson notes updated successfully.', 'success');
         } else {
           noteData.createdAt = Date.now();
           const newRef = db.ref(scopedPath).push();
           await newRef.set(noteData);
           notes[newRef.key] = normalizeLessonNoteRecord({ ...noteData, id: newRef.key }, { id: newRef.key, year: saveYear });
-          toast('Lesson notes created successfully.', 'success');
+          toast(getLang(noteSubjectField ? noteSubjectField.value : '', detailedContentField ? detailedContentField.value : '') === 'sw' ? 'Maelezo ya somo yamehifadhiwa.' : 'Lesson notes created successfully.', 'success');
         }
 
         if (totalNotes) totalNotes.textContent = String(Object.keys(notes).length);
@@ -6552,6 +6774,7 @@ function splitIntoParagraphs(text) {
         if (practiceQuestionsField) practiceQuestionsField.value = '';
         if (homeworkSummary) homeworkSummary.textContent = '';
         lessonState.lastHomeworkMeta = null;
+        showHomeworkNotice([], 'en');
       });
     }
 
