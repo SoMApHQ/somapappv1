@@ -637,3 +637,6 @@ CREATE TABLE IF NOT EXISTS kazi_paper_versions (
   created_at INTEGER NOT NULL,
   PRIMARY KEY (school_id, paper_id, hash)
 );
+
+-- ===== Kazi step 3: same as schema_kazi_3.sql =====
+ALTER TABLE kazi_links ADD COLUMN sms_cls TEXT;
