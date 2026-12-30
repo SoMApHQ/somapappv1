@@ -151,13 +151,20 @@ test('full flow: teachers once, approve, parents once, child marked by the Worke
   r = await admin(w, 'POST', '/kazi/send', { who: 'parents', confirm: true });
   assert.equal(r.data.queued, 0, 'never twice');
 
-  // Class 3 approved later: a second parents press reaches only the new family (S3), not S1's family again.
+  // Class 3 approved later: the new family (S3) gets its first SMS, and S1's family gets ONE more SMS naming only the Class 3 child.
   const tk1 = linkOf(w, 'teacher', '255712000001');
   await pub(w, 'POST', '/kazi/t/decide', { k: tk1, paperId: 'p-c3-math', decision: 'approve' });
   r = await admin(w, 'POST', '/kazi/send', { who: 'parents', confirm: true });
-  assert.equal(r.data.queued, 1);
+  assert.equal(r.data.queued, 2); assert.equal(r.data.more, 1);
   await pumpAll(w);
-  assert.equal(w.sent.filter((m) => /kazi\/\?k=/.test(m.text)).length, 3);
+  const fam2 = w.sent.filter((m) => /kazi\/\?k=/.test(m.text));
+  assert.equal(fam2.length, 4);
+  const again = fam2.filter((m) => String(m.to).endsWith('000001'));
+  assert.equal(again.length, 2);
+  assert.match(again[1].text, /sasa iko tayari/);
+  assert.equal(again[1].text.split('k=')[1], again[0].text.split('k=')[1], 'the same link');
+  r = await admin(w, 'POST', '/kazi/send', { who: 'parents', confirm: true });
+  assert.equal(r.data.queued, 0, 'each class is told once');
 
   // The family page: two children, their own class papers, nothing that marks.
   const fk = linkOf(w, 'family', '255713000001');
@@ -384,4 +391,29 @@ test('the year profile wins when one worker record holds another person in that 
   const c3 = r.data.papers.find((p) => p.id === 'p-c3-math');
   assert.ok(c3.teachers.some((t) => t.name === 'Yearname' && t.phone.endsWith('009')));
   assert.ok(!c3.teachers.some((t) => t.name === 'Rehema'));
+});
+
+test('no active teacher: the paper goes to the academic teacher(s) of the year, by the same SMS and link; a class added later gets its own SMS', async () => {
+  const w = await world();
+  w.rtdb['years/2026/teachers_config'].T5 = { active: true, teacherType: 'Academic Teacher', classSubjectMappings: [{ class: 'Class 5', subjects: ['English'] }] };
+  w.rtdb['years/2026/teachers_config'].T6 = { active: true, teacherType: 'Internal Quality Assurer Teacher', classSubjectMappings: [] };
+  w.rtdb['workers/T5/profile'] = { firstName: 'Academic', phone: '0712 000 005' };
+  w.rtdb['workers/T6/profile'] = { firstName: 'Quality', phone: '0712 000 006' };
+  let r = await call(worker, w, 'GET', `/kazi/admin?school=${SOC}&round=${ROUND}`, { email: ADMIN });
+  const c4 = r.data.papers.find((p) => p.cls === 'Class 4');
+  assert.deepEqual(c4.teachers.map((t) => t.name), ['Academic'], 'only teacherType Academic Teacher, not the left teacher, not IQA');
+  assert.equal(c4.byAcademic, true); assert.equal(c4.noTeacher, false);
+  assert.ok(r.data.papers.filter((p) => p.cls !== 'Class 4').every((p) => !p.byAcademic), 'a paper with its own teacher stays with that teacher');
+  r = await admin(w, 'POST', '/kazi/send', { who: 'teachers', confirm: true });
+  await pumpAll(w);
+  const ak = linkOf(w, 'teacher', '255712000005');
+  const tv = await pub(w, 'GET', `/kazi/t?k=${ak}`);
+  assert.deepEqual(tv.data.papers.map((p) => [p.cls, p.asAcademic]), [['Class 4', true]]);
+  // not released to parents without approval any more
+  r = await admin(w, 'POST', '/kazi/send', { who: 'parents', confirm: true });
+  const before = w.env.DB.one("SELECT released_at FROM kazi_papers WHERE cls = 'Class 4'");
+  assert.equal(before.released_at, null, 'the academic teacher must approve first');
+  await pub(w, 'POST', '/kazi/t/decide', { k: ak, paperId: c4.id, decision: 'approve' });
+  r = await admin(w, 'POST', '/kazi/send', { who: 'parents', confirm: true });
+  assert.ok(r.data.queued >= 1);
 });

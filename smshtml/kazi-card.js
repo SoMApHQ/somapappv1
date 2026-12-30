@@ -92,7 +92,7 @@ ${two.length ? `<div class="kz-warn">Walimu wawili: ${two.map((p) => esc(p.cls +
 ${d.papers.map((p) => { const s = p.noAnswer && p.status === 'waiting' ? ['Mwalimu hajajibu', 'bad'] : STATUS[p.status] || [p.status, ''];
   return `<tr><td><input type="checkbox" data-pick="${esc(p.id)}"${picked.has(p.id) ? ' checked' : ''}${p.test ? ' disabled' : ''} aria-label="Chagua kwa jaribio"></td>
   <td><b>${esc(p.cls)}</b> · ${esc(p.subject)}${p.test ? ' <span class="kz-chip">JARIBIO</span>' : ''}<div class="muted">${p.questions} maswali · alama ${p.totalMarks}${p.scale ? ` × ${p.scale.factor} = ${p.scale.to}` : ''}</div></td>
-  <td>${p.noTeacher ? '<span class="kz-flag">Hakuna</span>' : p.teachers.map((t) => `${esc(t.name)}<div class="muted">${esc(t.phone || 'hana namba')}</div>`).join('')}</td>
+  <td>${p.noTeacher ? '<span class="kz-flag">Hakuna</span>' : (p.byAcademic ? '<div class="muted">Hakuna mwalimu wa somo: mwalimu wa taaluma</div>' : '') + p.teachers.map((t) => `${esc(t.name)}<div class="muted">${esc(t.phone || 'hana namba')}</div>`).join('')}</td>
   <td><span class="kz-chip ${s[1]}">${esc(s[0])}</span>${p.returnReason ? `<div class="muted">“${esc(p.returnReason)}”</div>` : ''}${p.released ? '<div class="muted">kwa wazazi ✓</div>' : ''}</td>
   <td>${p.sent} / ${p.pupils}</td><td>${p.opened}</td><td>${p.finished}</td><td>${p.average == null ? '–' : p.scale ? `${Math.round(p.average * p.totalMarks / 100)} / ${p.totalMarks} × ${p.scale.factor} = <b>${Math.round(p.average * p.scale.to / 100)} / ${p.scale.to}</b>` : p.average + '%'}</td></tr>`; }).join('')}
 </tbody></table></div>

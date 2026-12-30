@@ -221,6 +221,7 @@ async function pictureIdsFor(db, schoolId, rows) {
 // ------------------------------------------------------------------ teachers (read from Firebase)
 const prefixOf = (schoolId) => (schoolId === 'socrates-school' ? '' : `schools/${schoolId}/`);
 /** Active teachers of each class+subject in a year: Map("Class 3|math") -> [{ id, name, phone }]. */
+const ACADEMIC_RE = /^\s*academic\s+teacher\s*$/i;
 export async function teacherMap(fb, schoolId, year) {
   const pre = prefixOf(schoolId);
   const cfg = (await fb.get(`${pre}years/${year}/teachers_config`)) || {};
@@ -239,6 +240,8 @@ export async function teacherMap(fb, schoolId, year) {
     return left ? null : { id, name: cap(firstName(profile && (profile.firstName || profile.fullNameUpper))), phone: phone.status === 'VALID' ? phone.msisdn : '' };
   }));
   const map = new Map();
+  // A class and subject with no active teacher goes to the school's academic teacher(s) of that year (teacherType "Academic Teacher").
+  map.academic = ids.map((id, i) => (people[i] && ACADEMIC_RE.test(String(cfg[id].teacherType || '')) ? people[i] : null)).filter(Boolean);
   ids.forEach((id, i) => {
     const who = people[i];
     if (!who) return;
@@ -288,6 +291,24 @@ export function teacherText(schoolId, name, key, reminder) {
   ];
   return tries.find(onePart) || tries[tries.length - 1];
 }
+/** Classes a family link was already told about. Links sent before sms_cls existed: the classes released by then. */
+function announcedOf(link, papers) {
+  if (!link || !link.sms_at) return new Set();
+  if (link.sms_cls) return new Set(JSON.parse(link.sms_cls));
+  return new Set(papers.filter((p) => !p.source_id && p.released_at && Number(p.released_at) <= Number(link.sms_at)).map((p) => p.cls));
+}
+export function parentMoreText(schoolId, children, key) {
+  const link = `${SITE}/kazi/?k=${key}`;
+  const school = schoolSms(schoolId);
+  const names = children.map((c) => c.name).filter(Boolean);
+  const who = names.length === 1 ? names[0] : names.length === 2 ? `${names[0]} na ${names[1]}` : 'watoto wako';
+  const tries = [
+    `${school}: Kazi ya likizo ya ${who} sasa iko tayari kwenye kiungo hiki. ${children.length > 1 ? 'Wafanye wenyewe' : 'Afanye mwenyewe'}: ${link}`,
+    `${school}: Kazi ya likizo ya ${who} sasa iko tayari: ${link}`,
+    `${school}: Kazi mpya ya likizo iko tayari: ${link}`,
+  ];
+  return tries.find(onePart) || tries[tries.length - 1];
+}
 export function parentText(schoolId, children, key) {
   const link = `${SITE}/kazi/?k=${key}`;
   const school = schoolSms(schoolId);
@@ -308,14 +329,15 @@ async function upsertLink(db, { schoolId, round, kind, ref, owner, name, phone, 
     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12)
     ON CONFLICT(school_id, round, kind, ref_hash) DO UPDATE SET owner = excluded.owner, name = excluded.name, phone = excluded.phone,
       children = excluded.children, updated_at = excluded.updated_at, expires_at = MAX(kazi_links.expires_at, excluded.expires_at)
-    RETURNING key, sms_at`).bind(newKey(), schoolId, round, kind, hash, owner || null, name || null, phone || null,
+    RETURNING key, sms_at, sms_cls`).bind(newKey(), schoolId, round, kind, hash, owner || null, name || null, phone || null,
     children ? JSON.stringify(children) : null, isTest ? 1 : 0, now, expiresAt).first();
   return r;
 }
 const linkExpiry = (st, now) => Math.max(now + 60 * DAY, (st.closesAt || 0) + 60 * DAY);
 
-async function queueSms(db, { schoolId, round, kind, linkKey, msisdn, text, now }) {
-  const id = await sha256Hex(`kazi-sms|${schoolId}|${round}|${kind}|${linkKey}|${kind === 'family' ? '' : now}`);
+async function queueSms(db, { schoolId, round, kind, linkKey, msisdn, text, now, more }) {
+  // A family gets one SMS per link, plus one per class that becomes ready later (more = those classes); never the same twice.
+  const id = await sha256Hex(`kazi-sms|${schoolId}|${round}|${kind}|${linkKey}|${kind === 'family' ? (more ? 'more:' + more : '') : now}`);
   await db.prepare(`INSERT INTO kazi_outbox (id, school_id, round, kind, link_key, msisdn, text, status, created_at)
     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8) ON CONFLICT(id) DO NOTHING`).bind(id.slice(0, 40), schoolId, round, kind, linkKey, msisdn, text, now).run();
 }
@@ -333,7 +355,9 @@ async function refreshTeachers(env, fb, schoolId, papers) {
   const years = [...new Set(papers.map((p) => Number(p.year)))];
   const maps = new Map(await Promise.all(years.map(async (y) => [y, await teacherMap(fb, schoolId, y)])));
   const stmts = papers.map((p) => {
-    const t = (maps.get(Number(p.year)).get(`${p.cls}|${p.subject_key}`) || []);
+    const m = maps.get(Number(p.year));
+    const own = m.get(`${p.cls}|${p.subject_key}`) || [];
+    const t = own.length ? own : (m.academic || []).map((x) => ({ ...x, academic: true }));
     p.teacher_ids = JSON.stringify(t);
     return env.DB.prepare('UPDATE kazi_papers SET teacher_ids = ?3 WHERE school_id = ?1 AND id = ?2').bind(schoolId, p.id, p.teacher_ids);
   });
@@ -357,7 +381,7 @@ export async function kaziAdmin(env, staff, url, fb) {
     year ? familiesOf(db, schoolId, year) : new Map(),
     db.prepare(`SELECT paper_id, COUNT(*) AS opened, SUM(sent_at IS NOT NULL) AS finished, AVG(CASE WHEN sent_at IS NOT NULL AND total > 0 THEN score * 100.0 / total END) AS avg
       FROM kazi_attempts WHERE school_id = ?1 AND paper_id IN (SELECT id FROM kazi_papers WHERE school_id = ?1 AND round = ?2) GROUP BY paper_id`).bind(schoolId, round).all(),
-    db.prepare("SELECT kind, owner, phone, children, sms_at, views, is_test FROM kazi_links WHERE school_id = ?1 AND round = ?2").bind(schoolId, round).all(),
+    db.prepare("SELECT kind, owner, phone, children, sms_at, sms_cls, views, is_test FROM kazi_links WHERE school_id = ?1 AND round = ?2").bind(schoolId, round).all(),
     db.prepare('SELECT kind, status, COUNT(*) AS n FROM kazi_outbox WHERE school_id = ?1 AND round = ?2 GROUP BY kind, status').bind(schoolId, round).all(),
     getConfig(db),
   ]);
@@ -374,7 +398,14 @@ export async function kaziAdmin(env, staff, url, fb) {
   for (const p of papers) if (p.status === 'draft' && !p.source_id) for (const t of JSON.parse(p.teacher_ids || '[]')) if (t.phone) teachersReady.set(t.id, t);
   const goCls = new Set(papers.filter((p) => !p.source_id && (isReleased(p) || releasable(p))).map((p) => p.cls));
   let familiesNew = 0;
-  for (const [phone, kids] of fam) if (kids.some((c) => goCls.has(c.cls)) && !smsFamilies.has(phone)) familiesNew++;
+  const linkOf = new Map(famLinks.map((l) => [l.phone, l]));
+  for (const [phone, kids] of fam) {
+    if (!kids.some((c) => goCls.has(c.cls))) continue;
+    const l = linkOf.get(phone);
+    if (!l || !l.sms_at) { familiesNew++; continue; }
+    const told = announcedOf(l, papers);
+    if (kids.some((c) => goCls.has(c.cls) && !told.has(c.cls))) familiesNew++;
+  }
   const ex = papers.find((p) => !p.source_id) || null;
   const exT = ex && JSON.parse(ex.teacher_ids || '[]')[0];
   return {
@@ -394,7 +425,7 @@ export async function kaziAdmin(env, staff, url, fb) {
         id: p.id, test: Boolean(p.source_id), cls: p.cls, subject: p.subject, title: p.title, kind: p.kind, status: p.status,
         questions: active(paper).length, totalMarks: totalOf(paper), scale: scaleOf(p.cls, paper, totalOf(paper)),
         teachers: teachers.map((t) => ({ name: t.name, phone: t.phone ? `0${t.phone.slice(3, 6)} *** ${t.phone.slice(-3)}` : '' })),
-        noTeacher: teachers.length === 0, twoTeachers: teachers.length > 1, noAnswer: Number(p.no_answer) === 1,
+        noTeacher: teachers.length === 0, byAcademic: teachers.some((t) => t.academic), twoTeachers: teachers.length > 1 && !teachers.some((t) => t.academic), noAnswer: Number(p.no_answer) === 1,
         returnReason: p.return_reason || null, teacherSmsAt: p.teacher_sms_at, reminderAt: p.reminder_at, decidedAt: p.decided_at,
         released: isReleased(p), pupils: (classes.get(p.cls) || new Set()).size, sent: childrenSent.get(p.cls) || 0,
         opened: Number(a.opened || 0), finished: Number(a.finished || 0), average: a.avg == null ? null : Math.round(Number(a.avg)),
@@ -464,15 +495,27 @@ export async function kaziSend(env, staff, body, fb) {
     const goCls = new Set(go.map((p) => p.cls));
     const fam = await familiesOf(db, schoolId, Number(go[0].year));
     let queued = 0;
+    const all = await papersOf(db, schoolId, round);
+    let more = 0;
     for (const [msisdn, kids] of fam) {
       if (!kids.some((c) => goCls.has(c.cls))) continue;
       const link = await upsertLink(db, { schoolId, round, kind: 'family', ref: msisdn, phone: msisdn, children: kids, expiresAt: exp, now });
-      if (link.sms_at) continue; // never twice
-      await queueSms(db, { schoolId, round, kind: 'family', linkKey: link.key, msisdn, text: parentText(schoolId, kids, link.key), now });
-      await db.prepare('UPDATE kazi_links SET sms_at = ?2 WHERE key = ?1').bind(link.key, now).run();
-      queued++;
+      const ready = [...new Set(kids.filter((c) => goCls.has(c.cls)).map((c) => c.cls))].sort();
+      if (!link.sms_at) {
+        await queueSms(db, { schoolId, round, kind: 'family', linkKey: link.key, msisdn, text: parentText(schoolId, kids, link.key), now });
+        await db.prepare('UPDATE kazi_links SET sms_at = ?2, sms_cls = ?3 WHERE key = ?1').bind(link.key, now, JSON.stringify(ready)).run();
+        queued++;
+        continue;
+      }
+      // Already told: one more SMS only for a class that became ready since (e.g. a class whose paper came later).
+      const told = announcedOf(link, all);
+      const fresh = ready.filter((c) => !told.has(c));
+      if (!fresh.length) { if (!link.sms_cls) await db.prepare('UPDATE kazi_links SET sms_cls = ?2 WHERE key = ?1').bind(link.key, JSON.stringify([...told].sort())).run(); continue; }
+      await queueSms(db, { schoolId, round, kind: 'family', linkKey: link.key, msisdn, text: parentMoreText(schoolId, kids.filter((c) => fresh.includes(c.cls)), link.key), now, more: fresh.join(',') });
+      await db.prepare('UPDATE kazi_links SET sms_cls = ?2 WHERE key = ?1').bind(link.key, JSON.stringify([...new Set([...told, ...fresh])].sort())).run();
+      queued++; more++;
     }
-    return { ok: true, who: 'parents', queued, released: toRelease.length };
+    return { ok: true, who: 'parents', queued, more, released: toRelease.length };
   }
   throw new HttpError(400, 'BAD_WHO', 'Chagua walimu au wazazi.', 'who must be teachers or parents.');
 }
@@ -613,6 +656,7 @@ async function teacherView(env, link, now) {
       return {
         id: p.id, cls: p.cls, subject: p.subject, title: paper.title || p.title, language: paper.language || p.language, status: p.status,
         returnReason: p.return_reason || null, decidedAt: p.decided_at, totalMarks: totalOf(paper), parentNote: paper.parentNote || null,
+        asAcademic: JSON.parse(p.teacher_ids || '[]').some((t) => t.academic && t.id === link.owner),
         questions: withPictureIds(paper.questions || [], picIds).map((q) => ({ n: q.n, section: q.section, text: q.text, passage: q.passage || null, figure: q.figure || null,
           marks: q.marks, input: q.input, scheme: q.scheme, learn: q.learn || '', source: q.source, removed: Boolean(q.removed) })),
         scale: scaleOf(p.cls, paper, totalOf(paper)), minus: needsMinus(p.cls, active(paper)),

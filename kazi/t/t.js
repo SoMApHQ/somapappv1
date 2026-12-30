@@ -69,7 +69,8 @@
       var open = openIds[p.id] != null ? openIds[p.id] : p.status !== 'approved';
       html += '<section class="card" id="p-' + esc(p.id) + '"><div class="ph"><div><div class="eyebrow">' + esc(p.cls) + '</div><h3>' + esc(p.subject) + '</h3><div class="muted">' +
         p.questions.filter(function (q) { return !q.removed; }).length + ' questions · ' + p.totalMarks + ' marks' + (p.scale ? ' (× ' + p.scale.factor + ' = out of ' + p.scale.to + ')' : '') + '</div></div><span class="chip ' + s[1] + '">' + s[0] + '</span></div>' +
-        (p.status === 'returned' && p.returnReason ? '<p class="note red">Reason: ' + esc(p.returnReason) + '</p>' : '');
+        (p.status === 'returned' && p.returnReason ? '<p class="note red">Reason: ' + esc(p.returnReason) + '</p>' : '') +
+        (p.asAcademic ? '<p class="note gold">This class and subject has no teacher now, so it comes to you as the academic teacher. Please check and approve it.</p>' : '');
       if (r.waiting.length) {
         html += '<div class="box wait"><b>Written answers waiting for your marks (' + r.waiting.length + ')</b>' + r.waiting.map(function (w) {
           return '<div class="wrow"><span><b>' + esc(w.name) + '</b> · Question ' + w.n + ': “' + esc(w.given) + '”</span><span class="markin"><input type="number" min="0" max="' + w.marks + '" step="0.5" inputmode="decimal" value="0" data-p="' + esc(p.id) + '" data-s="' + esc(w.studentId) + '" data-n="' + w.n + '"> / ' + w.marks +
