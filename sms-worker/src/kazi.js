@@ -32,7 +32,12 @@ const EAT = 3 * 3600 * 1000;
 const HOUR = 3600 * 1000;
 const DAY = 24 * HOUR;
 const SITE = 'somapv2i.com';
-const PUMP_BATCH = 12;
+// The card sends 4 SMS a request (each SMS can take several seconds at the gateway; the card waits 45 s at most)
+// and prepares 40 families a request. A request never runs past PUMP_BUDGET_MS: what it did not reach goes back to the queue.
+const PUMP_BATCH = 4;
+const PUMP_BUDGET_MS = 25000;
+const PUMP_LEASE_MS = 3 * 60 * 1000; // a claimed SMS whose request died is taken again after this (the SMS seed stops a second send)
+const FAMILY_GROUP = 40;
 const ID_RE = /^[A-Za-z0-9_.~-]{2,80}$/;
 const ROUND_RE = /^[a-z0-9-]{3,60}$/;
 export const DEFAULT_SETTINGS = { opensAt: 0, closesAt: 0, showAnswers: 'after_close', reminderHours: 2, stopped: false };
@@ -336,12 +341,14 @@ async function upsertLink(db, { schoolId, round, kind, ref, owner, name, phone, 
 }
 const linkExpiry = (st, now) => Math.max(now + 60 * DAY, (st.closesAt || 0) + 60 * DAY);
 
-async function queueSms(db, { schoolId, round, kind, linkKey, msisdn, text, now, more }) {
-  // A family gets one SMS per link, plus one per class that becomes ready later (more = those classes); never the same twice.
+async function outboxStmt(db, { schoolId, round, kind, linkKey, msisdn, text, now, more }) {
+  // A family gets one SMS per link, plus one per class that becomes ready later (more = those classes); never the same twice:
+  // the id comes from the link and the classes only, so pressing again (or two pages at once) finds the same row.
   const id = await sha256Hex(`kazi-sms|${schoolId}|${round}|${kind}|${linkKey}|${kind === 'family' ? (more ? 'more:' + more : '') : now}`);
-  await db.prepare(`INSERT INTO kazi_outbox (id, school_id, round, kind, link_key, msisdn, text, status, created_at)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8) ON CONFLICT(id) DO NOTHING`).bind(id.slice(0, 40), schoolId, round, kind, linkKey, msisdn, text, now).run();
+  return db.prepare(`INSERT INTO kazi_outbox (id, school_id, round, kind, link_key, msisdn, text, status, created_at)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8) ON CONFLICT(id) DO NOTHING`).bind(id.slice(0, 40), schoolId, round, kind, linkKey, msisdn, text, now);
 }
+async function queueSms(db, opts) { await (await outboxStmt(db, opts)).run(); }
 
 // ------------------------------------------------------------------ staff: the card
 async function papersOf(db, schoolId, round) {
@@ -494,53 +501,95 @@ export async function kaziSend(env, staff, body, fb) {
     const toRelease = go.filter((p) => !p.released_at).map((p) => p.id);
     if (toRelease.length) await db.prepare('UPDATE kazi_papers SET released_at = ?3, released_by = ?4, updated_at = ?3 WHERE school_id = ?1 AND id IN (SELECT value FROM json_each(?2))').bind(schoolId, JSON.stringify(toRelease), now, staff.email).run();
     const goCls = new Set(go.map((p) => p.cls));
-    const fam = await familiesOf(db, schoolId, Number(go[0].year));
-    let queued = 0;
-    const all = await papersOf(db, schoolId, round);
-    let more = 0;
-    for (const [msisdn, kids] of fam) {
+    const [fam, all, linkRows] = await Promise.all([
+      familiesOf(db, schoolId, Number(go[0].year)),
+      papersOf(db, schoolId, round),
+      db.prepare("SELECT key, phone, sms_at, sms_cls FROM kazi_links WHERE school_id = ?1 AND round = ?2 AND kind = 'family' AND is_test = 0").bind(schoolId, round).all(),
+    ]);
+    const linkOfPhone = new Map((linkRows.results || []).map((l) => [l.phone, l]));
+    // What each family still needs, worked out in memory from ONE read of the links; then only the next group is written.
+    const work = [];
+    for (const msisdn of [...fam.keys()].sort()) {
+      const kids = fam.get(msisdn);
       if (!kids.some((c) => goCls.has(c.cls))) continue;
-      const link = await upsertLink(db, { schoolId, round, kind: 'family', ref: msisdn, phone: msisdn, children: kids, expiresAt: exp, now });
       const ready = [...new Set(kids.filter((c) => goCls.has(c.cls)).map((c) => c.cls))].sort();
-      if (!link.sms_at) {
-        await queueSms(db, { schoolId, round, kind: 'family', linkKey: link.key, msisdn, text: parentText(schoolId, kids, link.key), now });
-        await db.prepare('UPDATE kazi_links SET sms_at = ?2, sms_cls = ?3 WHERE key = ?1').bind(link.key, now, JSON.stringify(ready)).run();
-        queued++;
-        continue;
-      }
-      // Already told: one more SMS only for a class that became ready since (e.g. a class whose paper came later).
-      const told = announcedOf(link, all);
+      const l = linkOfPhone.get(msisdn);
+      if (!l || !l.sms_at) { work.push({ msisdn, kids, ready, first: true }); continue; }
+      const told = announcedOf(l, all);
       const fresh = ready.filter((c) => !told.has(c));
-      if (!fresh.length) { if (!link.sms_cls) await db.prepare('UPDATE kazi_links SET sms_cls = ?2 WHERE key = ?1').bind(link.key, JSON.stringify([...told].sort())).run(); continue; }
-      await queueSms(db, { schoolId, round, kind: 'family', linkKey: link.key, msisdn, text: parentMoreText(schoolId, kids.filter((c) => fresh.includes(c.cls)), link.key), now, more: fresh.join(',') });
-      await db.prepare('UPDATE kazi_links SET sms_cls = ?2 WHERE key = ?1').bind(link.key, JSON.stringify([...new Set([...told, ...fresh])].sort())).run();
-      queued++; more++;
+      if (fresh.length) work.push({ msisdn, kids, ready, fresh, told });
+      else if (!l.sms_cls) work.push({ msisdn, kids, ready, told, fixOnly: true });
     }
-    return { ok: true, who: 'parents', queued, more, released: toRelease.length };
+    const size = Math.min(FAMILY_GROUP, Math.max(1, Number(body.size) || FAMILY_GROUP));
+    const group = work.slice(0, size);
+    let queued = 0; let more = 0;
+    if (group.length) {
+      const hash = (msisdn) => sha256Hex(`kazi|family|${schoolId}|${round}|${msisdn}`).then((h) => h.slice(0, 32));
+      const upserts = await Promise.all(group.map(async (g) => db.prepare(`INSERT INTO kazi_links (key, school_id, round, kind, ref_hash, owner, name, phone, children, is_test, created_at, updated_at, expires_at)
+        VALUES (?1, ?2, ?3, 'family', ?4, NULL, NULL, ?5, ?6, 0, ?7, ?7, ?8)
+        ON CONFLICT(school_id, round, kind, ref_hash) DO UPDATE SET phone = excluded.phone, children = excluded.children, updated_at = excluded.updated_at, expires_at = MAX(kazi_links.expires_at, excluded.expires_at)
+        RETURNING key, sms_at, sms_cls`).bind(newKey(), schoolId, round, await hash(g.msisdn), g.msisdn, JSON.stringify(g.kids), now, exp)));
+      const got = await db.batch(upserts);
+      const writes = [];
+      for (let i = 0; i < group.length; i++) {
+        const g = group[i]; const link = (got[i] && got[i].results || [])[0];
+        if (!link) continue;
+        if (g.first && !link.sms_at) {
+          writes.push(await outboxStmt(db, { schoolId, round, kind: 'family', linkKey: link.key, msisdn: g.msisdn, text: parentText(schoolId, g.kids, link.key), now }));
+          writes.push(db.prepare('UPDATE kazi_links SET sms_at = ?2, sms_cls = ?3 WHERE key = ?1 AND sms_at IS NULL').bind(link.key, now, JSON.stringify(g.ready)));
+          queued++;
+        } else if (g.fresh) {
+          writes.push(await outboxStmt(db, { schoolId, round, kind: 'family', linkKey: link.key, msisdn: g.msisdn, text: parentMoreText(schoolId, g.kids.filter((c) => g.fresh.includes(c.cls)), link.key), now, more: g.fresh.join(',') }));
+          writes.push(db.prepare('UPDATE kazi_links SET sms_cls = ?2 WHERE key = ?1').bind(link.key, JSON.stringify([...new Set([...g.told, ...g.fresh])].sort())));
+          queued++; more++;
+        } else if (g.fixOnly) {
+          writes.push(db.prepare('UPDATE kazi_links SET sms_cls = ?2 WHERE key = ?1 AND sms_cls IS NULL').bind(link.key, JSON.stringify([...g.told].sort())));
+        }
+      }
+      if (writes.length) await db.batch(writes);
+    }
+    const families = [...fam.values()].filter((kids) => kids.some((c) => goCls.has(c.cls))).length;
+    return { ok: true, who: 'parents', queued, more, released: toRelease.length, done: group.length, left: Math.max(0, work.length - group.length), families };
   }
   throw new HttpError(400, 'BAD_WHO', 'Chagua walimu au wazazi.', 'who must be teachers or parents.');
 }
 
-/** Sends a few queued SMS. Safe to call again and again: each SMS has its own idempotency seed. */
+/** Sends a few queued SMS. Safe to call again and again, also from two places at once (the card and the cron):
+ *  each request first CLAIMS its SMS in one statement (status 'sending'), so no two requests take the same one,
+ *  and each SMS has its own idempotency seed at the gateway. */
 export async function kaziPump(env, schoolId, round, actor, limit = PUMP_BATCH) {
-  const db = env.DB;
-  const { results } = await db.prepare(`SELECT * FROM kazi_outbox WHERE status IN ('pending', 'held') AND tries < 6 ${schoolId ? 'AND school_id = ?1' : ''} ${round ? 'AND round = ?2' : ''}
-    ORDER BY created_at LIMIT ${Number(limit)}`).bind(...[schoolId, round].filter(Boolean)).all();
-  const out = { sent: 0, failed: 0, held: 0, left: 0 };
-  for (const m of results || []) {
+  const db = env.DB; const t0 = Date.now();
+  const where = `(?1 = '' OR school_id = ?1) AND (?2 = '' OR round = ?2)`;
+  const claimed = await db.prepare(`UPDATE kazi_outbox SET status = 'sending', tries = tries + 1, sent_at = ?3
+    WHERE id IN (SELECT id FROM kazi_outbox WHERE ${where} AND tries < 6 AND (status IN ('pending', 'held') OR (status = 'sending' AND sent_at < ?4))
+      ORDER BY created_at, id LIMIT ${Math.max(1, Math.min(50, Number(limit) || PUMP_BATCH))})
+    RETURNING *`).bind(schoolId || '', round || '', t0, t0 - PUMP_LEASE_MS).all();
+  const mine = (claimed.results || []).sort((a, b) => a.created_at - b.created_at || String(a.id).localeCompare(String(b.id)));
+  const out = { sent: 0, failed: 0, held: 0, claimed: mine.length, left: 0 };
+  const back = [];
+  for (const m of mine) {
+    if (Date.now() - t0 > PUMP_BUDGET_MS) { back.push(m.id); continue; }
     let r;
     try {
       r = await sendOneSms(env, { schoolId: m.school_id, msisdn: m.msisdn, text: m.text, ref: `kazi:${m.kind}:${m.link_key}`, seed: `kazi|${m.id}`,
         actor: actor || 'auto:kazi', purpose: 'other', name: m.kind === 'family' ? 'Kazi ya likizo: wazazi' : 'Kazi ya likizo: walimu', refPrefix: 'kazi', perPhoneDay: 6 });
     } catch (e) { r = { held: String(e && e.message || e).slice(0, 80) }; }
     const status = r.held ? 'held' : (r.status === 'sent' || r.status === 'done' || r.status === 'accepted') ? 'sent' : 'failed';
-    out[status === 'sent' ? 'sent' : status === 'held' ? 'held' : 'failed']++;
-    await db.prepare('UPDATE kazi_outbox SET status = ?2, result = ?3, tries = tries + 1, sent_at = ?4 WHERE id = ?1')
-      .bind(m.id, status, String(r.held || r.status || ''), status === 'sent' ? Date.now() : null).run();
+    out[status]++;
+    // A held SMS (no balance, daily limit, gateway unsure) waits without using up its tries.
+    await db.prepare(`UPDATE kazi_outbox SET status = ?2, result = ?3, sent_at = ?4, tries = tries - ?5 WHERE id = ?1 AND status = 'sending'`)
+      .bind(m.id, status, String(r.held || r.status || ''), status === 'sent' ? Date.now() : null, status === 'held' ? 1 : 0).run();
   }
-  const left = await db.prepare(`SELECT COUNT(*) AS n FROM kazi_outbox WHERE status IN ('pending', 'held') AND tries < 6 ${schoolId ? 'AND school_id = ?1' : ''} ${round ? 'AND round = ?2' : ''}`)
-    .bind(...[schoolId, round].filter(Boolean)).first();
-  out.left = Number(left?.n || 0);
+  if (back.length) await db.prepare(`UPDATE kazi_outbox SET status = 'pending', tries = tries - 1, sent_at = NULL WHERE status = 'sending' AND id IN (SELECT value FROM json_each(?1))`).bind(JSON.stringify(back)).run();
+  const { results } = await db.prepare(`SELECT kind, status, tries < 6 AS live, COUNT(*) AS n FROM kazi_outbox WHERE ${where} GROUP BY kind, status, live`).bind(schoolId || '', round || '').all();
+  const tally = (pred) => (results || []).filter(pred).reduce((t, x) => t + Number(x.n), 0);
+  const waiting = (x) => Number(x.live) === 1 && (x.status === 'pending' || x.status === 'held' || x.status === 'sending');
+  out.left = tally(waiting);
+  out.inflight = tally((x) => x.status === 'sending');
+  const fam = (x) => x.kind === 'family';
+  out.family = { total: tally(fam), sent: tally((x) => fam(x) && x.status === 'sent'), failed: tally((x) => fam(x) && x.status === 'failed'),
+    held: tally((x) => fam(x) && x.status === 'held'), waiting: tally((x) => fam(x) && waiting(x)) };
+  out.all = { total: tally(() => true), sent: tally((x) => x.status === 'sent') };
   return out;
 }
 export async function kaziPumpStaff(env, staff, body) {
