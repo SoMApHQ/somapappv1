@@ -73,7 +73,7 @@
     const real = d.papers.filter((p) => !p.test);
     const ready = real.filter((p) => p.status === 'approved' || p.released || p.noAnswer || p.noTeacher).length;
     const noTeacher = real.filter((p) => p.noTeacher); const two = real.filter((p) => p.twoTeachers);
-    const pending = (d.outbox || []).filter((o) => o.status === 'pending' || o.status === 'held').reduce((t, o) => t + o.n, 0);
+    const pending = (d.outbox || []).filter((o) => o.status === 'pending' || o.status === 'held' || o.status === 'sending').reduce((t, o) => t + o.n, 0);
     el.innerHTML = `
 <div class="kz-head"><h2><i class="fas fa-book-open" style="color:#1d4291"></i> Kazi ya likizo</h2>
   ${d.rounds.length > 1 ? `<select id="kzRound">${d.rounds.map((r) => `<option value="${esc(r.round)}"${r.round === d.round ? ' selected' : ''}>${esc(r.round)}</option>`).join('')}</select>` : `<span class="muted">${esc(d.round)}</span>`}</div>
@@ -111,6 +111,7 @@ ${d.papers.map((p) => { const s = p.noAnswer && p.status === 'waiting' ? ['Mwali
   <div class="kz-btns"><input id="kzPhone" inputmode="tel" placeholder="Namba ya majaribio" style="max-width:200px"><button class="kz-btn" data-act="test">Tuma jaribio</button></div></details>
 <details><summary>Mfano wa ujumbe</summary><div class="kz-ex">${esc(d.examples.teacher)}</div><div class="kz-ex">${esc(d.examples.parent)}</div><div class="kz-ex">${esc(d.examples.parents)}</div></details>
 <div class="kz-bad" id="kzErr" hidden></div>`;
+    paintProgress();
   }
 
   function showErr(msg) { const e = document.getElementById('kzErr'); if (e) { e.className = 'kz-bad'; e.hidden = !msg; e.textContent = msg || ''; } }
@@ -127,14 +128,51 @@ ${d.papers.map((p) => { const s = p.noAnswer && p.status === 'waiting' ? ['Mwali
     }
   }
 
-  async function pumpAll(label) {
-    for (let i = 0; i < 60; i++) {
-      const r = await ctx.svc.kaziPump(ctx.schoolId, round);
-      showErr(''); const el = document.getElementById('kzErr');
-      if (el) { el.hidden = false; el.className = 'kz-warn'; el.textContent = `${label}: zimetumwa ${r.sent}, zimeshindwa ${r.failed}, zimesimama ${r.held}, zimebaki ${r.left}`; }
-      if (!r.left || (!r.sent && !r.failed)) return r;
+  // Progress stays on screen, also when "Onyesha upya" draws the card again while it is sending.
+  let progress = null; // { text, cls }
+  function say(text, cls) { progress = text ? { text, cls: cls || 'kz-warn' } : null; paintProgress(); }
+  function paintProgress() {
+    const el = document.getElementById('kzErr'); if (!el || !progress) return;
+    el.hidden = false; el.className = progress.cls; el.textContent = progress.text;
+  }
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // A slow network or a request that took too long is not the end: wait a little and go on (each step is safe to repeat).
+  const passing = (err) => !err || !err.status || err.status === 0 || err.status === 408 || err.status === 429 || err.status >= 500;
+  async function again(step, what) {
+    for (let fails = 0; ; fails++) {
+      try { return await step(); } catch (err) {
+        if (!passing(err) || fails >= 30) throw err;
+        const wait = Math.min(4000 + fails * 2000, 20000);
+        say(`${what} Mtandao umesita; ninaendelea baada ya sekunde ${Math.round(wait / 1000)}...`);
+        await sleep(wait);
+      }
     }
-    return null;
+  }
+  const sentLine = (r) => { const f = r.family && r.family.total ? r.family : null;
+    const base = f ? `Zimetumwa ${num(f.sent)} kati ya ${num(f.total)}` : `Zimetumwa ${num(r.all ? r.all.sent : r.sent)} kati ya ${num(r.all ? r.all.total : 0)}`;
+    return base + (f && f.failed ? `, zimeshindwa ${num(f.failed)}` : '') + (f && f.held ? `, zinasubiri salio/kibali ${num(f.held)}` : ''); };
+  async function pumpAll() {
+    let idle = 0; let r = null;
+    for (;;) {
+      r = await again(() => ctx.svc.kaziPump(ctx.schoolId, round), r ? sentLine(r) + '.' : 'Inatuma.');
+      if (!r.left) { say(sentLine(r) + '. Zote zimetumwa ✓', 'kz-warn'); return r; }
+      say(sentLine(r) + `. Inaendelea (zimebaki ${num(r.left)})...`);
+      if (r.sent || r.failed) { idle = 0; continue; }
+      // Nothing went: either another page or the timer is sending these right now, or they wait for balance/limit.
+      if (r.inflight && idle++ < 30) { await sleep(8000); continue; }
+      say(sentLine(r) + `. Zimebaki ${num(r.left)}: zinasubiri (salio, kikomo cha siku, au mtandao wa SMS). Bonyeza "Endelea kutuma" baadaye.`, 'kz-bad');
+      return r;
+    }
+  }
+  async function prepareParents() {
+    let queued = 0; let done = 0; let r = null;
+    for (let i = 0; i < 500; i++) {
+      r = await again(() => ctx.svc.kaziSend(ctx.schoolId, { round, who: 'parents', confirm: true }), `Inaandaa familia: ${num(done)} tayari.`);
+      queued += r.queued || 0; done += r.done || 0;
+      say(`Inaandaa familia: ${num(done)} tayari${r.left ? `, zimebaki ${num(r.left)}` : ''}...`);
+      if (!r.left || !r.done) break;
+    }
+    return { queued };
   }
 
   // The school office page (all papers as the teachers see them; change an answer or a note) and the read-only review link.
@@ -156,6 +194,7 @@ ${d.papers.map((p) => { const s = p.noAnswer && p.status === 'waiting' ? ['Mwali
     b.disabled = true;
     try {
       const r = await ctx.svc.kaziOfficeLink(ctx.schoolId, round, 'review');
+      if (!busy) progress = null;
       let copied = false;
       try { await navigator.clipboard.writeText(r.url); copied = true; } catch (_) {}
       const el = document.getElementById('kzErr');
@@ -171,9 +210,10 @@ ${d.papers.map((p) => { const s = p.noAnswer && p.status === 'waiting' ? ['Mwali
   }
 
   async function onClick(ev) {
-    const b = ev.target.closest('[data-act]'); if (!b || busy) return;
+    const b = ev.target.closest('[data-act]'); if (!b) return;
     const act = b.dataset.act;
-    if (act === 'reload') return load();
+    if (act === 'reload') return load(); // always works, also while sending or after an error
+    if (busy) return;
     if (act === 'look') return openOffice(b.dataset.id, 'p');
     if (act === 'sample') return openOffice(b.dataset.id, 'pdf');
     if (act === 'review') return reviewLink(b);
@@ -184,11 +224,12 @@ ${d.papers.map((p) => { const s = p.noAnswer && p.status === 'waiting' ? ['Mwali
         const ex = act === 'teachers' ? data.examples.teacher : data.examples.parent;
         const html = `<p>SMS <b>${num(n)}</b> (kila moja sehemu 1). Salio: <b>${num(data.balance)}</b> SMS.</p>${n > data.balance ? '<p class="kz-flag">Salio halitoshi: zitakazobaki zitasubiri hadi uongeze salio.</p>' : ''}${data.night ? '<p class="kz-flag">Sasa ni usiku. Ni bora kusubiri asubuhi.</p>' : ''}<p>Mfano:</p><div class="kz-ex" style="font-family:monospace;font-size:12px;background:#f6f7fb;border-radius:8px;padding:8px;white-space:pre-wrap">${esc(ex)}</div><p class="muted">${act === 'teachers' ? 'Mwalimu asipojibu, SMS ya pili inaenda yenyewe baada ya saa ' + esc(data.settings.reminderHours) + ' (si usiku).' : 'Kila familia inapata SMS moja tu, hata ukibonyeza tena.'}</p>`;
         if (!(await confirmBox(act === 'teachers' ? 'Tuma kwa walimu' : 'Tuma kwa wazazi', html, 'Tuma sasa'))) return;
-        const r = await ctx.svc.kaziSend(ctx.schoolId, { round, who: act, confirm: true });
-        await pumpAll(act === 'teachers' ? `Walimu ${r.queued}` : `Familia ${r.queued}`);
+        if (act === 'teachers') await ctx.svc.kaziSend(ctx.schoolId, { round, who: act, confirm: true });
+        else await prepareParents();
+        await pumpAll();
         await load();
       } else if (act === 'pump') {
-        await pumpAll('Zinatumwa'); await load();
+        await pumpAll(); await load();
       } else if (act === 'save') {
         const settings = { opensAt: fromDate(document.getElementById('kzOpen').value, false), closesAt: fromDate(document.getElementById('kzClose').value, true),
           showAnswers: document.getElementById('kzShow').value, reminderHours: Number(document.getElementById('kzRem').value), stopped: document.getElementById('kzStop').checked };
@@ -199,12 +240,15 @@ ${d.papers.map((p) => { const s = p.noAnswer && p.status === 'waiting' ? ['Mwali
         const phone = document.getElementById('kzPhone').value.trim();
         if (!picked.size) { showErr('Chagua kazi kwanza (kisanduku cha kushoto kwenye jedwali).'); return; }
         const r = await ctx.svc.kaziTest(ctx.schoolId, { round, papers: [...picked], phone });
-        showErr(''); const el = document.getElementById('kzErr'); el.hidden = false; el.className = 'kz-warn';
+        progress = null; showErr(''); const el = document.getElementById('kzErr'); el.hidden = false; el.className = 'kz-warn';
         el.textContent = `Jaribio limetumwa: SMS ${r.sms.sent} (zimeshindwa ${r.sms.failed}, zimesimama ${r.sms.held}).`;
       }
     } catch (err) {
-      showErr(err && err.message || String(err));
-    } finally { busy = false; b.disabled = false; }
+      say((progress ? progress.text.replace(/ Inaendelea.*$|\.\.\.$/, '') + ' ' : '') + (err && err.message || String(err)) + ' Bonyeza "Endelea kutuma" kuendelea.', 'kz-bad');
+    } finally {
+      busy = false; b.disabled = false;
+      if (act === 'parents' || act === 'teachers' || act === 'pump') load(); // the counts and "Endelea kutuma" show what is left
+    }
   }
 
   function mount(c) {

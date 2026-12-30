@@ -465,3 +465,57 @@ test('office link: every paper with answers and notes, may correct, never approv
   w.env.DB.sqlite.prepare('UPDATE kazi_links SET expires_at = ? WHERE key = ?').run(Date.now() - 1, rk);
   assert.equal((await pub(w, 'GET', `/kazi/t?k=${rk}`)).status, 404, 'ended');
 });
+
+test('400 families: prepared 40 a request, sent 4 a request, three pumps at once, a dead request taken again: every family exactly one SMS', async () => {
+  const w = await world();
+  const r0 = await call(worker, w, 'POST', '/hq/wallet/adjust', { email: HQ, body: { schoolId: SOC, bucket: 'test', units: 1000, note: 'test' } });
+  assert.equal(r0.status, 200, JSON.stringify(r0.data));
+  w.env.DB.sqlite.exec("UPDATE kazi_papers SET status = 'approved'");
+  const now = Date.now();
+  const snap = w.env.DB.sqlite.prepare("INSERT INTO st_snapshots (school_id, year, student_id, data, made_at, brief) VALUES (?, 2026, ?, '{}', ?, ?)");
+  for (let i = 0; i < 400; i++) {
+    const phone = '2557150' + String(i).padStart(5, '0');
+    snap.run(SOC, 'B' + i, now, JSON.stringify({ name: 'MTOTO JARIBIO', fullName: 'MTOTO JARIBIO', cls: ['Class 3', 'Class 4', 'Class 6'][i % 3], phones: [phone] }));
+    if (i % 50 === 0) snap.run(SOC, 'C' + i, now, JSON.stringify({ name: 'NDUGU JARIBIO', fullName: 'NDUGU JARIBIO', cls: 'Class 6', phones: [phone] })); // two children, one family
+  }
+  const famTotal = 400 + 3; // the 3 families of world()
+  // "Tuma kwa wazazi": the card repeats until nothing is left; no request does more than 40 families.
+  let calls = 0; let queued = 0; let r;
+  do {
+    r = await admin(w, 'POST', '/kazi/send', { who: 'parents', confirm: true });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.ok(r.data.done <= 40, 'a group is 40 at most');
+    queued += r.data.queued; calls++;
+  } while (r.data.left && calls < 50);
+  assert.equal(r.data.left, 0);
+  assert.equal(calls, Math.ceil(famTotal / 40));
+  assert.equal(queued, famTotal);
+  assert.equal(r.data.families, famTotal);
+  r = await admin(w, 'POST', '/kazi/send', { who: 'parents', confirm: true });
+  assert.equal(r.data.queued, 0, 'pressed again: nothing new');
+  assert.equal(w.env.DB.one("SELECT COUNT(*) AS n FROM kazi_outbox WHERE kind = 'family'").n, famTotal);
+  assert.equal(w.env.DB.one("SELECT COUNT(DISTINCT msisdn) AS n FROM kazi_outbox WHERE kind = 'family'").n, famTotal);
+
+  // Three pumps at the same time (two pages and the timer): each claims its own 4.
+  let rounds = 0; let last;
+  for (;;) {
+    const rs = await Promise.all([1, 2, 3].map(() => admin(w, 'POST', '/kazi/pump', {})));
+    for (const x of rs) { assert.equal(x.status, 200, JSON.stringify(x.data)); assert.ok(x.data.claimed <= 4); last = x.data; }
+    if (rs.every((x) => !x.data.left)) break;
+    assert.ok(++rounds < 100, 'pumping ends');
+  }
+  assert.equal(last.family.total, famTotal); assert.equal(last.family.sent, famTotal); assert.equal(last.family.waiting, 0);
+  const fam = w.sent.filter((m) => /kazi\/\?k=/.test(m.text));
+  assert.equal(fam.length, famTotal, 'one SMS per family');
+  assert.equal(new Set(fam.map((m) => String(m.to))).size, famTotal, 'nobody twice');
+
+  // A request that died after the gateway took its SMS (rows still 'sending'): taken again after the lease, never sent twice.
+  w.env.DB.sqlite.exec("UPDATE kazi_outbox SET status = 'sending', sent_at = 1 WHERE rowid IN (SELECT rowid FROM kazi_outbox WHERE kind = 'family' LIMIT 3)");
+  const p = await admin(w, 'POST', '/kazi/pump', {});
+  assert.equal(p.data.claimed, 3); assert.equal(p.data.sent, 3); assert.equal(p.data.left, 0);
+  assert.equal(w.sent.filter((m) => /kazi\/\?k=/.test(m.text)).length, famTotal, 'still one SMS per family');
+  // A fresh 'sending' row (another request is busy with it) is left alone.
+  w.env.DB.sqlite.exec(`UPDATE kazi_outbox SET status = 'sending', sent_at = ${Date.now()} WHERE rowid IN (SELECT rowid FROM kazi_outbox WHERE kind = 'family' LIMIT 1)`);
+  const q = await admin(w, 'POST', '/kazi/pump', {});
+  assert.equal(q.data.claimed, 0); assert.equal(q.data.inflight, 1); assert.equal(q.data.left, 1);
+});

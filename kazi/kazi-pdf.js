@@ -71,8 +71,12 @@
     return { url: jpeg ? c.toDataURL('image/jpeg', 0.82) : c.toDataURL('image/png'), type: jpeg ? 'JPEG' : 'PNG', w: w, h: h };
   }
   /** A figure as { url, w, h } (PNG data URL), or null. SVG is drawn sharp at 3x; school pictures come from the Worker. */
+  var picCache = {};
   function picture(v, picUrl) {
     if (!v) return Promise.resolve(null);
+    return picCache[v] || (picCache[v] = picture1(v, picUrl));
+  }
+  function picture1(v, picUrl) {
     if (/^\s*<svg[\s>]/i.test(v)) {
       var svg = /xmlns=/.test(v) ? v : v.replace(/<svg/i, '<svg xmlns="http://www.w3.org/2000/svg"');
       return loadImg('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg)).then(function (im) { return im ? toPng(im, 1400) : null; });
@@ -272,13 +276,18 @@
     paper.questions.forEach(function (q) {
       var it = byN[q.n] || null;
       var given = r ? givenText(q.input, it ? it.given : (o.answers || {})[q.n]) : '';
-      if (q.section && q.section !== lastSection) {
-        lastSection = q.section; need(12);
-        y += 1.5; font('b', 9.5, GOLD); doc.text(T(q.section).toUpperCase(), M, y + 4); stroke(GOLD2); doc.setLineWidth(0.3); doc.line(M, y + 5.6, PW - M, y + 5.6); y += 8;
-      }
+      // a section heading never stays alone at the foot of a page: it goes with what follows it
+      var heading = q.section && q.section !== lastSection ? q.section : null;
+      if (heading) lastSection = heading;
+      var drawHeading = function (after) {
+        if (!heading) return;
+        need(9.5 + after);
+        y += 1.5; font('b', 9.5, GOLD); doc.text(T(heading).toUpperCase(), M, y + 4); stroke(GOLD2); doc.setLineWidth(0.3); doc.line(M, y + 5.6, PW - M, y + 5.6); y += 8;
+        heading = null;
+      };
       if (q.passage && q.passage !== lastPassage) {
         lastPassage = q.passage;
-        var pl = layout(q.passage, BASE - 0.5, CW - 8, 'n'); need(Math.min(pl.h + 6, 60));
+        var pl = layout(q.passage, BASE - 0.5, CW - 8, 'n'); drawHeading(Math.min(pl.h + 6, 60)); need(Math.min(pl.h + 6, 60));
         fill(CREAM); stroke(LINE); doc.roundedRect(M, y, CW, pl.h + 5, 2, 2, 'FD'); draw(pl, M + 4, y + 2.5, INK); y += pl.h + 8;
       }
       var ql = layout(q.text, BASE, QW, 'b');
@@ -289,39 +298,52 @@
       if (!blank && q.input.type !== 'choice') ansL = layout('Answer: ' + (given || '(no answer)'), BASE, QW - 4, 'n');
       var learnL = it && it.learn ? layout('Learn: ' + it.learn, BASE - 1, QW - 8, 'i') : null;
       var corrL = it && it.answer && !it.correct ? layout('Correct answer: ' + it.answer, BASE - 1, QW - 8, 'b') : null;
-      // options layout
-      var opts = q.input.type === 'choice' ? (q.input.options || []) : [];
-      var optPics = opts.some(function (x) { return x.__pic; });
-      var optRows = [];
-      if (opts.length) {
-        if (optPics) optRows = [{ pics: true, h: young ? 44 : 38 }];
-        else {
-          var colsN = opts.every(function (x) { return T(x.text || '').length <= 18; }) ? Math.min(4, opts.length) : 1;
-          for (var i = 0; i < opts.length; i += colsN) {
-            var row = opts.slice(i, i + colsN).map(function (x) { return layout(x.key + '.  ' + (x.text || ''), BASE - 0.5, QW / colsN - 9, 'n'); });
-            optRows.push({ cols: colsN, items: opts.slice(i, i + colsN), L: row, h: Math.max.apply(null, row.map(function (l) { return l.h; })) + 1.5 });
-          }
-        }
+      // option groups: a choice question has one; a question with parts shows its choices too
+      // (once, under "Choices", when every part has the same choices, as in a matching question)
+      var sig = function (os) { return JSON.stringify((os || []).map(function (x) { return [x.key, x.text || '', x.picture || '']; })); };
+      var groups = [];
+      if (q.input.type === 'choice') groups.push({ label: null, opts: q.input.options || [], chosen: blank || !it ? null : it.given });
+      else if (q.input.type === 'parts') {
+        var cps = (q.input.parts || []).filter(function (p) { return p.type === 'choice'; });
+        var shared = cps.length > 1 && cps.length === q.input.parts.length && cps.every(function (p) { return sig(p.options) === sig(cps[0].options); });
+        if (shared) groups.push({ label: 'Choices:', opts: cps[0].options || [], chosen: null });
+        else (q.input.parts || []).forEach(function (p, pi) {
+          if (p.type === 'choice') groups.push({ label: p.label || '(' + String.fromCharCode(97 + pi) + ')', opts: p.options || [], chosen: blank || !it || !Array.isArray(it.given) ? null : it.given[pi] });
+        });
       }
+      groups.forEach(function (g) {
+        g.pics = g.opts.some(function (x) { return x.__pic; });
+        g.rows = []; g.h = 0;
+        if (g.label) { g.labelL = layout(g.label, BASE - 1, QW - 4, 'b'); g.h += g.labelL.h + 0.5; }
+        if (g.pics) { g.h += young ? 44 : 38; return; }
+        var colsN = g.opts.every(function (x) { return T(x.text || '').length <= 18; }) ? Math.min(4, g.opts.length) : 1;
+        for (var i = 0; i < g.opts.length; i += colsN) {
+          var row = g.opts.slice(i, i + colsN).map(function (x) { return layout(x.key + '.  ' + (x.text || ''), BASE - 0.5, QW / colsN - 9, 'n'); });
+          var rh = Math.max.apply(null, row.map(function (l) { return l.h; })) + 1.5;
+          g.rows.push({ cols: colsN, items: g.opts.slice(i, i + colsN), L: row, h: rh }); g.h += rh;
+        }
+      });
       var blankLines = blank && q.input.type !== 'choice' ? (q.input.type === 'parts' ? (q.input.parts || []).length : (q.needsWorking || q.marks > 1 ? 2 : 1)) : 0;
-      var h = ql.h + (fig ? figH + 3 : 0) + optRows.reduce(function (a, rr) { return a + rr.h; }, 0) + (ansL ? ansL.h + 1.5 : 0) + blankLines * 8 +
+      var h = ql.h + (fig ? figH + 3 : 0) + groups.reduce(function (a, g) { return a + g.h; }, 0) + (ansL ? ansL.h + 1.5 : 0) + blankLines * 8 +
         (learnL ? learnL.h + 4 : 0) + (corrL ? corrL.h + 1 : 0) + 4;
+      drawHeading(Math.min(h, BOTTOM - M - 20));
       need(Math.min(h, BOTTOM - M - 10));
       var top = y;
       // number
       font('b', BASE, NAVY); doc.text(q.n + '.', M, y + lh(BASE) * 0.74);
       y = draw(ql, QX, y, INK);
       if (fig) { y += 1.5; need(figH + 2); doc.addImage(fig.url, fig.type, QX + 2, y, figW, figH, undefined, 'FAST'); y += figH + 1.5; }
-      // options
-      optRows.forEach(function (rr) {
-        if (rr.pics) {
-          var n = opts.length, w = Math.min(young ? 34 : 28, (QW - 4) / n - 3);
+      // options, with letters (and pictures); the child's choice ringed in red
+      groups.forEach(function (g) {
+        if (g.labelL) { need(g.labelL.h + 4); y = draw(g.labelL, QX + 2, y + 0.5, NAVY); }
+        if (g.pics) {
+          var opts = g.opts, n = opts.length, w = Math.min(young ? 34 : 28, (QW - 4) / n - 3);
           var size = function (x) { if (!x.__pic) return [w, 0]; var r0 = x.__pic.h / x.__pic.w; return r0 > 1 ? [w / r0, w] : [w, w * r0]; };
           var ph = Math.max.apply(null, opts.map(function (x) { return size(x)[1]; }));
           need(ph + 10);
-          opts.forEach(function (x, k) {
-            var xx = QX + 2 + k * (w + 4);
-            var chosen = !blank && it && String(it.given) === String(x.key);
+          opts.forEach(function (x, kk) {
+            var xx = QX + 2 + kk * (w + 4);
+            var chosen = g.chosen != null && String(g.chosen) === String(x.key);
             var sz = size(x);
             if (x.__pic) doc.addImage(x.__pic.url, x.__pic.type, xx + (w - sz[0]) / 2, y + 1.5 + (ph - sz[1]) / 2, sz[0], sz[1], undefined, 'FAST');
             stroke(chosen ? RED : LINE); doc.setLineWidth(chosen ? 0.6 : 0.25); doc.roundedRect(xx - 1, y, w + 2, ph + 8.5, 1.5, 1.5, 'S');
@@ -329,15 +351,17 @@
           });
           y += ph + 10.5; return;
         }
-        need(rr.h);
-        rr.items.forEach(function (x, k) {
-          var xx = QX + 2 + k * (QW / rr.cols);
-          var chosen = !blank && it && String(it.given) === String(x.key);
-          stroke(chosen ? RED : MUTED); doc.setLineWidth(chosen ? 0.55 : 0.25);
-          doc.circle(xx + 1.6, y + lh(BASE - 0.5) * 0.55, 1.9, 'S');
-          draw(rr.L[k], xx + 5, y, chosen ? RED : INK);
+        g.rows.forEach(function (rr) {
+          need(rr.h);
+          rr.items.forEach(function (x, kk) {
+            var xx = QX + 2 + kk * (QW / rr.cols);
+            var chosen = g.chosen != null && String(g.chosen) === String(x.key);
+            stroke(chosen ? RED : MUTED); doc.setLineWidth(chosen ? 0.55 : 0.25);
+            doc.circle(xx + 1.6, y + lh(BASE - 0.5) * 0.55, 1.9, 'S');
+            draw(rr.L[kk], xx + 5, y, chosen ? RED : INK);
+          });
+          y += rr.h;
         });
-        y += rr.h;
       });
       if (!blank && q.input.type === 'choice' && !given) { font('i', BASE - 1, RED); doc.text('No answer chosen.', QX + 2, y + 3.5); y += 5; }
       if (ansL) { y += 0.5; y = draw(ansL, QX + 2, y, RED) + 1; }
@@ -404,7 +428,9 @@
     var jobs = [];
     paper.questions.forEach(function (q) {
       if (q.figure) jobs.push(picture(q.figure, o.picUrl).then(function (p) { q.__pic = p; }));
-      ((q.input && q.input.options) || []).forEach(function (x) { if (x.picture) jobs.push(picture(x.picture, o.picUrl).then(function (p) { x.__pic = p; })); });
+      [q.input || {}].concat((q.input && q.input.parts) || []).forEach(function (inp) {
+        (inp.options || []).forEach(function (x) { if (x.picture) jobs.push(picture(x.picture, o.picUrl).then(function (p) { x.__pic = p; })); });
+      });
     });
     var crest = loadImg(BASE + 'crest/' + encodeURIComponent(o.schoolId || '') + '.jpg').then(function (im) { return im ? toPng(im, 360, true, 0.03) : null; });
     var logo = Promise.resolve(null);
