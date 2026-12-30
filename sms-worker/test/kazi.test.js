@@ -302,3 +302,22 @@ test('full test: only a test phone; copies go to that phone; approval opens the 
   const real = await call(worker, w, 'GET', `/kazi/admin?school=${SOC}&round=${ROUND}`, { email: ADMIN });
   assert.equal(real.data.papers.find((p) => p.id === 'p-c3-math').status, 'draft', 'the real paper is untouched');
 });
+
+test('a list typed without spaces is still marked as a list', async () => {
+  const w = await world();
+  const p = JSON.parse(w.env.DB.one("SELECT paper FROM kazi_papers WHERE id = 'p-c4-sci'").paper);
+  p.questions.push({ n: 6, section: 'Expanded', text: 'Write 3470 in expanded form', marks: 2, input: { type: 'list', answer: [3000, 400, 70] }, scheme: '3000, 400, 70', source: 'invented' });
+  w.env.DB.sqlite.prepare("UPDATE kazi_papers SET paper = ? WHERE id = 'p-c4-sci'").run(JSON.stringify(p));
+  await admin(w, 'POST', '/kazi/send', { who: 'parents', confirm: true });
+  const fk = linkOf(w, 'family', '255713000004');
+  const s = await pub(w, 'POST', '/kazi/c/send', { k: fk, studentId: 'S4', paperId: 'p-c4-sci', answers: { ...RIGHT, 6: '3000,400,70' } });
+  assert.equal(s.data.result.score, 12);
+});
+
+test('the card opens the newest round when none is named', async () => {
+  const w = await world();
+  const r = await call(worker, w, 'GET', `/kazi/admin?school=${SOC}`, { email: ADMIN });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.round, ROUND);
+  assert.deepEqual(r.data.rounds.map((x) => x.round), [ROUND]);
+});

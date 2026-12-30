@@ -1,0 +1,185 @@
+/* "Kazi ya likizo" card in the Mawasiliano hub (smshtml/sms.html). School admin or HQ only.
+ * Papers per class and subject with their teacher, status and progress; settings (open day, close day,
+ * when answers show, second-SMS delay, stop switch); "Tuma kwa walimu" and "Tuma kwa wazazi".
+ * Each button shows the SMS count, the balance and an example before anything is sent. Nothing is sent
+ * without a press, except the Worker's second SMS to a teacher (never at night).
+ */
+(function () {
+  'use strict';
+  const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const num = (n) => Number(n || 0).toLocaleString('en-US');
+  const EAT = 3 * 3600 * 1000;
+  const pad = (n) => String(n).padStart(2, '0');
+  const toDate = (ms) => { if (!ms) return ''; const d = new Date(Number(ms) + EAT); return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`; };
+  const fromDate = (v, endOfDay) => { const m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(String(v || '')); return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], endOfDay ? 23 : 0, endOfDay ? 59 : 0) - EAT : 0; };
+  const STATUS = { draft: ['Haijatumwa kwa mwalimu', ''], waiting: ['Kwa mwalimu', 'warn'], approved: ['Imeidhinishwa', 'ok'], returned: ['Imerudishwa', 'bad'] };
+  let ctx = null; let data = null; let busy = false; let round = '';
+  const picked = new Set();
+
+  function css() {
+    if (document.getElementById('kaziCss')) return;
+    const st = document.createElement('style'); st.id = 'kaziCss';
+    st.textContent = `
+#kaziCard{border-color:#1d4291;background:linear-gradient(180deg,rgba(29,66,145,.07),transparent 60%),var(--card)}
+#kaziCard .kz-head{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center}
+#kaziCard .kz-head h2{margin:0}
+#kaziCard .kz-facts{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}
+#kaziCard .kz-fact{border:1px solid var(--line);border-radius:999px;padding:3px 10px;font-size:12.5px;color:var(--muted)}
+#kaziCard .kz-fact b{color:var(--ink)}
+#kaziCard .kz-warn{background:#fff7e6;border:1px solid #f3d48b;border-radius:10px;padding:8px 10px;font-size:13px;margin:8px 0}
+#kaziCard .kz-bad{background:#fdecea;border:1px solid #f3b4ad;color:#b42318;border-radius:10px;padding:8px 10px;font-size:13px;margin:8px 0}
+#kaziCard .kz-btns{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+#kaziCard .kz-btn{border:1px solid var(--line);background:var(--card);border-radius:10px;padding:10px 14px;font-weight:700;cursor:pointer;color:var(--ink)}
+#kaziCard .kz-btn.main{background:#13306b;color:#fff;border-color:#13306b}
+#kaziCard .kz-btn:disabled{opacity:.5;cursor:not-allowed}
+#kaziCard .kz-tbl{width:100%;border-collapse:collapse;font-size:13px;margin-top:6px}
+#kaziCard .kz-tbl th{text-align:left;color:var(--muted);font-weight:600;border-bottom:1px solid var(--line);padding:6px 4px;white-space:nowrap}
+#kaziCard .kz-tbl td{border-bottom:1px dashed var(--line);padding:7px 4px;vertical-align:top}
+#kaziCard .kz-wrap{overflow-x:auto}
+#kaziCard .kz-chip{display:inline-block;border-radius:999px;padding:2px 8px;font-size:11.5px;font-weight:700;background:#eef0f6;white-space:nowrap}
+#kaziCard .kz-chip.ok{background:#e3f4ec;color:#13795b}#kaziCard .kz-chip.warn{background:#fff4d6;color:#8a6412}#kaziCard .kz-chip.bad{background:#fdecea;color:#b42318}
+#kaziCard .kz-flag{color:#b42318;font-weight:700}
+#kaziCard .kz-set{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin-top:8px}
+#kaziCard .kz-set label{font-size:12.5px;color:var(--muted);display:flex;flex-direction:column;gap:3px}
+#kaziCard .kz-sw{display:flex;align-items:center;gap:8px;font-weight:700}
+#kaziCard details{margin-top:10px}#kaziCard summary{cursor:pointer;font-weight:700}
+#kaziCard .kz-ex{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;background:#f6f7fb;border-radius:8px;padding:8px;margin-top:6px;white-space:pre-wrap;word-break:break-word}
+#kaziModal{position:fixed;inset:0;background:rgba(10,26,63,.45);display:flex;align-items:center;justify-content:center;z-index:9999;padding:14px}
+#kaziModal .box{background:#fff;color:#18213a;border-radius:16px;max-width:520px;width:100%;padding:18px;box-shadow:0 20px 60px rgba(0,0,0,.3)}
+#kaziModal h3{margin:0 0 8px}#kaziModal .row{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}
+#kaziModal button{border-radius:10px;padding:10px 14px;font-weight:700;border:1px solid #ddd;background:#fff;cursor:pointer}
+#kaziModal button.go{background:#13306b;color:#fff;border-color:#13306b}`;
+    document.head.appendChild(st);
+  }
+
+  function confirmBox(title, html, okText) {
+    return new Promise((resolve) => {
+      const m = document.createElement('div'); m.id = 'kaziModal';
+      m.innerHTML = `<div class="box" role="dialog" aria-modal="true"><h3>${esc(title)}</h3>${html}<div class="row"><button type="button" data-no>Acha</button><button type="button" class="go" data-yes>${esc(okText)}</button></div></div>`;
+      document.body.appendChild(m);
+      const done = (v) => { m.remove(); resolve(v); };
+      m.querySelector('[data-no]').onclick = () => done(false);
+      m.querySelector('[data-yes]').onclick = () => done(true);
+      m.onclick = (e) => { if (e.target === m) done(false); };
+    });
+  }
+
+  function render() {
+    const el = document.getElementById('kaziCard'); if (!el) return;
+    if (!data || !data.round) { el.innerHTML = '<h2><i class="fas fa-book-open" style="color:#1d4291"></i> Kazi ya likizo</h2><div class="muted">Hakuna kazi zilizopakiwa bado.</div>'; return; }
+    const d = data; const st = d.settings;
+    const real = d.papers.filter((p) => !p.test);
+    const ready = real.filter((p) => p.status === 'approved' || p.released || p.noAnswer || p.noTeacher).length;
+    const noTeacher = real.filter((p) => p.noTeacher); const two = real.filter((p) => p.twoTeachers);
+    const pending = (d.outbox || []).filter((o) => o.status === 'pending' || o.status === 'held').reduce((t, o) => t + o.n, 0);
+    el.innerHTML = `
+<div class="kz-head"><h2><i class="fas fa-book-open" style="color:#1d4291"></i> Kazi ya likizo</h2>
+  ${d.rounds.length > 1 ? `<select id="kzRound">${d.rounds.map((r) => `<option value="${esc(r.round)}"${r.round === d.round ? ' selected' : ''}>${esc(r.round)}</option>`).join('')}</select>` : `<span class="muted">${esc(d.round)}</span>`}</div>
+<div class="kz-facts">
+  <span class="kz-fact">Kazi <b>${real.length}</b></span><span class="kz-fact">Tayari kwa wazazi <b>${ready}</b></span>
+  <span class="kz-fact">Familia <b>${num(d.families.sent)}</b> / ${num(d.families.total)} zimetumiwa</span>
+  <span class="kz-fact">Salio <b>${num(d.balance)}</b> SMS</span>${pending ? `<span class="kz-fact">Zinasubiri kutumwa <b>${pending}</b></span>` : ''}</div>
+${st.stopped ? '<div class="kz-bad"><b>Swichi ya kusimamisha iko ON:</b> watoto hawawezi kufungua kazi, na hakuna SMS inayotumwa.</div>' : ''}
+${d.night ? '<div class="kz-warn">🌙 Sasa ni usiku (20:30 hadi 07:00). Ukibonyeza, SMS zitaenda sasa hivi; ni bora kusubiri asubuhi.</div>' : ''}
+${noTeacher.length ? `<div class="kz-warn">Hakuna mwalimu: ${noTeacher.map((p) => esc(p.cls + ' ' + p.subject)).join(', ')}. Hizi zitaenda kwa wazazi ukibonyeza "Tuma kwa wazazi".</div>` : ''}
+${two.length ? `<div class="kz-warn">Walimu wawili: ${two.map((p) => esc(p.cls + ' ' + p.subject)).join(', ')}. Wote wanapata kiungo; yeyote anaweza kuidhinisha.</div>` : ''}
+<div class="kz-btns">
+  <button class="kz-btn main" data-act="teachers" ${d.teachersToSendNow && !st.stopped ? '' : 'disabled'}>Tuma kwa walimu (${d.teachersToSendNow})</button>
+  <button class="kz-btn main" data-act="parents" ${d.families.toSendNow && !st.stopped ? '' : 'disabled'}>Tuma kwa wazazi (${d.families.toSendNow})</button>
+  ${pending ? '<button class="kz-btn" data-act="pump">Endelea kutuma</button>' : ''}
+  <button class="kz-btn" data-act="reload">Onyesha upya</button></div>
+<div class="kz-wrap"><table class="kz-tbl"><thead><tr><th></th><th>Darasa · Somo</th><th>Mwalimu</th><th>Hali</th><th>Wazazi</th><th>Wamefungua</th><th>Wamemaliza</th><th>Wastani</th></tr></thead><tbody>
+${d.papers.map((p) => { const s = p.noAnswer && p.status === 'waiting' ? ['Mwalimu hajajibu', 'bad'] : STATUS[p.status] || [p.status, ''];
+  return `<tr><td><input type="checkbox" data-pick="${esc(p.id)}"${picked.has(p.id) ? ' checked' : ''}${p.test ? ' disabled' : ''} aria-label="Chagua kwa jaribio"></td>
+  <td><b>${esc(p.cls)}</b> · ${esc(p.subject)}${p.test ? ' <span class="kz-chip">JARIBIO</span>' : ''}<div class="muted">${p.questions} maswali · alama ${p.totalMarks}</div></td>
+  <td>${p.noTeacher ? '<span class="kz-flag">Hakuna</span>' : p.teachers.map((t) => `${esc(t.name)}<div class="muted">${esc(t.phone || 'hana namba')}</div>`).join('')}</td>
+  <td><span class="kz-chip ${s[1]}">${esc(s[0])}</span>${p.returnReason ? `<div class="muted">“${esc(p.returnReason)}”</div>` : ''}${p.released ? '<div class="muted">kwa wazazi ✓</div>' : ''}</td>
+  <td>${p.sent} / ${p.pupils}</td><td>${p.opened}</td><td>${p.finished}</td><td>${p.average == null ? '–' : p.average + '%'}</td></tr>`; }).join('')}
+</tbody></table></div>
+<details><summary>Mipangilio</summary><div class="kz-set">
+  <label>Siku ya kufungua<input type="date" id="kzOpen" value="${toDate(st.opensAt)}"></label>
+  <label>Siku ya kufunga<input type="date" id="kzClose" value="${toDate(st.closesAt)}"></label>
+  <label>Majibu sahihi yaonekane<select id="kzShow"><option value="after_close"${st.showAnswers !== 'at_once' ? ' selected' : ''}>Baada ya kufunga</option><option value="at_once"${st.showAnswers === 'at_once' ? ' selected' : ''}>Mara baada ya kutuma</option></select></label>
+  <label>SMS ya pili kwa mwalimu baada ya (saa)<input type="number" id="kzRem" min="0.5" max="72" step="0.5" value="${esc(st.reminderHours)}"></label>
+  <label class="kz-sw"><input type="checkbox" id="kzStop"${st.stopped ? ' checked' : ''}> Simamisha yote (watoto wasifungue, SMS zisitumwe)</label></div>
+  <div class="kz-btns"><button class="kz-btn" data-act="save">Hifadhi mipangilio</button></div></details>
+<details><summary>Jaribio kamili</summary><div class="muted">Chagua kazi kwenye jedwali (kisanduku cha kushoto), andika namba ya majaribio. Inapata kiungo cha mwalimu na cha mzazi (watoto wa kubuni).</div>
+  <div class="kz-btns"><input id="kzPhone" inputmode="tel" placeholder="Namba ya majaribio" style="max-width:200px"><button class="kz-btn" data-act="test">Tuma jaribio</button></div></details>
+<details><summary>Mfano wa ujumbe</summary><div class="kz-ex">${esc(d.examples.teacher)}</div><div class="kz-ex">${esc(d.examples.parent)}</div><div class="kz-ex">${esc(d.examples.parents)}</div></details>
+<div class="kz-bad" id="kzErr" hidden></div>`;
+  }
+
+  function showErr(msg) { const e = document.getElementById('kzErr'); if (e) { e.className = 'kz-bad'; e.hidden = !msg; e.textContent = msg || ''; } }
+
+  async function load() {
+    try {
+      data = await ctx.svc.kaziAdmin(ctx.schoolId, round);
+      round = data.round || '';
+      render();
+    } catch (err) {
+      const el = document.getElementById('kaziCard');
+      if (el && !data) el.innerHTML = `<h2><i class="fas fa-book-open"></i> Kazi ya likizo</h2><div class="kz-bad">Imeshindwa kupakia: ${esc(err && err.message || err)}</div><button class="kz-btn" data-act="reload" type="button">Jaribu tena</button>`;
+      else showErr('Imeshindwa kupakia: ' + (err && err.message || err));
+    }
+  }
+
+  async function pumpAll(label) {
+    for (let i = 0; i < 60; i++) {
+      const r = await ctx.svc.kaziPump(ctx.schoolId, round);
+      showErr(''); const el = document.getElementById('kzErr');
+      if (el) { el.hidden = false; el.className = 'kz-warn'; el.textContent = `${label}: zimetumwa ${r.sent}, zimeshindwa ${r.failed}, zimesimama ${r.held}, zimebaki ${r.left}`; }
+      if (!r.left || (!r.sent && !r.failed)) return r;
+    }
+    return null;
+  }
+
+  async function onClick(ev) {
+    const b = ev.target.closest('[data-act]'); if (!b || busy) return;
+    const act = b.dataset.act;
+    if (act === 'reload') return load();
+    busy = true; b.disabled = true;
+    try {
+      if (act === 'teachers' || act === 'parents') {
+        const n = act === 'teachers' ? data.teachersToSendNow : data.families.toSendNow;
+        const ex = act === 'teachers' ? data.examples.teacher : data.examples.parent;
+        const html = `<p>SMS <b>${num(n)}</b> (kila moja sehemu 1). Salio: <b>${num(data.balance)}</b> SMS.</p>${n > data.balance ? '<p class="kz-flag">Salio halitoshi: zitakazobaki zitasubiri hadi uongeze salio.</p>' : ''}${data.night ? '<p class="kz-flag">Sasa ni usiku. Ni bora kusubiri asubuhi.</p>' : ''}<p>Mfano:</p><div class="kz-ex" style="font-family:monospace;font-size:12px;background:#f6f7fb;border-radius:8px;padding:8px;white-space:pre-wrap">${esc(ex)}</div><p class="muted">${act === 'teachers' ? 'Mwalimu asipojibu, SMS ya pili inaenda yenyewe baada ya saa ' + esc(data.settings.reminderHours) + ' (si usiku).' : 'Kila familia inapata SMS moja tu, hata ukibonyeza tena.'}</p>`;
+        if (!(await confirmBox(act === 'teachers' ? 'Tuma kwa walimu' : 'Tuma kwa wazazi', html, 'Tuma sasa'))) return;
+        const r = await ctx.svc.kaziSend(ctx.schoolId, { round, who: act, confirm: true });
+        await pumpAll(act === 'teachers' ? `Walimu ${r.queued}` : `Familia ${r.queued}`);
+        await load();
+      } else if (act === 'pump') {
+        await pumpAll('Zinatumwa'); await load();
+      } else if (act === 'save') {
+        const settings = { opensAt: fromDate(document.getElementById('kzOpen').value, false), closesAt: fromDate(document.getElementById('kzClose').value, true),
+          showAnswers: document.getElementById('kzShow').value, reminderHours: Number(document.getElementById('kzRem').value), stopped: document.getElementById('kzStop').checked };
+        if (settings.stopped !== data.settings.stopped && !(await confirmBox(settings.stopped ? 'Simamisha yote?' : 'Fungua tena?', settings.stopped ? '<p>Watoto hawataweza kufungua kazi na hakuna SMS itakayotumwa mpaka uzime swichi hii.</p>' : '<p>Watoto wataweza kufungua kazi tena.</p>', 'Ndiyo'))) return;
+        await ctx.svc.kaziSettings(ctx.schoolId, { round, settings });
+        await load();
+      } else if (act === 'test') {
+        const phone = document.getElementById('kzPhone').value.trim();
+        if (!picked.size) { showErr('Chagua kazi kwanza (kisanduku cha kushoto kwenye jedwali).'); return; }
+        const r = await ctx.svc.kaziTest(ctx.schoolId, { round, papers: [...picked], phone });
+        showErr(''); const el = document.getElementById('kzErr'); el.hidden = false; el.className = 'kz-warn';
+        el.textContent = `Jaribio limetumwa: SMS ${r.sms.sent} (zimeshindwa ${r.sms.failed}, zimesimama ${r.sms.held}).`;
+      }
+    } catch (err) {
+      showErr(err && err.message || String(err));
+    } finally { busy = false; b.disabled = false; }
+  }
+
+  function mount(c) {
+    ctx = c;
+    const el = document.getElementById('kaziCard');
+    if (!el || !ctx.svc || typeof ctx.svc.kaziAdmin !== 'function') return;
+    css();
+    el.hidden = false;
+    el.innerHTML = '<h2><i class="fas fa-book-open" style="color:#1d4291"></i> Kazi ya likizo</h2><div class="muted">Inapakia…</div>';
+    el.addEventListener('click', onClick);
+    el.addEventListener('change', (e) => {
+      if (e.target.id === 'kzRound') { round = e.target.value; load(); }
+      if (e.target.dataset && e.target.dataset.pick) { if (e.target.checked) picked.add(e.target.dataset.pick); else picked.delete(e.target.dataset.pick); }
+    });
+    load();
+  }
+  window.SomapKaziCard = { mount };
+})();

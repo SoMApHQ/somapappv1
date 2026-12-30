@@ -122,7 +122,12 @@ function kindSentence(pct) {
 /** Marks of one attempt: the Worker's marking, then the teacher's marks for written answers. */
 function scoreOf(paper, answers, teacherMarks) {
   const qs = active(paper);
-  const r = marker.markPaper(qs, answers || {});
+  // A list typed "3000,400,70" (no spaces) would read as 3,000,400... : it is also tried with a space after each comma; the better mark counts.
+  const spaced = { ...(answers || {}) };
+  for (const q of qs) if (q.input.type === 'list' && typeof spaced[q.n] === 'string') spaced[q.n] = spaced[q.n].replace(/,(?=\d)/g, ', ');
+  const r0 = marker.markPaper(qs, answers || {});
+  const r1 = marker.markPaper(qs, spaced);
+  const r = { total: r0.total, items: r0.items.map((it, i) => (r1.items[i].got > it.got ? r1.items[i] : it)) };
   const tm = teacherMarks || {};
   const items = r.items.map((it) => {
     if (tm[it.n] == null) return it;
@@ -314,9 +319,12 @@ async function refreshTeachers(env, fb, schoolId, papers) {
 export async function kaziAdmin(env, staff, url, fb) {
   assertAdmin(staff);
   const schoolId = staff.schoolId;
-  const round = s(url.searchParams.get('round'), 60);
-  if (!ROUND_RE.test(round)) throw new HttpError(400, 'BAD_ROUND', 'Kundi la kazi halijulikani.', 'round required.');
   const db = env.DB; const now = nowOf(env);
+  const { results: rr } = await db.prepare('SELECT round, kind, MAX(created_at) AS t FROM kazi_papers WHERE school_id = ?1 AND source_id IS NULL GROUP BY round, kind ORDER BY t DESC').bind(schoolId).all();
+  const rounds = (rr || []).map((r) => ({ round: r.round, kind: r.kind }));
+  let round = s(url.searchParams.get('round'), 60);
+  if (!round) { if (!rounds.length) return { ok: true, rounds, round: null, papers: [] }; round = rounds[0].round; }
+  if (!ROUND_RE.test(round)) throw new HttpError(400, 'BAD_ROUND', 'Kundi la kazi halijulikani.', 'round required.');
   const papers = await papersOf(db, schoolId, round);
   await refreshTeachers(env, fb, schoolId, papers).catch(() => null); // Firebase slow or down: the last known teachers stay
   const st = await settingsOf(db, schoolId, round);
@@ -346,7 +354,7 @@ export async function kaziAdmin(env, staff, url, fb) {
   const ex = papers.find((p) => !p.source_id) || null;
   const exT = ex && JSON.parse(ex.teacher_ids || '[]')[0];
   return {
-    ok: true, round, year, now, night: isNight(now), settings: st, balance,
+    ok: true, rounds, round, year, now, night: isNight(now), settings: st, balance,
     families: { total: fam.size, sent: smsFamilies.size, toSendNow: familiesNew },
     teachersToSendNow: teachersReady.size,
     outbox: (outbox.results || []).map((r) => ({ kind: r.kind, status: r.status, n: Number(r.n) })),

@@ -148,6 +148,7 @@
     if (fomuOn && $('fomuPurpose')) $('fomuPurpose').hidden = false;
     // Ratiba (automatic sends): school admin or HQ only.
     if ((me.role === 'admin' || me.isHq) && window.SomapRatibaCard) window.SomapRatibaCard.mount({ svc, schoolId: state.schoolId, me });
+    if ((me.role === 'admin' || me.isHq) && window.SomapKaziCard) window.SomapKaziCard.mount({ svc, schoolId: state.schoolId, me });
     $('fSchool').value = me.schoolName || '';
     applySenderRules();
     sendFlags(me);
