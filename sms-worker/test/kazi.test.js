@@ -172,7 +172,7 @@ test('full flow: teachers once, approve, parents once, child marked by the Worke
   assert.equal(s.status, 200, JSON.stringify(s.data));
   assert.equal(s.data.result.score, 10);
   assert.equal(s.data.result.total, 10);
-  assert.match(s.data.result.sentence, /Hongera/);
+  assert.match(s.data.result.sentence, /Excellent/);
   assert.equal(s.data.result.items[0].answer, undefined, 'answers hidden until the round closes');
   s = await pub(w, 'POST', '/kazi/c/send', { k: fk, studentId: 'S1', paperId: 'p-c3-math', answers: {} });
   assert.equal(s.data.already, true);
@@ -330,4 +330,58 @@ test('teachers: profile under the year when workers/<id>/profile is missing; str
   const c4 = r.data.papers.find((p) => p.id === 'p-c4-sci');
   assert.deepEqual(c4.teachers.map((t) => t.name), ['Upendo']);
   assert.ok(c4.teachers[0].phone.endsWith('004'));
+});
+
+test('step 2: learn under wrong or empty answers only, Class 4-7 shown x 2 out of 100, minus button, not ready yet, resume position, history by student', async () => {
+  const w = await world();
+  const set = (id, fn) => { const p = JSON.parse(w.env.DB.one('SELECT paper FROM kazi_papers WHERE id = ?', id).paper); fn(p); w.env.DB.sqlite.prepare('UPDATE kazi_papers SET paper = ? WHERE id = ?').run(JSON.stringify(p), id); };
+  set('p-c6-math', (p) => { p.scaleTo = 20; p.questions.forEach((q) => { q.learn = 'Look at the method for question ' + q.n + '.'; }); });
+  set('p-c3-math', (p) => { p.scaleTo = 20; p.questions[0].input.answer = -5; p.questions[0].scheme = '-5'; });
+  await admin(w, 'POST', '/kazi/send', { who: 'teachers', confirm: true });
+  const tk = linkOf(w, 'teacher', '255712000002');
+  await pub(w, 'POST', '/kazi/t/decide', { k: tk, paperId: 'p-c6-math', decision: 'approve' });
+  await admin(w, 'POST', '/kazi/send', { who: 'parents', confirm: true });
+  const fk = linkOf(w, 'family', '255713000001');
+  let f = await pub(w, 'GET', `/kazi/c?k=${fk}`);
+  const [amani, neema] = f.data.children;
+  assert.equal(amani.notReady, true, 'Class 3 still with its teacher: shown as not ready');
+  assert.equal(neema.notReady, false);
+  assert.equal(neema.papers[0].minus, true, 'Class 6: minus button on every number question');
+  assert.deepEqual(neema.papers[0].scale, { factor: 2, to: 20 });
+  assert.equal(JSON.stringify(f.data).includes('Look at the method'), false, 'learn is never sent before the child sends');
+  // resume: answers and the question the child is on
+  await pub(w, 'POST', '/kazi/c/save', { k: fk, studentId: 'S2', paperId: 'p-c6-math', answers: { 1: '5' }, pos: 3 });
+  f = await pub(w, 'GET', `/kazi/c?k=${fk}`);
+  assert.equal(f.data.children[1].papers[0].draftPos, 3);
+  const s = await pub(w, 'POST', '/kazi/c/send', { k: fk, studentId: 'S2', paperId: 'p-c6-math', answers: { 1: '5', 2: 'A' } });
+  const it = Object.fromEntries(s.data.result.items.map((i) => [i.n, i]));
+  assert.equal(it[1].learn, undefined, 'no comment under a right answer');
+  assert.match(it[2].learn, /question 2/, 'comment under a wrong answer');
+  assert.match(it[4].learn, /question 4/, 'comment under an empty answer');
+  assert.equal(it[2].given, 'A', 'the answer exactly as the child gave it');
+  assert.deepEqual(s.data.result.scale, { factor: 2, to: 20 });
+  // teacher changes a comment
+  let t = await pub(w, 'POST', '/kazi/t/edit', { k: tk, paperId: 'p-c6-math', op: 'learn', n: 2, value: 'Count the sides of each shape.' });
+  assert.equal(t.status, 200, JSON.stringify(t.data));
+  assert.equal(t.data.papers.find((p) => p.id === 'p-c6-math').questions[1].learn, 'Count the sides of each shape.');
+  // history by student, kept with round, class, subject and the paper version
+  const h = await call(worker, w, 'GET', `/kazi/student?school=${SOC}&student=S2`, { email: ADMIN });
+  assert.equal(h.status, 200, JSON.stringify(h.data));
+  assert.deepEqual(h.data.records.map((r) => [r.paper_id, r.round, r.cls, r.subject, r.kind]), [['p-c6-math', ROUND, 'Class 6', 'Mathematics', 'likizo']]);
+  assert.equal(w.env.DB.rows('SELECT * FROM kazi_paper_versions').length, 1);
+  // a Class 3 paper with a negative answer also gets the minus button (never only on that question)
+  await pub(w, 'POST', '/kazi/t/decide', { k: tk, paperId: 'p-c3-math', decision: 'approve' });
+  await admin(w, 'POST', '/kazi/send', { who: 'parents', confirm: true });
+  f = await pub(w, 'GET', `/kazi/c?k=${fk}`);
+  assert.equal(f.data.children[0].papers[0].minus, true);
+  assert.equal(f.data.children[0].papers[0].scale, null, 'Class 3: a percent, not x 2');
+});
+
+test('the year profile wins when one worker record holds another person in that year', async () => {
+  const w = await world();
+  w.rtdb['years/2026/workers/T1/profile'] = { firstName: 'Yearname', phone: '0686 000 009' };
+  const r = await call(worker, w, 'GET', `/kazi/admin?school=${SOC}&round=${ROUND}`, { email: ADMIN });
+  const c3 = r.data.papers.find((p) => p.id === 'p-c3-math');
+  assert.ok(c3.teachers.some((t) => t.name === 'Yearname' && t.phone.endsWith('009')));
+  assert.ok(!c3.teachers.some((t) => t.name === 'Rehema'));
 });

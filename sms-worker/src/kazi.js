@@ -108,15 +108,28 @@ function publicPaper(row, paper, picIds) {
     id: row.id, kind: row.kind, cls: row.cls, subject: row.subject, title: paper.title || row.title || '', language: paper.language || row.language || 'en',
     parentNote: s(paper.parentNote, 300) || null, instructions: s(paper.instructions, 300) || null,
     notebook: (Array.isArray(paper.notebook) ? paper.notebook : []).slice(0, 8).map((x) => ({ text: s(x && x.text, 400), figure: withPictureIds([{ figure: x && x.figure, input: { type: 'none' } }], picIds)[0].figure })),
-    totalMarks: totalOf(paper), questions: marker.publicQuestions(qs),
+    totalMarks: totalOf(paper), scale: scaleOf(row.cls, paper, totalOf(paper)), minus: needsMinus(row.cls, active(paper)), questions: marker.publicQuestions(qs),
   };
 }
 
 function kindSentence(pct) {
-  if (pct >= 80) return 'Hongera sana! Umefanya vizuri mno.';
-  if (pct >= 60) return 'Vizuri! Endelea kujitahidi hivyo hivyo.';
-  if (pct >= 40) return 'Umejitahidi. Rudia maswali uliyokosea, utaweza zaidi.';
-  return 'Usikate tamaa. Fanya mazoezi zaidi na mzazi wako, utaweza.';
+  if (pct >= 80) return 'Excellent work! Well done.';
+  if (pct >= 60) return 'Good work! Keep it up.';
+  if (pct >= 40) return 'Good try. Read the notes under the questions you missed, then try them again.';
+  return 'Do not give up. Read the notes below and practise with your parent. You will do better.';
+}
+
+/** Class 4 to 7 papers of 50 marks are shown out of 100 (x 2); other classes as a percent. */
+export function scaleOf(cls, paper, total) {
+  const to = Number(paper && paper.scaleTo) || 0;
+  if (/^Class [4-7]$/.test(cls || '') && to && total && Number.isInteger(to / total)) return { factor: to / total, to };
+  return null;
+}
+/** The minus button shows for every number question of Class 5 and above, and in any paper with a negative answer. */
+function needsMinus(cls, qs) {
+  if (/^Class [5-7]$/.test(cls || '')) return true;
+  const neg = (i) => (i.type === 'parts' ? i.parts.some(neg) : (i.type === 'number' && Number(i.answer) < 0) || (i.type === 'list' && (i.answer || []).some((x) => x < 0)));
+  return qs.some((q) => neg(q.input));
 }
 
 /** Marks of one attempt: the Worker's marking, then the teacher's marks for written answers. */
@@ -137,18 +150,20 @@ function scoreOf(paper, answers, teacherMarks) {
   return { items, score: items.reduce((t, i) => t + i.got, 0), total: r.total };
 }
 
-function resultView(paper, attempt, showAnswers) {
+function resultView(paper, attempt, showAnswers, cls) {
   if (!attempt || !attempt.sent_at) return null;
   const items = JSON.parse(attempt.items || '[]');
+  const given = JSON.parse(attempt.answers || '{}');
   const byN = new Map(active(paper).map((q) => [q.n, q]));
   const score = Number(attempt.score || 0); const total = Number(attempt.total || 0);
   const pct = total ? Math.round((score / total) * 100) : 0;
   const weak = [];
-  items.forEach((i) => { const q = byN.get(i.n); if (q && !i.correct && q.section && !weak.includes(q.section)) weak.push(q.section); });
+  items.forEach((i) => { const q = byN.get(i.n); const topic = q && q.section ? String(q.section).replace(/^\s*(section|unit|part)\s+[\w\d]+\s*[:.-]\s*/i, '').trim() : ''; if (q && !i.correct && topic && !weak.includes(topic)) weak.push(topic); });
   return {
-    score, total, percent: pct, sentence: kindSentence(pct), sentAt: Number(attempt.sent_at),
+    score, total, percent: pct, sentence: kindSentence(pct), sentAt: Number(attempt.sent_at), scale: scaleOf(cls, paper, total),
     practise: weak.slice(0, 4),
-    items: items.map((i) => ({ n: i.n, got: i.got, marks: i.marks, correct: !!i.correct, waiting: !!i.needsTeacher,
+    items: items.map((i) => ({ n: i.n, got: i.got, marks: i.marks, correct: !!i.correct, waiting: !!i.needsTeacher, given: given[i.n] ?? null,
+      ...(!i.correct && !i.needsTeacher && byN.get(i.n) && byN.get(i.n).learn ? { learn: s(byN.get(i.n).learn, 400) } : {}),
       ...(showAnswers && byN.get(i.n) ? { answer: s(byN.get(i.n).scheme, 200) } : {}) })),
   };
 }
@@ -181,11 +196,11 @@ async function guardedLink(request, env, ctx, key, kind) {
     db.prepare('SELECT fails FROM report_guard WHERE ip = ?1 AND window_start = ?2').bind(who, windowStart).first(),
     KEY_RE.test(key) ? db.prepare('SELECT * FROM kazi_links WHERE key = ?1 AND kind = ?2 AND expires_at > ?3').bind(key, kind, t).first() : Promise.resolve(null),
   ]);
-  if (Number(guard?.fails || 0) >= MAX_FAILS_PER_WINDOW) throw new HttpError(429, 'TOO_MANY_TRIES', 'Majaribio mengi mno. Jaribu tena baada ya dakika 10.', 'Too many tries.');
+  if (Number(guard?.fails || 0) >= MAX_FAILS_PER_WINDOW) throw new HttpError(429, 'TOO_MANY_TRIES', 'Majaribio mengi mno. Jaribu tena baada ya dakika 10.', 'Too many tries. Please wait 10 minutes and try again.');
   if (!row) {
     const p = db.prepare('INSERT INTO report_guard (ip, window_start, fails) VALUES (?1, ?2, 1) ON CONFLICT(ip, window_start) DO UPDATE SET fails = fails + 1').bind(who, windowStart).run();
     if (ctx && ctx.waitUntil) ctx.waitUntil(p.catch(() => {})); else await p.catch(() => {});
-    throw new HttpError(404, 'NOT_FOUND', 'Kiungo hiki hakipatikani au muda wake umekwisha. Wasiliana na shule.', 'Unknown or expired key.');
+    throw new HttpError(404, 'NOT_FOUND', 'Kiungo hiki hakipatikani au muda wake umekwisha. Wasiliana na shule.', 'This link was not found or has expired. Please contact the school.');
   }
   return row;
 }
@@ -217,7 +232,8 @@ export async function teacherMap(fb, schoolId, year) {
       fb.get(`${pre}years/${year}/workers/${id}/profile`).catch(() => null),
       fb.get(`${pre}years/${year}/workers/${id}/employment`).catch(() => null),
     ]);
-    const profile = { ...(yearProfile || {}), ...Object.fromEntries(Object.entries(rootProfile || {}).filter(([, v]) => v !== '' && v != null)) };
+    // The year's own profile wins: one worker record was reused for another person (same id, new name and phone in that year).
+    const profile = { ...(rootProfile || {}), ...Object.fromEntries(Object.entries(yearProfile || {}).filter(([, v]) => v !== '' && v != null)) };
     const left = (profile && profile.active === false) || (employment && /exit|left|ended|terminated/i.test(String(employment.status || '')));
     const phone = smsCore.normalizeTzPhone(String((profile && profile.phone) || ''));
     return left ? null : { id, name: cap(firstName(profile && (profile.firstName || profile.fullNameUpper))), phone: phone.status === 'VALID' ? phone.msisdn : '' };
@@ -257,6 +273,8 @@ async function familiesOf(db, schoolId, year) {
 }
 
 // ------------------------------------------------------------------ SMS texts (one part each)
+// The school's letterhead for the PDF (public school details only).
+const letterhead = (schoolId) => { const c = fomuCore.schoolConfig(schoolId) || {}; return { name: c.name || '', reg: c.reg || '', box: c.box || '', phones: c.phones || [], email: c.email || '' }; };
 const schoolSms = (schoolId) => ((fomuCore.schoolConfig(schoolId) || {}).smsName || 'Shule');
 const onePart = (t) => smsCore.countSmsParts(t).parts === 1;
 export function teacherText(schoolId, name, key, reminder) {
@@ -374,7 +392,7 @@ export async function kaziAdmin(env, staff, url, fb) {
       const teachers = JSON.parse(p.teacher_ids || '[]');
       return {
         id: p.id, test: Boolean(p.source_id), cls: p.cls, subject: p.subject, title: p.title, kind: p.kind, status: p.status,
-        questions: active(paper).length, totalMarks: totalOf(paper),
+        questions: active(paper).length, totalMarks: totalOf(paper), scale: scaleOf(p.cls, paper, totalOf(paper)),
         teachers: teachers.map((t) => ({ name: t.name, phone: t.phone ? `0${t.phone.slice(3, 6)} *** ${t.phone.slice(-3)}` : '' })),
         noTeacher: teachers.length === 0, twoTeachers: teachers.length > 1, noAnswer: Number(p.no_answer) === 1,
         returnReason: p.return_reason || null, teacherSmsAt: p.teacher_sms_at, reminderAt: p.reminder_at, decidedAt: p.decided_at,
@@ -596,7 +614,8 @@ async function teacherView(env, link, now) {
         id: p.id, cls: p.cls, subject: p.subject, title: paper.title || p.title, language: paper.language || p.language, status: p.status,
         returnReason: p.return_reason || null, decidedAt: p.decided_at, totalMarks: totalOf(paper), parentNote: paper.parentNote || null,
         questions: withPictureIds(paper.questions || [], picIds).map((q) => ({ n: q.n, section: q.section, text: q.text, passage: q.passage || null, figure: q.figure || null,
-          marks: q.marks, input: q.input, scheme: q.scheme, source: q.source, removed: Boolean(q.removed) })),
+          marks: q.marks, input: q.input, scheme: q.scheme, learn: q.learn || '', source: q.source, removed: Boolean(q.removed) })),
+        scale: scaleOf(p.cls, paper, totalOf(paper)), minus: needsMinus(p.cls, active(paper)),
         results: { started: mine.length, finished: sent.length, average: avg,
           hardest: [...wrong.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([n, k]) => ({ n, wrong: k })),
           children: sent.map((a) => ({ studentId: a.student_id, name: a.name, score: a.score, total: a.total })).sort((a, b) => b.score - a.score),
@@ -616,7 +635,7 @@ export async function getTeacher(request, env, ctx) {
 
 async function ownPaper(db, link, paperId) {
   const p = await db.prepare('SELECT * FROM kazi_papers WHERE school_id = ?1 AND id = ?2 AND round = ?3').bind(link.school_id, s(paperId, 80), link.round).first();
-  if (!p || !JSON.parse(p.teacher_ids || '[]').some((t) => t.id === link.owner)) throw new HttpError(404, 'NO_PAPER', 'Kazi hii si yako.', 'Not this teacher\'s paper.');
+  if (!p || !JSON.parse(p.teacher_ids || '[]').some((t) => t.id === link.owner)) throw new HttpError(404, 'NO_PAPER', 'Kazi hii si yako.', 'This paper is not one of yours.');
   return p;
 }
 
@@ -637,41 +656,45 @@ export async function editTeacher(request, env, ctx, body) {
   const p = await ownPaper(db, link, body.paperId);
   const paper = JSON.parse(p.paper);
   const q = (paper.questions || []).find((x) => Number(x.n) === Number(body.n));
-  if (!q) throw new HttpError(404, 'NO_QUESTION', 'Swali halipo.', 'No such question.');
+  if (!q) throw new HttpError(404, 'NO_QUESTION', 'Swali halipo.', 'Question not found.');
   const op = s(body.op, 10);
   let input = q.input;
   if (input.type === 'parts' && (op === 'answer' || op === 'accept')) {
     const i = Number(body.part);
-    if (!Number.isInteger(i) || !input.parts[i]) throw new HttpError(400, 'BAD_PART', 'Chagua sehemu ya swali.', 'part required.');
+    if (!Number.isInteger(i) || !input.parts[i]) throw new HttpError(400, 'BAD_PART', 'Chagua sehemu ya swali.', 'Choose a part of the question.');
     input = input.parts[i];
   }
   const value = s(body.value, 200);
-  if (op === 'remove') q.removed = true;
+  if (op === 'learn') {
+    const t = s(body.value, 400);
+    if (t.length < 5) throw new HttpError(400, 'EMPTY', 'Andika maelezo.', 'Please write the comment.');
+    q.learn = t;
+  } else if (op === 'remove') q.removed = true;
   else if (op === 'restore') delete q.removed;
   else if (op === 'answer') {
-    if (!value) throw new HttpError(400, 'EMPTY', 'Andika jibu.', 'value required.');
+    if (!value) throw new HttpError(400, 'EMPTY', 'Andika jibu.', 'Please write the answer.');
     if (input.type === 'choice') {
-      if (!(input.options || []).some((o) => String(o.key) === value)) throw new HttpError(400, 'BAD_OPTION', 'Chagua moja ya majibu yaliyopo.', 'Not an option.');
+      if (!(input.options || []).some((o) => String(o.key) === value)) throw new HttpError(400, 'BAD_OPTION', 'Chagua moja ya majibu yaliyopo.', 'Choose one of the options.');
       input.answer = value;
     } else if (input.type === 'number') {
       const n = marker.toNumber(value);
-      if (n === null) throw new HttpError(400, 'NOT_NUMBER', 'Jibu liwe namba.', 'Not a number.');
+      if (n === null) throw new HttpError(400, 'NOT_NUMBER', 'Jibu liwe namba.', 'The answer must be a number.');
       input.answer = n;
     } else if (input.type === 'list') {
       const nums = value.split(/[,;\s]+/).filter(Boolean).map(marker.toNumber);
-      if (!nums.length || nums.includes(null)) throw new HttpError(400, 'NOT_LIST', 'Andika namba zikitenganishwa kwa koma.', 'Not a list.');
+      if (!nums.length || nums.includes(null)) throw new HttpError(400, 'NOT_LIST', 'Andika namba zikitenganishwa kwa koma.', 'Write the numbers separated by commas.');
       input.answer = nums;
     } else {
       input.accept = [value, ...(input.accept || []).filter((a) => a !== value)].slice(0, 12);
     }
     q.scheme = s(body.scheme, 300) || q.scheme;
   } else if (op === 'accept') {
-    if (!['text', 'fraction', 'time'].includes(input.type)) throw new HttpError(400, 'NO_ALTERNATIVE', 'Swali hili lina jibu moja tu.', 'Only text, fraction and time take alternatives.');
-    if (!value) throw new HttpError(400, 'EMPTY', 'Andika jibu jingine.', 'value required.');
+    if (!['text', 'fraction', 'time'].includes(input.type)) throw new HttpError(400, 'NO_ALTERNATIVE', 'Swali hili lina jibu moja tu.', 'This question has only one right answer.');
+    if (!value) throw new HttpError(400, 'EMPTY', 'Andika jibu jingine.', 'Please write the answer.');
     if (!(input.accept || []).includes(value)) input.accept = [...(input.accept || []), value].slice(0, 12);
-  } else throw new HttpError(400, 'BAD_OP', 'Kitendo hakijulikani.', 'Unknown op.');
-  if (!q.removed && !selfCheck(q.input)) throw new HttpError(400, 'SELF_CHECK', 'Jibu hilo haliwezi kusahihishwa na simu. Liandike tena.', 'The answer does not mark itself right.');
-  if (!active(paper).length) throw new HttpError(400, 'EMPTY_PAPER', 'Kazi haiwezi kubaki bila swali.', 'Paper would be empty.');
+  } else throw new HttpError(400, 'BAD_OP', 'Kitendo hakijulikani.', 'Unknown action.');
+  if (!q.removed && !selfCheck(q.input)) throw new HttpError(400, 'SELF_CHECK', 'Jibu hilo haliwezi kusahihishwa na simu. Liandike tena.', 'The phone cannot mark this answer as right. Please write it again.');
+  if (!active(paper).length) throw new HttpError(400, 'EMPTY_PAPER', 'Kazi haiwezi kubaki bila swali.', 'A paper cannot be left with no questions.');
   paper.totalMarks = totalOf(paper);
   const txt = JSON.stringify(paper);
   await db.prepare('UPDATE kazi_papers SET paper = ?3, updated_at = ?4 WHERE school_id = ?1 AND id = ?2').bind(link.school_id, p.id, txt, now).run();
@@ -693,10 +716,10 @@ export async function decideTeacher(request, env, ctx, body) {
       .bind(link.school_id, p.id, `teacher:${link.owner}`, now).run();
   } else if (decision === 'return') {
     const reason = s(body.reason, 500);
-    if (reason.length < 3) throw new HttpError(400, 'NO_REASON', 'Andika sababu ya kurudisha.', 'reason required.');
+    if (reason.length < 3) throw new HttpError(400, 'NO_REASON', 'Andika sababu ya kurudisha.', 'Please write the reason.');
     await db.prepare(`UPDATE kazi_papers SET status = 'returned', return_reason = ?3, decided_by = ?4, decided_at = ?5, updated_at = ?5 WHERE school_id = ?1 AND id = ?2`)
       .bind(link.school_id, p.id, reason, `teacher:${link.owner}`, now).run();
-  } else throw new HttpError(400, 'BAD_DECISION', 'Chagua Idhinisha au Rudisha.', 'decision must be approve or return.');
+  } else throw new HttpError(400, 'BAD_DECISION', 'Chagua Idhinisha au Rudisha.', 'Choose Approve or Return.');
   return json(await teacherView(env, link, now), 200, PUBLIC_HEADERS);
 }
 
@@ -707,11 +730,11 @@ export async function markTeacher(request, env, ctx, body) {
   const p = await ownPaper(db, link, body.paperId);
   const paper = JSON.parse(p.paper);
   const q = active(paper).find((x) => Number(x.n) === Number(body.n));
-  if (!q) throw new HttpError(404, 'NO_QUESTION', 'Swali halipo.', 'No such question.');
+  if (!q) throw new HttpError(404, 'NO_QUESTION', 'Swali halipo.', 'Question not found.');
   const got = Number(body.got);
-  if (!Number.isFinite(got) || got < 0 || got > Number(q.marks)) throw new HttpError(400, 'BAD_MARKS', `Alama ziwe kati ya 0 na ${q.marks}.`, 'Marks out of range.');
+  if (!Number.isFinite(got) || got < 0 || got > Number(q.marks)) throw new HttpError(400, 'BAD_MARKS', `Alama ziwe kati ya 0 na ${q.marks}.`, `Marks must be between 0 and ${q.marks}.`);
   const a = await db.prepare('SELECT * FROM kazi_attempts WHERE school_id = ?1 AND paper_id = ?2 AND student_id = ?3 AND sent_at IS NOT NULL').bind(link.school_id, p.id, s(body.studentId, 64)).first();
-  if (!a) throw new HttpError(404, 'NO_ATTEMPT', 'Mtoto huyu hajatuma kazi hii.', 'No sent attempt.');
+  if (!a) throw new HttpError(404, 'NO_ATTEMPT', 'Mtoto huyu hajatuma kazi hii.', 'This child has not sent this paper.');
   const tm = { ...JSON.parse(a.teacher_marks || '{}'), [q.n]: got };
   const r = scoreOf(paper, JSON.parse(a.answers || '{}'), tm);
   await db.prepare('UPDATE kazi_attempts SET teacher_marks = ?4, items = ?5, score = ?6, total = ?7, changed_at = ?8 WHERE school_id = ?1 AND paper_id = ?2 AND student_id = ?3')
@@ -723,14 +746,16 @@ export async function markTeacher(request, env, ctx, body) {
 async function familyPapers(db, link) {
   const kids = JSON.parse(link.children || '[]');
   const cls = [...new Set(kids.map((c) => c.cls))];
-  const { results } = await db.prepare(`SELECT * FROM kazi_papers WHERE school_id = ?1 AND round = ?2 AND released_at IS NOT NULL AND status != 'returned'
-    AND cls IN (SELECT value FROM json_each(?3))`).bind(link.school_id, link.round, JSON.stringify(cls)).all();
-  return { kids, papers: (results || []).sort((a, b) => a.subject.localeCompare(b.subject)) };
+  const { results } = await db.prepare(`SELECT * FROM kazi_papers WHERE school_id = ?1 AND round = ?2 AND cls IN (SELECT value FROM json_each(?3))`)
+    .bind(link.school_id, link.round, JSON.stringify(cls)).all();
+  const all = results || [];
+  return { kids, withPapers: new Set(all.map((p) => p.cls)),
+    papers: all.filter((p) => p.released_at && p.status !== 'returned').sort((a, b) => a.subject.localeCompare(b.subject)) };
 }
 
 async function familyView(env, link, now) {
   const db = env.DB;
-  const { kids, papers } = await familyPapers(db, link);
+  const { kids, papers, withPapers } = await familyPapers(db, link);
   const st = await settingsOf(db, link.school_id, link.round.replace(/-jaribio$/, ''));
   const open = roundOpen(st, now);
   const pics = await pictureIdsFor(db, link.school_id, papers);
@@ -739,15 +764,16 @@ async function familyView(env, link, now) {
   const attOf = new Map((atts || []).map((a) => [`${a.paper_id}|${a.student_id}`, a]));
   const show = answersVisible(st, now);
   return {
-    ok: true, school: schoolSms(link.school_id), open: open.open, why: open.why || null, closed: Boolean(open.closed), closesAt: st.closesAt || 0, showAnswers: st.showAnswers,
-    children: kids.map((c) => ({
-      studentId: c.studentId, name: c.name, cls: c.cls,
+    ok: true, school: schoolSms(link.school_id), schoolId: link.school_id, letterhead: letterhead(link.school_id), open: open.open, why: open.why || null, closed: Boolean(open.closed), closesAt: st.closesAt || 0, showAnswers: st.showAnswers,
+    // A child whose class has no paper at all in this round (e.g. last year's leavers) is not shown.
+    children: kids.filter((c) => withPapers.has(c.cls)).map((c) => ({
+      studentId: c.studentId, name: c.name, cls: c.cls, notReady: !papers.some((p) => p.cls === c.cls),
       papers: open.open ? papers.filter((p) => p.cls === c.cls).map((p) => {
         const paper = JSON.parse(p.paper);
         const a = attOf.get(`${p.id}|${c.studentId}`);
         return { ...publicPaper(p, paper, pics.get(p.source_id || p.id) || new Map()),
-          draft: a && !a.sent_at ? JSON.parse(a.answers || '{}') : null,
-          result: a && a.sent_at ? resultView(paper, a, show) : null };
+          draft: a && !a.sent_at ? JSON.parse(a.answers || '{}') : null, draftPos: a && !a.sent_at ? Number(a.pos || 0) : 0,
+          result: a && a.sent_at ? resultView(paper, a, show, p.cls) : null };
       }) : [],
     })),
   };
@@ -780,13 +806,13 @@ async function childPaper(env, link, body, now) {
   const db = env.DB;
   const kids = JSON.parse(link.children || '[]');
   const child = kids.find((c) => c.studentId === s(body.studentId, 64));
-  if (!child) throw new HttpError(404, 'NO_CHILD', 'Mtoto huyu hayupo kwenye kiungo hiki.', 'Child not on this link.');
+  if (!child) throw new HttpError(404, 'NO_CHILD', 'Mtoto huyu hayupo kwenye kiungo hiki.', 'This child is not on this link.');
   const p = await db.prepare(`SELECT * FROM kazi_papers WHERE school_id = ?1 AND id = ?2 AND round = ?3 AND released_at IS NOT NULL AND status != 'returned'`)
     .bind(link.school_id, s(body.paperId, 80), link.round).first();
-  if (!p || p.cls !== child.cls) throw new HttpError(404, 'NO_PAPER', 'Kazi hii haipo kwa mtoto huyu.', 'Paper not open for this child.');
+  if (!p || p.cls !== child.cls) throw new HttpError(404, 'NO_PAPER', 'Kazi hii haipo kwa mtoto huyu.', 'This homework is not open for this child.');
   const st = await settingsOf(db, link.school_id, link.round.replace(/-jaribio$/, ''));
   const open = roundOpen(st, now);
-  if (!open.open) throw new HttpError(409, open.why, 'Kazi hii haijafunguliwa au imesimamishwa na shule.', 'Not open.');
+  if (!open.open) throw new HttpError(409, open.why, 'Kazi hii haijafunguliwa au imesimamishwa na shule.', 'This homework is not open yet, or the school has paused it.');
   return { child, p, paper: JSON.parse(p.paper), st, closed: open.closed };
 }
 
@@ -794,13 +820,14 @@ export async function saveFamily(request, env, ctx, body) {
   const link = await guardedLink(request, env, ctx, s(body.k, 20), 'family');
   const now = nowOf(env);
   const { child, p, paper, closed } = await childPaper(env, link, body, now);
-  if (closed) throw new HttpError(409, 'CLOSED', 'Muda wa kazi hii umekwisha.', 'Closed.');
+  if (closed) throw new HttpError(409, 'CLOSED', 'Muda wa kazi hii umekwisha.', 'The time for this homework has ended.');
   const answers = cleanAnswers(paper, body.answers);
+  const pos = Math.max(0, Math.min(500, Math.floor(Number(body.pos) || 0)));
   // Only a draft is changed: once sent, the attempt is final.
-  await env.DB.prepare(`INSERT INTO kazi_attempts (school_id, paper_id, student_id, link_key, name, answers, started_at, saved_at)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
-    ON CONFLICT(school_id, paper_id, student_id) DO UPDATE SET answers = excluded.answers, saved_at = excluded.saved_at, link_key = excluded.link_key
-    WHERE kazi_attempts.sent_at IS NULL`).bind(link.school_id, p.id, child.studentId, link.key, child.name, JSON.stringify(answers), now).run();
+  await env.DB.prepare(`INSERT INTO kazi_attempts (school_id, paper_id, student_id, link_key, name, answers, started_at, saved_at, pos, round, kind, year, cls, subject)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+    ON CONFLICT(school_id, paper_id, student_id) DO UPDATE SET answers = excluded.answers, saved_at = excluded.saved_at, link_key = excluded.link_key, pos = excluded.pos
+    WHERE kazi_attempts.sent_at IS NULL`).bind(link.school_id, p.id, child.studentId, link.key, child.name, JSON.stringify(answers), now, pos, p.round, p.kind, p.year, p.cls, p.subject).run();
   return json({ ok: true, savedAt: now }, 200, PUBLIC_HEADERS);
 }
 
@@ -809,18 +836,22 @@ export async function sendFamily(request, env, ctx, body) {
   const db = env.DB; const now = nowOf(env);
   const { child, p, paper, st, closed } = await childPaper(env, link, body, now);
   const existing = await db.prepare('SELECT * FROM kazi_attempts WHERE school_id = ?1 AND paper_id = ?2 AND student_id = ?3').bind(link.school_id, p.id, child.studentId).first();
-  if (existing && existing.sent_at) return json({ ok: true, already: true, result: resultView(paper, existing, answersVisible(st, now)) }, 200, PUBLIC_HEADERS);
-  if (closed) throw new HttpError(409, 'CLOSED', 'Muda wa kazi hii umekwisha.', 'Closed.');
+  if (existing && existing.sent_at) return json({ ok: true, already: true, result: resultView(paper, existing, answersVisible(st, now), p.cls) }, 200, PUBLIC_HEADERS);
+  if (closed) throw new HttpError(409, 'CLOSED', 'Muda wa kazi hii umekwisha.', 'The time for this homework has ended.');
   const answers = cleanAnswers(paper, body.answers);
   const r = scoreOf(paper, answers, {});
+  // Records are kept by student for good: the exact paper version answered is stored once (holiday, weekend, CAT and exam histories join later).
+  const hash = (await sha256Hex(p.paper)).slice(0, 32);
+  await db.prepare('INSERT INTO kazi_paper_versions (school_id, paper_id, hash, paper, created_at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO NOTHING').bind(link.school_id, p.id, hash, p.paper, now).run();
   // The final attempt is written once: a second press (or a second phone) finds sent_at already set.
-  await db.prepare(`INSERT INTO kazi_attempts (school_id, paper_id, student_id, link_key, name, answers, items, score, total, started_at, saved_at, sent_at)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?10)
+  await db.prepare(`INSERT INTO kazi_attempts (school_id, paper_id, student_id, link_key, name, answers, items, score, total, started_at, saved_at, sent_at, round, kind, year, cls, subject, paper_hash)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
     ON CONFLICT(school_id, paper_id, student_id) DO UPDATE SET answers = excluded.answers, items = excluded.items, score = excluded.score, total = excluded.total,
-      saved_at = excluded.saved_at, sent_at = excluded.sent_at, link_key = excluded.link_key WHERE kazi_attempts.sent_at IS NULL`)
-    .bind(link.school_id, p.id, child.studentId, link.key, child.name, JSON.stringify(answers), JSON.stringify(r.items), r.score, r.total, now).run();
+      saved_at = excluded.saved_at, sent_at = excluded.sent_at, link_key = excluded.link_key, round = excluded.round, kind = excluded.kind, year = excluded.year,
+      cls = excluded.cls, subject = excluded.subject, paper_hash = excluded.paper_hash WHERE kazi_attempts.sent_at IS NULL`)
+    .bind(link.school_id, p.id, child.studentId, link.key, child.name, JSON.stringify(answers), JSON.stringify(r.items), r.score, r.total, now, p.round, p.kind, p.year, p.cls, p.subject, hash).run();
   const row = await db.prepare('SELECT * FROM kazi_attempts WHERE school_id = ?1 AND paper_id = ?2 AND student_id = ?3').bind(link.school_id, p.id, child.studentId).first();
-  return json({ ok: true, already: Number(row.sent_at) !== now, result: resultView(paper, row, answersVisible(st, now)) }, 200, PUBLIC_HEADERS);
+  return json({ ok: true, already: Number(row.sent_at) !== now, result: resultView(paper, row, answersVisible(st, now), p.cls) }, 200, PUBLIC_HEADERS);
 }
 
 // ------------------------------------------------------------------ pictures
@@ -837,4 +868,14 @@ export async function getPicture(request, env, ctx) {
   if (!papers.some((p) => (p.source_id || p.id) === pic.paper_id)) throw new HttpError(404, 'NO_PICTURE', 'Picha haipo.', 'Picture not on this link.');
   const bytes = pic.data instanceof Uint8Array ? pic.data : new Uint8Array(pic.data);
   return new Response(bytes, { status: 200, headers: { 'content-type': pic.mime, 'cache-control': 'private, max-age=86400', 'x-robots-tag': 'noindex', 'referrer-policy': 'no-referrer' } });
+}
+
+// ------------------------------------------------------------------ one student's history (staff): every paper, answer and mark, kept for good
+export async function kaziStudent(env, staff, url) {
+  assertAdmin(staff);
+  const studentId = s(url.searchParams.get('student'), 64);
+  if (!studentId) throw new HttpError(400, 'NO_STUDENT', 'Chagua mwanafunzi.', 'student required.');
+  const { results } = await env.DB.prepare(`SELECT a.paper_id, a.round, a.kind, a.year, a.cls, a.subject, a.score, a.total, a.sent_at, a.saved_at, a.paper_hash, a.teacher_marks IS NOT NULL AS teacher_marked
+    FROM kazi_attempts a WHERE a.school_id = ?1 AND a.student_id = ?2 ORDER BY COALESCE(a.sent_at, a.saved_at)`).bind(staff.schoolId, studentId).all();
+  return { ok: true, studentId, records: (results || []).map((r) => ({ ...r, percent: r.sent_at && r.total ? Math.round((r.score * 100) / r.total) : null })) };
 }
