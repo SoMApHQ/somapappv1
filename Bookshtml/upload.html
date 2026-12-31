@@ -1093,6 +1093,9 @@
       if(!cls){ showError('Please select class.'); return; }
       if(!subject){ showError('Please select subject.'); return; }
       if(!academicYear){ showError('Please select academic year.'); return; }
+      // Test upload ("majaribio"): hidden from every page (archived), no teacher or pupil is told; only the book reader reads it.
+      if (TEST_MODE && replaceTarget && replaceTarget.id && !(replaceTarget.book && replaceTarget.book.kaziTest === true)) { showError('Majaribio: huwezi kubadilisha kitabu halisi hapa. Fungua ukurasa bila ?majaribio=1.'); return; }
+      const testSave = replaceTarget && replaceTarget.id ? Boolean(replaceTarget.book && replaceTarget.book.kaziTest === true) : TEST_MODE;
       if(selectedFile.size > MAX_DRIVE_FILE_SIZE){ showError('File too large. Keep file under ' + readableSize(MAX_DRIVE_FILE_SIZE)); return; }
 
       // UI lock
@@ -1188,7 +1191,8 @@
           updatedAt: Date.now(),
           updatedBy: normalizeEmailKey(currentUser.email),
           updatedByEmail: currentUser.email,
-          status: 'active',
+          status: testSave ? 'archived' : 'active',
+          ...(testSave ? { kaziTest: true } : {}),
           paid: 0,
           required: 0
         };
@@ -1225,7 +1229,7 @@
           bookId = newBookRef.key;
         }
 
-        if (selectedWordText) {
+        if (selectedWordText && !testSave) {
           await firebase.database().ref(`book_texts/${bookId}`).set({
             bookId,
             title,
@@ -1243,13 +1247,13 @@
         }
 
         try {
-          await writeClassBookIndexes(bookId, bookMeta, previousBook);
+          if (!testSave) await writeClassBookIndexes(bookId, bookMeta, previousBook);
         } catch(err){
           console.warn('Failed to index class_books', err);
         }
 
         // Try to attach book to students in common nodes (best-effort)
-        try {
+        if (!testSave) try {
           // check common paths where student records might exist
           const candidatePaths = ['students','children','kids','pupils','users'];
           const addedToStudents = [];
@@ -1286,7 +1290,7 @@
         }
 
         // Notify teachers of this class
-        try {
+        if (!testSave) try {
           const usersSnap = await firebase.database().ref('users').once('value');
           const users = usersSnap.val() || {};
           const notified = [];
@@ -1323,9 +1327,12 @@
         }
         // No demo questions any more: the book reader makes the real questions from the book (see the word beside each book).
 
+        // The private copy for the book reader (only its token can fetch it; no download is opened for anyone).
+        showMessage(el('<div class="small">Sending the private copy for the question reader…</div>'));
+        const copyOk = await sendReaderCopy(bookId, selectedFile);
         setProgress(100);
         const actionLabel = previousBook ? 'Replaced and kept same book record' : 'Uploaded & registered book';
-        showSuccess(`${actionLabel}: <strong>${title}</strong>. Available to <strong>${cls}</strong>. Book ID: <code>${bookId}</code>${selectedWordText ? '<br>Word text saved for lesson notes.' : ''}${wordUploadError ? '<br>Word download upload failed, but extracted text was kept for lesson notes.' : ''}`);
+        showSuccess(`${testSave ? '<b>MAJARIBIO (hidden from everyone)</b> · ' : ''}${copyOk ? '' : '<b>Private copy for the question reader failed: press "Nakala ya msomaji" on this book below.</b><br>'}${actionLabel}: <strong>${title}</strong>. Available to <strong>${cls}</strong>. Book ID: <code>${bookId}</code>${selectedWordText ? '<br>Word text saved for lesson notes.' : ''}${wordUploadError ? '<br>Word download upload failed, but extracted text was kept for lesson notes.' : ''}`);
 
         // Quick actions UI
         const actions = document.createElement('div');
@@ -1415,6 +1422,86 @@
       }
     }
 
+    // ---------- Private copy for the book reader (SoMAp Worker; staff sign-in; never a public link) ----------
+    const KAZI_WORKER = 'https://somap-sms.somap.workers.dev';
+    const READER_SCHOOL = 'socrates-school';
+    const TEST_MODE = new URLSearchParams(location.search).get('majaribio') === '1';
+    async function workerCall(path, opts){
+      const tok = await currentUser.getIdToken();
+      const res = await fetch(KAZI_WORKER + path, { ...opts, headers: { authorization: 'Bearer ' + tok, ...(opts && opts.json ? { 'content-type': 'application/json' } : {}) }, body: opts && opts.json ? JSON.stringify({ schoolId: READER_SCHOOL, ...opts.json }) : (opts && opts.body) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.messageEn || data.message || ('HTTP ' + res.status));
+      return data;
+    }
+    async function sendReaderCopy(bookId, file){
+      try {
+        if (!currentUser || !file) return false;
+        const buf = await file.arrayBuffer();
+        const sha = [...new Uint8Array(await crypto.subtle.digest('SHA-256', buf))].map((b) => b.toString(16).padStart(2, '0')).join('');
+        const s = await workerCall('/kazi/bookfile/start', { method: 'POST', json: { bookId, sha256: sha, size: buf.byteLength, name: file.name, mime: file.type || '' } });
+        if (!s.already) for (let i = 0; i < s.parts; i++) {
+          let tries = 0;
+          for (;;) {
+            try { await workerCall(`/kazi/bookfile/part?school=${READER_SCHOOL}&bookId=${encodeURIComponent(bookId)}&sha=${sha}&i=${i}`, { method: 'POST', body: buf.slice(i * s.partSize, (i + 1) * s.partSize) }); break; }
+            catch (e) { if (++tries >= 3) throw e; await new Promise((r) => setTimeout(r, 1500 * tries)); }
+          }
+        }
+        await workerCall('/kazi/bookfile/done', { method: 'POST', json: { bookId, sha256: sha } });
+        return true;
+      } catch (e) { console.warn('reader copy failed', e); return false; }
+    }
+    function pickReaderCopy(id){
+      const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.pdf,.docx,application/pdf';
+      inp.onchange = async () => {
+        const f = inp.files && inp.files[0]; if (!f) return;
+        showMessage(el('<div class="small">Sending the private copy for the question reader…</div>'));
+        const ok = await sendReaderCopy(id, f);
+        if (ok) showSuccess('Private copy saved for the question reader.'); else showError('The private copy failed. Check that it is the same file as this book, then try again.');
+        questionWordsAsked = false; loadQuestionWords();
+      };
+      inp.click();
+    }
+    // Made-up books for a test (majaribio): built here, nothing private in them.
+    let testVersion = 0;
+    const TEST_LINES = (v) => ['MADE-UP SCIENCE BOOK (TEST ONLY, version ' + v + ')', 'CHAPTER 1: PLANTS', 'A plant has roots, a stem, leaves, flowers and fruits. The roots take water from the soil. The leaves make food using sunlight.',
+      'Exercise 1', 'Q1. Which part of a plant takes water from the soil? (A) leaf (B) root (C) flower', 'Q2. Which part of a plant makes food? (A) leaf (B) root (C) seed',
+      'Q3. Where are seeds found? (A) in roots (B) in fruits (C) in stems', v > 1 ? 'Q4. Which part holds the plant up and carries water? (A) stem (B) flower (C) fruit' : 'Q4. Which part holds the plant up? (A) stem (B) flower (C) fruit',
+      'Q5. Plants need sunlight to make food. True or False?', 'Q6. How many parts of a plant are named in this chapter? Write a number.',
+      'CHAPTER 2: WATER', 'Water is found in rivers, lakes, seas and wells. Rain falls from clouds. We boil water to make it safe to drink. Water boils at 100 degrees Celsius.',
+      'Exercise 2', 'Q1. Where does rain fall from? (A) clouds (B) wells (C) rivers', 'Q2. Why do we boil water? (A) to make it cold (B) to make it safe to drink (C) to make it salty',
+      'Q3. At how many degrees Celsius does water boil? Write a number.', 'Q4. A lake has water. True or False?', v > 1 ? 'Q5. Which falls from clouds? (A) rain (B) sand (C) stone' : 'Q5. Which is NOT a source of water? (A) well (B) sea (C) stone'];
+    function testPdf(v){
+      const esc = (s) => s.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+      const content = 'BT /F1 10 Tf 40 800 Td 14 TL\n' + TEST_LINES(v).flatMap((l) => l.match(/.{1,88}(\s|$)/g)).map((l) => '(' + esc(l.trim()) + ") '").join('\n') + '\nET';
+      const objs = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+        '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>', '<< /Length ' + content.length + ' >>\nstream\n' + content + '\nendstream'];
+      let out = '%PDF-1.4\n'; const offs = [];
+      objs.forEach((o, i) => { offs.push(out.length); out += (i + 1) + ' 0 obj\n' + o + '\nendobj\n'; });
+      const x = out.length;
+      out += 'xref\n0 ' + (objs.length + 1) + '\n0000000000 65535 f \n' + offs.map((o) => String(o).padStart(10, '0') + ' 00000 n \n').join('') + 'trailer\n<< /Size ' + (objs.length + 1) + ' /Root 1 0 R >>\nstartxref\n' + x + '\n%%EOF\n';
+      return new File([out], 'majaribio-science-v' + v + '.pdf', { type: 'application/pdf' });
+    }
+    async function testDocx(v){
+      const zip = new JSZip();
+      const x = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      zip.file('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
+      zip.file('_rels/.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
+      zip.file('word/document.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' + TEST_LINES(v).map((l) => '<w:p><w:r><w:t xml:space="preserve">' + x(l) + '</w:t></w:r></w:p>').join('') + '</w:body></w:document>');
+      const blob = await zip.generateAsync({ type: 'blob', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+      return new File([blob], 'majaribio-science-v' + v + '.docx', { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+    }
+    function setupTestMode(){
+      if (!TEST_MODE) return;
+      const bar = document.createElement('div');
+      bar.style.cssText = 'margin:10px 0;padding:10px;border:2px dashed #b45309;border-radius:10px;background:#fffbeb';
+      bar.innerHTML = '<b>MAJARIBIO</b>: books saved here are hidden from every page (archived), no teacher or pupil is told, and only the question reader reads them. '
+        + '<button class="chip" id="tWord" type="button">Make a test Word book</button> <button class="chip" id="tPdf" type="button">Make a test PDF book</button>';
+      (document.querySelector('main') || document.body).prepend(bar);
+      const use = async (make) => { testVersion = replaceTarget ? 2 : 1; const f = await make(testVersion); handleFiles([f]); titleInput.value = titleInput.value || ('Majaribio: ' + f.name); };
+      document.getElementById('tWord').onclick = () => use(testDocx);
+      document.getElementById('tPdf').onclick = () => use(async (v) => testPdf(v));
+    }
+    setupTestMode();
     // The one word beside each book from the book reader (Kipya, Kinasomwa, Tayari, Kimebadilika, Kimeondolewa). Read only.
     const QUESTION_WORDS_URL = 'https://somap-sms.somap.workers.dev/kazi/bookwords';
     let questionWords = null; let questionWordsAsked = false;
@@ -1422,7 +1509,7 @@
       const w = questionWords && questionWords[id];
       if (!w) return '';
       const when = new Date(w.at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
-      return `<span class="chip" title="Practice questions from this book">Maswali: <b>${escapeHtml(w.label)}</b> · ${escapeHtml(when)}</span>`;
+      return `<span class="chip" title="Practice questions from this book">Maswali: <b>${escapeHtml(w.label)}</b> · ${escapeHtml(when)}${w.copy === 'none' && w.label !== 'Kimeondolewa' ? ' · <b>nakala ya msomaji haipo</b>' : ''}</span>`;
     }
     function loadQuestionWords(){
       if (questionWordsAsked) return; questionWordsAsked = true;
@@ -1473,6 +1560,7 @@
              ${isWordBookRecord(book) && !isGoogleDocumentUrl(bookUrl(book)) ? `<button class="chip" data-action="migrateWord" data-id="${escapeHtml(id)}">Make Browser Reading Copy</button>` : ''}
              ${isWordBookRecord(book) ? `<button class="chip" data-action="protectWord" data-id="${escapeHtml(id)}">Disable Word Download</button>` : ''}
              <button class="chip" data-action="replace" data-id="${escapeHtml(id)}">Replace</button>
+             <button class="chip" data-action="readerCopy" data-id="${escapeHtml(id)}" title="Send this book's own file privately to the question reader">Nakala ya msomaji</button>
             ${isArchived ? `<span class="chip">Hidden from SoMAp</span>` : `<button class="chip" data-action="archive" data-id="${escapeHtml(id)}">Archive / Hide</button>`}
             <button class="chip danger-btn" data-action="delete" data-id="${escapeHtml(id)}" ${isArchived ? '' : 'disabled'} title="${escapeHtml(deleteHelp)}">${escapeHtml(deleteHelp)}</button>
             ${previousAssets.length ? `<button class="chip" data-action="deletePrevious" data-id="${escapeHtml(id)}">Delete Previous Asset</button>` : ''}
@@ -1495,6 +1583,7 @@
         const action = btn.dataset.action;
         try {
           if (action === 'replace') startReplaceFlow(entry);
+          if (action === 'readerCopy') pickReaderCopy(entry.id);
           if (action === 'archive') await archiveBook(entry);
           if (action === 'delete') await deleteWholeBook(entry);
            if (action === 'deletePrevious') await chooseAndDeletePreviousAsset(entry);
