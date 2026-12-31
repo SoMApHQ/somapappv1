@@ -37,6 +37,7 @@ import { HttpError, corsHeaders, errorResponse, json, readJson } from './http.js
 import { adjustWallet, assertHq, gatewayInfo, overview, pipeTest, setSchoolSender, updateConfig, updateSchoolSettings } from './hq.js';
 import { finishCampaign, getCampaign, listCampaigns, resolveSender, schoolPrefixes, sendChunk, startCampaign } from './send.js';
 import { handleWebhook } from './webhook.js';
+import { changePhone, checkDelivery, markCalled, phoneHistory, precheck, resend, unreached } from './reach.js';
 import { deleteTemplate, listTemplates, saveTemplate } from './templates.js';
 import { cleanupReports, createReport, getReport } from './reports.js';
 import { cleanupCerts, createCert, findCertForView, listCerts } from './certs.js';
@@ -200,6 +201,13 @@ export async function handle(request, env, ctx) {
   if (method === 'POST' && path === '/kazi/send') return json(await kaziSend(env, staff, body, fb));
   if (method === 'POST' && path === '/kazi/pump') return json(await kaziPumpStaff(env, staff, body));
   if (method === 'POST' && path === '/kazi/retry') return json(await kaziRetry(env, staff, body));
+  if (method === 'POST' && path === '/sms/delivery/check') return json(await checkDelivery(env, staff, body));
+  if (method === 'GET' && path === '/sms/unreached') return json(await unreached(env, staff, url));
+  if (method === 'POST' && path === '/sms/resend') return json(await resend(env, staff, body));
+  if (method === 'POST' && path === '/sms/called') return json(await markCalled(env, staff, body));
+  if (method === 'POST' && path === '/sms/precheck') return json(await precheck(env, staff, body));
+  if (method === 'POST' && path === '/phone/change') return json(await changePhone(env, staff, body));
+  if (method === 'GET' && path === '/phone/history') return json(await phoneHistory(env, staff, url));
   if (method === 'POST' && path === '/kazi/family') return json(await kaziFamilyLink(env, staff, body));
   if (method === 'POST' && path === '/kazi/test') return json(await kaziTest(env, staff, body));
   if (method === 'GET' && path === '/kazi/student') return json(await kaziStudent(env, staff, url));

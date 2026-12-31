@@ -647,3 +647,93 @@ test('My progress: only the child\'s own finished work, average, graph points, p
   assert.equal(other.done, 0, 'the sister\'s work is not counted for her brother');
   assert.equal(JSON.stringify(f.data).includes('S3'), false, 'no other family');
 });
+
+test('Hawajapata SMS: latest SMS per family and kind, plain reasons (never invented), no-number children; resend only on press and never twice; precheck', async () => {
+  const w = await world();
+  w.env.DB.sqlite.exec("UPDATE kazi_papers SET status = 'approved'");
+  w.env.DB.sqlite.prepare("INSERT INTO st_snapshots (school_id, year, student_id, data, made_at, brief) VALUES (?, 2026, 'S9', ?, 1, ?)").run(SOC, JSON.stringify({ phone: '' }), JSON.stringify({ name: 'HAPANA SIMU', fullName: 'HAPANA SIMU', cls: 'Class 6', phones: [] }));
+  w.env.DB.sqlite.prepare("INSERT INTO st_snapshots (school_id, year, student_id, data, made_at, brief) VALUES (?, 2026, 'S8', ?, 1, ?)").run(SOC, JSON.stringify({ phone: '0712' }), JSON.stringify({ name: 'NAMBA FUPI', fullName: 'NAMBA FUPI', cls: 'Class 3', phones: [] }));
+  await admin(w, 'POST', '/kazi/send', { who: 'parents', confirm: true });
+  await pumpAll(w);
+  w.env.DB.sqlite.exec("UPDATE messages SET bucket = 'live'"); // the list follows real SMS only
+  const uid = (p) => w.env.DB.one('SELECT gateway_uid FROM messages WHERE msisdn = ?', p).gateway_uid;
+  const u1 = uid('255713000001'), u4 = uid('255713000004');
+  w.env.LIVE_ENABLED = 'true'; w.env.SWALASMS_LIVE_KEY = 'swl_live_TESTONLY';
+  w.swala = async (url, init, body) => {
+    const m = url.match(/\/v1\/sms\/messages\/([^/?]+)$/);
+    if (m) { const id = decodeURIComponent(m[1]); return { status: 200, json: { success: true, data: { uid: id, status: id === u1 ? 'delivered' : id === u4 ? 'failed' : 'sent', failure_reason: id === u4 ? 'failed' : null } } }; }
+    if (url.endsWith('/v1/sender-ids')) return { status: 200, json: { success: true, data: [] } };
+    for (const r of body.recipients || []) w.sent.push({ to: r.to || r, text: body.message || r.message });
+    return { status: 202, json: { success: true, data: { messages: (body.recipients || []).map((r) => ({ to: r.to || r, message_uid: 'u-' + Math.random(), status: 'queued', units: 1 })) } } };
+  };
+  let r = await admin(w, 'POST', '/sms/delivery/check', { before: Date.now() + 1000 });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.checked, 3);
+  r = await call(worker, w, 'GET', `/sms/unreached?school=${SOC}&year=2026`, { email: ADMIN });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const by = Object.fromEntries(r.data.rows.map((x) => [x.phone || x.children[0].name, x]));
+  assert.equal(by['0713000004'].reason, 'Haikufika (SwalaSMS haikutaja sababu)', 'no exact reason: said so, nothing invented');
+  assert.equal(by['0713000004'].children[0].cls, 'Class 4');
+  assert.equal(by['0713000003'].reason, 'Bado haijulikani kama imefika');
+  assert.equal(by['0712'].reason, 'Namba si sahihi kwenye rekodi');
+  assert.equal(r.data.rows.find((x) => x.children[0].name === 'HAPANA SIMU').reason, 'Hakuna namba kwenye rekodi');
+  assert.equal(r.data.rows.some((x) => x.phone === '0713000001'), false, 'delivered families are not listed');
+  assert.deepEqual(r.data.totals, [{ kind: 'Kazi ya likizo', delivered: 1, failed: 1, unknown: 1 }], 'each family once, by its latest SMS');
+  // Try again: only the failed one, once.
+  const failedId = by['0713000004'].messageId;
+  const sentBefore = w.sent.length;
+  r = await admin(w, 'POST', '/sms/resend', { messageId: by['0713000003'].messageId });
+  assert.equal(r.status, 409, 'not failed: not sent again');
+  r = await admin(w, 'POST', '/sms/resend', { messageId: failedId });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  await pumpAll(w);
+  assert.equal(w.sent.length, sentBefore + 1);
+  r = await admin(w, 'POST', '/sms/resend', { messageId: failedId });
+  assert.equal(r.status, 409, 'the same words are already on their way: never twice');
+  r = await admin(w, 'POST', '/sms/called', { msisdn: '0713000004', messageId: failedId });
+  assert.equal(r.status, 200);
+  // Before a send: no number, wrong number, failed twice before.
+  w.env.DB.sqlite.exec("INSERT INTO messages (id, campaign_id, chunk_index, item_index, school_id, bucket, msisdn, text, status, created_at) SELECT 'x1', campaign_id, 0, 1, school_id, 'live', '255713000003', 't', 'failed', " + (Date.now() + 5) + " FROM messages LIMIT 1");
+  w.env.DB.sqlite.exec("INSERT INTO messages (id, campaign_id, chunk_index, item_index, school_id, bucket, msisdn, text, status, created_at) SELECT 'x2', campaign_id, 0, 2, school_id, 'live', '255713000003', 't', 'failed', " + (Date.now() + 6) + " FROM messages LIMIT 1");
+  r = await admin(w, 'POST', '/sms/precheck', { phones: ['0713000001', '', '0712', '0713000003'] });
+  assert.deepEqual([r.data.willSend, r.data.noNumber, r.data.invalid, r.data.failedTwice], [2, 1, 1, 1]);
+});
+
+test('one phone change: the Worker\'s numbers for 2026 and 2027, homework and statement links follow (same key), a partial family splits, kept with who and when; only staff who edit students', async () => {
+  const w = await world();
+  w.env.DB.sqlite.exec("UPDATE kazi_papers SET status = 'approved'");
+  w.env.DB.sqlite.prepare("INSERT INTO st_snapshots (school_id, year, student_id, data, made_at, brief) VALUES (?, 2027, 'S1', ?, 1, ?)").run(SOC, JSON.stringify({ phone: '0713 000 001' }), JSON.stringify({ name: 'AMANI TEST ONE', cls: 'Class 4', phones: ['255713000001'] }));
+  await admin(w, 'POST', '/kazi/send', { who: 'parents', confirm: true });
+  const key = linkOf(w, 'family', '255713000001');
+  const sh = (await import('../src/util.js')).sha256Hex;
+  const stHash = (await sh(`stmt|${SOC}|2026|255713000001`)).slice(0, 32);
+  w.env.DB.sqlite.prepare("INSERT INTO st_links (key, school_id, year, ref_hash, phone, children, created_at, updated_at, expires_at) VALUES ('StLinkAAAAAAAA', ?, 2026, ?, '255713000001', ?, 1, 1, 9999999999999)")
+    .run(SOC, stHash, JSON.stringify([{ studentId: 'S1', name: 'Amani' }, { studentId: 'S2', name: 'Neema' }]));
+  // Not allowed: a teacher.
+  w.rtdb.users['teacher_x@example_com'] = { role: 'teacher', schoolId: '' };
+  let r = await call(worker, w, 'POST', '/phone/change', { email: 'teacher.x@example.com', body: { schoolId: SOC, old: '0713000001', new: '0713555555', studentIds: ['S1'] } });
+  assert.equal(r.status, 403);
+  // Only S1 changes: S1 leaves the old links, gets the new phone's link; S2 stays.
+  r = await admin(w, 'POST', '/phone/change', { old: '0713000001', new: '0713555555', studentIds: ['S1'], fields: [{ id: 'S1', where: 'students', fields: ['parentPhone'] }] });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.snapshots, 2, '2026 and 2027');
+  for (const y of [2026, 2027]) assert.deepEqual(JSON.parse(w.env.DB.one('SELECT brief FROM st_snapshots WHERE student_id = ? AND year = ?', 'S1', y).brief).phones, ['255713555555']);
+  assert.deepEqual(JSON.parse(w.env.DB.one("SELECT brief FROM st_snapshots WHERE student_id = 'S2'").brief).phones, ['255713000001'], 'S2 untouched');
+  const oldKids = JSON.parse(w.env.DB.one('SELECT children FROM kazi_links WHERE key = ?', key).children).map((c) => c.studentId);
+  assert.deepEqual(oldKids, ['S2']);
+  const nk = w.env.DB.one("SELECT key, children FROM kazi_links WHERE kind = 'family' AND phone = '255713555555'");
+  assert.deepEqual(JSON.parse(nk.children).map((c) => c.studentId), ['S1']);
+  assert.equal(w.env.DB.one('SELECT COUNT(*) AS n FROM kazi_family_rounds WHERE link_key = ?', nk.key).n, 1, 'the new link counts as told: no SMS by itself');
+  // Then S2 too: the old link moves whole, same key.
+  r = await admin(w, 'POST', '/phone/change', { old: '0713000001', new: '0713555555', studentIds: ['S2'] });
+  assert.equal(r.status, 200);
+  const st = w.env.DB.one("SELECT key, phone, ref_hash FROM st_links WHERE key = 'StLinkAAAAAAAA'");
+  assert.equal(st.phone, '255713000001', 'S1 had moved to a new statement link first');
+  const stNew = w.env.DB.one("SELECT children FROM st_links WHERE phone = '255713555555'");
+  assert.deepEqual(JSON.parse(stNew.children).map((c) => c.studentId).sort(), ['S1', 'S2']);
+  r = await call(worker, w, 'GET', `/phone/history?school=${SOC}`, { email: ADMIN });
+  assert.equal(r.data.changes.length, 2); assert.equal(r.data.changes[0].old, '0713000001'); assert.equal(r.data.changes[0].by, ADMIN);
+  // Homework to parents after the change: nothing new goes by itself.
+  r = await admin(w, 'POST', '/kazi/send', { who: 'parents', confirm: true });
+  assert.equal(r.data.queued, 0);
+});

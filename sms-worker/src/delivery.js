@@ -55,11 +55,40 @@ export async function refreshKaziDelivery(env, { schoolId, round, before, limit 
   return out;
 }
 
-/** Delivery counts of a round's homework SMS (by message status). */
+/** Delivery of a round's homework SMS: each family counted ONCE, by its latest SMS. */
 export async function kaziDeliveryCounts(db, schoolId, round) {
-  const { results } = await db.prepare(`SELECT m.status, COUNT(*) AS n FROM messages m WHERE m.school_id = ?1
-    AND m.ref IN (SELECT 'kazi:' || kind || ':' || link_key FROM kazi_outbox WHERE school_id = ?1 AND round = ?2 AND kind = 'family') GROUP BY m.status`).bind(schoolId, round).all();
+  const { results } = await db.prepare(`SELECT m.msisdn, m.status FROM messages m WHERE m.school_id = ?1
+    AND m.ref IN (SELECT 'kazi:' || kind || ':' || link_key FROM kazi_outbox WHERE school_id = ?1 AND round = ?2 AND kind = 'family') ORDER BY m.created_at`).bind(schoolId, round).all();
+  const last = new Map(); for (const r of results || []) last.set(r.msisdn, r.status);
   const c = { delivered: 0, failed: 0, unknown: 0 };
-  for (const r of results || []) { if (r.status === 'delivered') c.delivered += Number(r.n); else if (r.status === 'failed') c.failed += Number(r.n); else c.unknown += Number(r.n); }
+  for (const st of last.values()) { if (st === 'delivered') c.delivered++; else if (st === 'failed' || st === 'rejected') c.failed++; else c.unknown++; }
   return c;
+}
+
+/** Every kind of SMS (fees, results, forms, certificates, ...): asks SwalaSMS about those not final yet, a few per request. */
+export async function refreshDelivery(env, { schoolId, before, days = 30, limit = 15 }) {
+  const db = env.DB; const since = Date.now() - Math.max(1, Math.min(120, days)) * 24 * 3600 * 1000;
+  const where = `m.school_id = ?1 AND m.bucket = 'live' AND m.gateway_uid IS NOT NULL AND m.status IN ('queued', 'sent', 'processing', 'accepted') AND m.created_at >= ?2 AND COALESCE(m.updated_at, 0) < ?3`;
+  const { results } = await db.prepare(`SELECT m.id, m.bucket, m.gateway_uid FROM messages m WHERE ${where} ORDER BY m.updated_at LIMIT ${Math.max(1, Math.min(25, limit))}`).bind(schoolId, since, before).all();
+  const out = await askEach(env, results || []);
+  const left = await db.prepare(`SELECT COUNT(*) AS n FROM messages m WHERE ${where}`).bind(schoolId, since, before).first();
+  out.left = out.error && !out.checked ? 0 : Number(left?.n || 0);
+  return out;
+}
+async function askEach(env, rows) {
+  const db = env.DB;
+  const out = { checked: 0, delivered: 0, failed: 0, waiting: 0, error: null };
+  const gws = {};
+  for (const m of rows) {
+    const kind = m.bucket === 'live' ? 'live' : 'test';
+    let r;
+    try { r = await (gws[kind] ||= gatewayForKey(kind, env)).message(m.gateway_uid); } catch (e) { out.error = String(e && e.code || e && e.message || e).slice(0, 80); break; }
+    out.checked++;
+    if (!r.ok) { out.error = String(r.code || r.message || 'ERROR').slice(0, 80); await db.prepare('UPDATE messages SET updated_at = ?2 WHERE id = ?1').bind(m.id, Date.now()).run(); if (r.status === 401 || r.status === 403) break; continue; }
+    const st = String((r.data && r.data.status) || '').toLowerCase();
+    const fin = FINAL[st];
+    if (fin) { out[fin]++; await markDelivery(env, m.gateway_uid, fin, fin === 'failed' ? String(r.data.failure_reason || r.data.error || st) : null); }
+    else { out.waiting++; await db.prepare('UPDATE messages SET status = ?2, updated_at = ?3 WHERE id = ?1').bind(m.id, st === 'sent' ? 'sent' : 'queued', Date.now()).run(); }
+  }
+  return out;
 }
