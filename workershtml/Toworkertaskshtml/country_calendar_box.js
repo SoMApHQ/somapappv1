@@ -52,7 +52,7 @@
     render();
   }
   // PAUSED (1 Jan 2027): Confirm waits until public holidays can never be opened by a School Calendar record.
-  var PAUSED = true;
+  var PAUSED = false;
   function mayConfirm() { return !PAUSED && st.me && (st.me.isHq || st.me.role === 'admin'); }
 
   function render() {
