@@ -88,6 +88,7 @@
       (D.bank && !staff ? '<p class="lead">These practice questions were made from your class book. Children see them only after you approve, and only for practice (they never count in report forms). Check each answer and its <b>Learn</b> note; change, add another accepted answer or remove a question. Then press <b>Approve</b>, or <b>Return</b> with the reason.</p>' : '') +
       (staff || D.bank ? '' : '<p class="lead">Check every question, its answer and its <b>Learn</b> note (the child sees it only after sending, under a wrong or empty answer). You can change an answer, add another accepted answer, change the note or remove a question. When you are happy, press <b>Approve</b>; if there is a problem, press <b>Return</b> and write the reason.</p>') +
       '<div class="sum">' + D.papers.map(function (p) { var s = STATUS[p.status] || [p.status, '']; return '<a href="#p-' + esc(p.id) + '" class="chip ' + s[1] + '">' + esc(p.cls) + ' · ' + esc(p.subject) + '</a>'; }).join('') + '</div></section>';
+    if (D.pupils && D.pupils.length) html += pupilsHtml();
     if (!D.papers.length) html += '<section class="card center"><p class="lead">' + (D.bank ? 'There are no practice questions to check now.' : 'There is no homework to check now.') + '</p></section>';
     D.papers.forEach(function (p) {
       var s = STATUS[p.status] || [p.status, ''];
@@ -139,6 +140,35 @@
     });
     app.innerHTML = html;
     wire();
+  }
+
+  // The teacher's own pupils: homework, practice, average by subject, the weakest topics of the class. One tap opens a child.
+  var pupilOpen = {}, pupilData = {};
+  function pct(v) { return v == null ? '–' : v + '%'; }
+  function pupilsHtml() {
+    return '<section class="card"><div class="eyebrow">My pupils</div><p class="muted">Homework and practice of the children you teach (for you only; parents see only their own child). Tap a name to see the child\'s work.</p>' +
+      D.pupils.map(function (c) {
+        return '<details class="box"' + (pupilOpen['c:' + c.cls + c.year] ? ' open' : '') + ' data-pc="' + esc(c.cls + c.year) + '"><summary><b>' + esc(c.cls) + '</b> (' + c.year + ') · ' + c.children.length + ' children</summary>' +
+          (c.weak.length ? '<p class="note gold">Weakest topics of the class: ' + c.weak.map(function (w) { return esc(w.topic) + ' (' + esc(w.subject) + ')'; }).join(', ') + '</p>' : '') +
+          '<table class="sch"><thead><tr><td><b>Child</b></td><td><b>Homework</b></td><td><b>Practice</b></td><td></td></tr></thead><tbody>' +
+          c.children.map(function (k) {
+            var tag = !k.opened ? 'Not opened' : k.early ? 'Too early to say' : k.help ? 'Needs help' : k.busy ? 'Works often' : '';
+            return '<tr class="prow" data-pupil="' + esc(k.studentId) + '"><td>' + esc(k.name) + '</td><td>' + k.homework + ' · ' + pct(k.homeworkAvg) + '</td><td>' + k.practice + ' · ' + pct(k.practiceAvg) + '</td><td>' +
+              (tag ? '<span class="chip ' + (k.help ? 'bad' : k.busy ? 'ok' : '') + '">' + tag + '</span>' : '') + '</td></tr>' +
+              (pupilOpen[k.studentId] ? '<tr><td colspan="4">' + pupilBox(k.studentId) + '</td></tr>' : '');
+          }).join('') + '</tbody></table></details>';
+      }).join('') + '</section>';
+  }
+  function pupilBox(id) {
+    var p = pupilData[id];
+    if (!p) return '<div class="muted">Loading…</div>';
+    if (p.error) return '<div class="note red">' + esc(p.error) + '</div>';
+    return (p.subjects.length ? '<div class="muted">' + p.subjects.map(function (s) { return esc(s.subject) + ': homework ' + pct(s.homework) + ', practice ' + pct(s.practice); }).join(' · ') + '</div>' : '') +
+      (p.weak.length ? '<div>Hard topics: ' + p.weak.map(function (w) { return esc(w.topic); }).join(', ') + '</div>' : '') +
+      (p.work.length ? '<ol class="kids">' + p.work.slice(0, 15).map(function (w) {
+        return '<li>' + esc(new Date(w.at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })) + ' · ' + esc(w.subject) + ' · ' + (w.what === 'practice' ? 'practice' : 'homework') + ' · <b>' + (w.sent ? pct(w.percent) : 'not sent') + '</b>' +
+          (w.wrong.length ? ' <span class="muted">(missed: ' + w.wrong.map(esc).join(', ') + ')</span>' : '') + '</li>';
+      }).join('') + '</ol>' : '<div class="muted">No work yet.</div>');
   }
 
   // The scheme: which topic is taught in which week. SoMAp made a draft from the book and the school calendar.
@@ -283,6 +313,16 @@
           busy = true; api('POST', '/kazi/t/decide', { k: K, paperId: p, decision: 'return', reason: why }).then(function (r) { after(r, 'Returned with your reason.'); });
         };
       });
+    });
+    app.querySelectorAll('details[data-pc]').forEach(function (d) { d.ontoggle = function () { pupilOpen['c:' + d.dataset.pc] = d.open; }; });
+    app.querySelectorAll('tr[data-pupil]').forEach(function (r) {
+      r.onclick = function () {
+        var id = r.dataset.pupil; pupilOpen[id] = !pupilOpen[id]; render();
+        if (!pupilOpen[id] || (pupilData[id] && !pupilData[id].error)) return;
+        api('POST', '/kazi/t/pupil', { k: K, studentId: id }, 2).then(function (x) {
+          pupilData[id] = x && x.ok ? x : { error: (x && (x.messageEn || x.message)) || 'It did not open. Tap again.' }; render();
+        });
+      };
     });
     app.querySelectorAll('details.scheme').forEach(function (box) {
       var p = box.dataset.sch;

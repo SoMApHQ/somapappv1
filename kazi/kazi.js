@@ -89,21 +89,36 @@
     var n = answeredCount(p, a);
     return n ? '<span class="chip go">Started ' + n + '/' + p.questions.length + '</span>' : '<span class="chip">Start</span>';
   }
+  // Homework that must be done (holiday now, weekend later) comes first, until it is sent; practice is below and always open.
+  var KIND_WORD = { holiday: 'Holiday homework', weekend: 'Weekend homework', homework: 'Homework' };
+  function kindWord(p) { return KIND_WORD[p.kind] || 'Homework'; }
+  function dayOf(ms) { return new Date(ms).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'long' }); }
+  function mustDo(p) { return !p.result && !p.closed; }
+  function paperRow(c, p, ci, pi) {
+    var sub = p.questions.length + ' questions · ' + (p.scale ? 'marks out of ' + p.scale.to : p.totalMarks + ' marks');
+    if (mustDo(p)) return '<button class="paper must" data-c="' + ci + '" data-p="' + pi + '"><span><b>' + esc(p.subject) + '</b><small>' + esc(kindWord(p)) + ' · ' + sub + '</small>' +
+      (p.closesAt ? '<small class="due">Last day: <b>' + esc(dayOf(p.closesAt)) + '</b></small>' : '') + '</span>' + paperStatus(c, p) + '</button>';
+    return '<button class="paper" data-c="' + ci + '" data-p="' + pi + '"><span><b>' + esc(p.subject) + '</b><small>' + esc(kindWord(p)) + ' · ' + (p.result ? sub : 'the time ended, not sent') + '</small></span>' +
+      (p.result ? paperStatus(c, p) : '<span class="chip soft">Ended</span>') + '</button>';
+  }
   function home() {
     setYoung('');
     S.paper = null;
     var d = S.data;
-    var html = '<section class="card lift"><div class="eyebrow">Holiday homework</div><h2>' + (d.children.length > 1 ? 'Choose a child' : d.children.length ? 'Hello ' + esc(d.children[0].name) + '!' : 'Hello!') + '</h2>' +
-      '<p class="lead">Let the child do it alone. After sending, the marks come at once.</p>' +
-      (d.closed ? '<p class="note red">The time for this homework has ended. You can only see the results.</p>' : d.closesAt ? '<p class="note">Last day: <b>' + esc(new Date(d.closesAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })) + '</b></p>' : '') + '</section>';
+    var musts = 0; d.children.forEach(function (c) { musts += c.papers.filter(mustDo).length; });
+    var html = '<section class="card lift"><div class="eyebrow">' + (musts ? 'Must do first' : 'Homework and practice') + '</div><h2>' + (d.children.length > 1 ? 'Choose a child' : d.children.length ? 'Hello ' + esc(d.children[0].name) + '!' : 'Hello!') + '</h2>' +
+      '<p class="lead">' + (musts ? 'Finish the homework marked <b>Must do</b> before its last day. Let the child do it alone; the marks come at once after sending.' : 'Let the child do it alone. After sending, the marks come at once.') + '</p></section>';
     html += progressCard(d);
     if (!d.children.length) html += '<section class="card center"><p class="lead">There is no homework for this link yet. Open it again later.</p></section>';
     d.children.forEach(function (c, ci) {
       html += '<section class="card"><div class="kid"><span class="avatar">' + esc((c.name || '?')[0]) + '</span><div><h3>' + esc(c.name) + '</h3><div class="muted">' + esc(c.cls) + '</div></div></div>';
       if (!c.papers.length && !(c.practice || []).length) html += '<div class="paper wait"><span><b>Not ready yet</b><small>The teacher is still checking this homework. Open this link again later.</small></span><span class="chip soft">Soon</span></div>';
-      c.papers.forEach(function (p, pi) {
-        html += '<button class="paper" data-c="' + ci + '" data-p="' + pi + '"><span><b>' + esc(p.subject) + '</b><small>' + p.questions.length + ' questions · ' + (p.scale ? 'marks out of ' + p.scale.to : p.totalMarks + ' marks') + '</small></span>' + paperStatus(c, p) + '</button>';
-      });
+      var idx = c.papers.map(function (p, pi) { return pi; });
+      var must = idx.filter(function (pi) { return mustDo(c.papers[pi]); }).sort(function (a, b) { return (c.papers[a].closesAt || 9e15) - (c.papers[b].closesAt || 9e15); });
+      var done = idx.filter(function (pi) { return !mustDo(c.papers[pi]); });
+      if (must.length) html += '<div class="mbox"><div class="eyebrow red">Must do (' + must.length + ')</div>' + must.map(function (pi) { return paperRow(c, c.papers[pi], ci, pi); }).join('') + '</div>';
+      if (done.length) html += (must.length ? '<details class="dbox"><summary>Homework done (' + done.length + ')</summary>' : '<div class="dbox"><div class="eyebrow">Homework done</div>') +
+        done.map(function (pi) { return paperRow(c, c.papers[pi], ci, pi); }).join('') + (must.length ? '</details>' : '</div>');
       html += practiceBlock(c, ci) + '</section>';
     });
     app.innerHTML = html;
@@ -232,7 +247,8 @@
     return '<section class="card prog" id="prog" role="button" tabindex="0" aria-label="My progress">' +
       (d.children.length > 1 ? '<div class="pk">' + d.children.map(function (x, j) { return '<button class="pkb' + (j === i ? ' on' : '') + '" data-pk="' + j + '">' + esc(x.name) + '</button>'; }).join('') + '</div>' : '') +
       '<div class="pr"><div><div class="eyebrow">My progress</div><b>' + esc(c.name) + '</b>' +
-      '<div class="muted">' + (p.done ? p.done + ' done · average <b>' + p.average + '%</b>' : 'No work finished yet') + '</div></div>' +
+      '<div class="muted">' + (p.done ? 'Homework: ' + p.done + ' done · average <b>' + p.average + '%</b>' : 'Homework: none finished yet') + '</div>' +
+      (p.practiceDone ? '<div class="muted">Practice: ' + p.practiceDone + ' done · average <b>' + p.practiceAverage + '%</b></div>' : '') + '</div>' +
       '<div class="sp">' + spark(p.spark, 84, 30) + '<span class="go">›</span></div></div></section>';
   }
   function chart(points) {

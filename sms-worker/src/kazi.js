@@ -29,6 +29,7 @@ import { alreadyGot, freshText, targetOf } from './follow.js';
 import { FAIL_WINDOW_MS, KEY_RE, MAX_FAILS_PER_WINDOW, ipHash, newKey } from './reports.js';
 import { normalizeRole, sha256Hex } from './util.js';
 import { BANK_ROUND, bankPictureAllowed, bankTeacherView, decideBank, editBank, mergePractice, practiceForFamily, runBanks } from './practice.js';
+import { teacherPupils } from './maendeleo.js';
 
 const PUBLIC_HEADERS = { 'x-robots-tag': 'noindex, nofollow', 'referrer-policy': 'no-referrer', 'cache-control': 'no-store' };
 const EAT = 3 * 3600 * 1000;
@@ -928,8 +929,10 @@ export async function getTeacher(request, env, ctx) {
   const link = await guardedLink(request, env, ctx, key, ['teacher', ...STAFF_KINDS]);
   const now = nowOf(env);
   countView(env, ctx, key, now);
-  if (link.round === BANK_ROUND) return json(await bankTeacherView(env, link, now), 200, PUBLIC_HEADERS);
-  return json(await teacherView(env, link, now), 200, PUBLIC_HEADERS);
+  const [view, pupils] = await Promise.all([link.round === BANK_ROUND ? bankTeacherView(env, link, now) : teacherView(env, link, now), teacherPupils(env, link, now).catch(() => null)]);
+  // The teacher's own pupils (homework, practice, average by subject, weakest topics): teacher links only, never the office links.
+  if (pupils) view.pupils = pupils;
+  return json(view, 200, PUBLIC_HEADERS);
 }
 
 async function ownPaper(db, link, paperId) {
