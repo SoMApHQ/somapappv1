@@ -1124,7 +1124,7 @@ async function familyView(env, link, now) {
   return {
     ok: true, school: schoolSms(link.school_id), schoolId: link.school_id, letterhead: letterhead(link.school_id), open: open.open, why: open.why || null, closed: Boolean(open.closed), closesAt: st.closesAt || 0, showAnswers: st.showAnswers,
     // A child with no paper at all (e.g. a leaver) is not shown. Every round the school opened is on the same link.
-    children: kids.filter((c) => withPapers.has(c.studentId) || (practice.get(c.studentId) || {}).banks?.length).map((c) => ({
+    children: kids.filter((c) => withPapers.has(c.studentId) || (practice.get(c.studentId) || {}).banks?.length || (practice.get(c.studentId) || {}).records?.length).map((c) => ({
       studentId: c.studentId, name: c.name, cls: c.cls, notReady: !forChild(c, papers).length,
       progress: mergePractice(progressOf(c, forChild(c, papers), attOf), practice.get(c.studentId)),
       practice: (practice.get(c.studentId) || {}).banks || [],
@@ -1266,5 +1266,5 @@ export async function kaziOfficeLink(env, staff, body) {
 export const _k = {
   s, nowOf, HOUR, DAY, EAT, SITE, PUBLIC_HEADERS, ID_RE, guardedLink, countView, classByYear, classIn, settingsOf, roundOpen, scoreOf, cleanAnswers, resultView,
   withPictureIds, pictureIdsFor, needsMinus, active, totalOf, selfCheck, teacherMap, upsertLink, queueSms, assertAdmin, isNight, schoolSms, letterhead, onePart,
-  familyExpiry, STAFF_KINDS, canonClass, subjectKey, classRank, maskPhone, familyRoundSql,
+  familyExpiry, STAFF_KINDS, canonClass, subjectKey, classRank, maskPhone, familyRoundSql, scaleOf,
 };

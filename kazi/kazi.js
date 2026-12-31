@@ -135,36 +135,64 @@
     var good = b.topics.filter(function (t) { return t.percent != null && t.percent >= 60; });
     return { weak: weak, rest: fresh.concat(good) };
   }
+  var KINDS = [['quiz', 'Quiz'], ['test', 'Test'], ['cat', 'CAT'], ['exam', 'Exam']];
   function practiceHome(c, b) {
     S.child = c; S.bank = b; S.paper = null;
+    if (!S.kind) S.kind = 'quiz';
+    if (!S.pick || S.pickBank !== b.bankId) { S.pick = {}; S.pickBank = b.bankId; }
     setYoung(c.cls);
+    var L = b.lengths || { quiz: b.perTest || 10 };
     var o = topicOrder(b);
     var row = function (t) {
-      return '<button class="paper" data-t="' + esc(t.id) + '"><span><b>' + esc(t.title) + '</b><small>' + (t.chapter ? esc(t.chapter) + ' · ' : '') + t.count + ' questions</small></span>' +
+      var on = S.pick[t.id];
+      return '<button class="paper tp' + (on ? ' on' : '') + '" data-t="' + esc(t.id) + '" aria-pressed="' + (on ? 'true' : 'false') + '"><span><b>' + (on ? '☑ ' : '☐ ') + esc(t.title) + '</b><small>' + (t.chapter ? esc(t.chapter) + ' · ' : '') + t.count + ' questions</small></span>' +
         (t.percent == null ? '<span class="chip soft">New</span>' : '<span class="chip ' + (t.percent >= 60 ? 'ok' : 'warn') + '">' + t.percent + '%</span>') + '</button>';
     };
+    var chosen = Object.keys(S.pick).filter(function (k) { return S.pick[k]; });
     var html = '<section class="card lift"><button class="back" id="bk">‹ All homework</button><div class="eyebrow">Practice · ' + esc(c.name) + '</div><h2>' + esc(b.subject) + '</h2>' +
-      '<p class="lead">' + esc(b.cls) + (b.main ? '' : ' (revision)') + ' · a test has up to ' + esc(b.perTest || 10) + ' questions. New questions come first, then the ones you got wrong.</p>' +
-      (b.open ? '<button class="btn primary wide" data-t="' + esc(b.open.topic) + '">Continue the test you started</button>' : '') +
-      '<button class="btn ' + (b.open ? '' : 'primary ') + 'wide" data-t="mix">🎲 Mix: all topics</button><p class="err" id="perr" hidden></p></section>';
+      '<p class="lead">' + esc(b.cls) + (b.main ? '' : ' (revision)') + '. Choose what to do, then the topics. New questions come first, then the ones you got wrong.</p>' +
+      '<div class="kinds" role="group" aria-label="Kind">' + (b.lengths ? KINDS.map(function (k) {
+        return '<button class="kind' + (S.kind === k[0] ? ' on' : '') + '" data-kind="' + k[0] + '"><b>' + k[1] + '</b><small>' + (L[k[0]] || '') + ' questions</small></button>';
+      }).join('') : '') + '</div>' +
+      (b.open ? '<button class="btn primary wide" id="pcont">Continue the ' + esc(((KINDS.filter(function (k) { return k[0] === (b.open.kind || 'quiz'); })[0]) || KINDS[0])[1]) + ' you started</button>' : '') +
+      '<button class="btn ' + (b.open ? '' : 'primary ') + 'wide" id="pall">📘 Whole book</button>' +
+      '<button class="btn wide" id="psel"' + (chosen.length ? '' : ' disabled') + '>' + (chosen.length ? '✔ Start: ' + chosen.length + ' topic' + (chosen.length > 1 ? 's' : '') + ' chosen' : 'Tap topics below to choose them') + '</button>' +
+      '<div id="pfew" hidden></div><p class="err" id="perr" hidden></p></section>';
     if (o.weak.length) html += '<section class="card"><div class="eyebrow">Practise these first</div>' + o.weak.map(row).join('') + '</section>';
     html += '<section class="card"><div class="eyebrow">' + (o.weak.length ? 'Other topics' : 'Topics') + '</div>' + o.rest.map(row).join('') + '</section>';
     app.innerHTML = html;
     document.getElementById('bk').onclick = function () { refresh().then(home); };
-    app.querySelectorAll('[data-t]').forEach(function (x) { x.onclick = function () { startPractice(c, b, x.dataset.t, x); }; });
-    scrollTop();
+    app.querySelectorAll('[data-kind]').forEach(function (x) { x.onclick = function () { S.kind = x.dataset.kind; practiceHome(c, b); }; });
+    app.querySelectorAll('[data-t]').forEach(function (x) { x.onclick = function () { S.pick[x.dataset.t] = !S.pick[x.dataset.t]; var y = window.scrollY; practiceHome(c, b); window.scrollTo(0, y); }; });
+    var cont = document.getElementById('pcont');
+    if (cont) cont.onclick = function () { startPractice(c, b, { topics: String(b.open.topic).split(','), kind: b.open.kind || 'quiz' }, cont); };
+    document.getElementById('pall').onclick = function () { startPractice(c, b, { topics: ['mix'], kind: S.kind }, this); };
+    document.getElementById('psel').onclick = function () { if (chosen.length) startPractice(c, b, { topics: chosen, kind: S.kind }, this); };
+    if (!S.keepTop) scrollTop(); S.keepTop = false;
   }
-  function startPractice(c, b, topic, btn) {
+  function startPractice(c, b, choice, btn, accept) {
     if (S.starting) return; S.starting = true;
     var label = btn.innerHTML; btn.disabled = true; btn.textContent = 'Getting the questions…';
-    api('POST', '/kazi/c/practice/start', { k: K, studentId: c.studentId, bankId: b.bankId, topic: topic }, 3).then(function (r) {
+    var body = { k: K, studentId: c.studentId, bankId: b.bankId, topics: choice.topics, kind: choice.kind };
+    if (accept) body.accept = true;
+    api('POST', '/kazi/c/practice/start', body, 3).then(function (r) {
       S.starting = false; btn.disabled = false; btn.innerHTML = label;
       if (!r || !r.ok) {
         var e = document.getElementById('perr'); e.hidden = false;
         e.textContent = r && r.__offline ? 'No internet. Turn on data, then tap again.' : (r && (r.messageEn || r.message)) || 'It did not work. Please try again.';
         return;
       }
-      b.open = { id: r.practice.id, topic: topic };
+      if (r.tooFew) {
+        // Too few questions: say so and offer the longest paper possible.
+        var few = document.getElementById('pfew'); few.hidden = false;
+        var name = ((KINDS.filter(function (k) { return k[0] === r.tooFew.kind; })[0]) || KINDS[0])[1];
+        few.innerHTML = '<p class="note gold">A ' + esc(name) + ' has ' + r.tooFew.want + ' questions, but there are only <b>' + r.tooFew.available + '</b> for what you chose.</p>' +
+          '<button class="btn primary wide" id="pfewgo">Start with ' + r.tooFew.available + ' questions</button>';
+        document.getElementById('pfewgo').onclick = function () { startPractice(c, b, choice, this, true); };
+        few.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return;
+      }
+      b.open = { id: r.practice.id, topic: r.practice.topic, kind: r.practice.practiceKind };
       S.child = c; S.bank = b; S.paper = r.practice; S.i = 0;
       var local = loadLocal();
       S.answers = (local && local.answers) || {};
@@ -238,7 +266,7 @@
     var date = function (t) { return new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }); };
     var html = '<section class="card lift"><button class="back" id="bk">‹ All homework</button><div class="eyebrow">My progress</div><h2>' + esc(c.name) + '</h2>' +
       '<div class="stats"><div><b>' + (p.done || 0) + '</b><span>homework done</span></div><div><b>' + (p.average == null ? '–' : p.average + '%') + '</b><span>homework average</span></div>' +
-      (p.practiceDone ? '<div><b>' + p.practiceDone + '</b><span>practice tests · ' + p.practiceAverage + '%</span></div>' : '') + '</div>' +
+      (p.practiceByKind && p.practiceByKind.length ? p.practiceByKind.map(function (k) { return '<div><b>' + k.done + '</b><span>' + esc(k.name) + (k.done > 1 && k.name !== 'CAT' ? (k.name === 'Quiz' ? 'zes' : 's') : (k.done > 1 ? 's' : '')) + ' · ' + k.average + '%</span></div>'; }).join('') : (p.practiceDone ? '<div><b>' + p.practiceDone + '</b><span>practice tests · ' + p.practiceAverage + '%</span></div>' : '')) + '</div>' +
       (p.done || p.practiceDone ? '' : '<p class="lead">When ' + esc(c.name) + ' finishes homework, the marks and a graph show here.</p>') +
       ((c.practice || []).length ? '<button class="btn wide" id="pmore">✏️ Practise more</button>' : '') + '</section>';
     (p.subjects || []).forEach(function (s) {
@@ -251,7 +279,7 @@
     if ((p.work || []).length) {
       html += '<section class="card"><div class="eyebrow">All work</div>' + p.work.map(function (w, wi) {
         var has = w.practiceId || c.papers.some(function (x) { return x.id === w.paperId && x.result; });
-        return '<div class="wk"><div><b>' + esc(w.subject) + '</b><small>' + esc(w.practice ? 'Practice' : (w.kind === 'likizo' ? 'Holiday homework' : 'Homework')) + ' · ' + date(w.at) + '</small></div>' +
+        return '<div class="wk"><div><b>' + esc(w.subject) + '</b><small>' + esc(w.practice ? (w.title || 'Practice') : (w.kind === 'likizo' ? 'Holiday homework' : 'Homework')) + ' · ' + date(w.at) + '</small></div>' +
           '<span class="chip ' + (w.percent >= 50 ? 'ok' : '') + '">' + w.percent + '%</span>' +
           (has ? '<span class="wb"><button class="btn sm" data-open="' + wi + '">Open</button><button class="btn sm" data-wpdf="' + wi + '">PDF</button></span>' : '') + '</div>';
       }).join('') + '<p class="err" id="perr" hidden></p></section>';
@@ -541,7 +569,7 @@
         return c && b ? practiceHome(c, b) : home();
       });
     };
-    var ag = document.getElementById('again'); if (ag) ag.onclick = function () { startPractice(S.child, S.bank, p.topic || 'mix', ag); };
+    var ag = document.getElementById('again'); if (ag) ag.onclick = function () { startPractice(S.child, S.bank, { topics: String(p.topic || 'mix').split(','), kind: p.practiceKind || 'quiz' }, ag, true); };
     document.getElementById('pdf').onclick = function () { pdf(r, this); };
     document.getElementById('pdf2').onclick = function () { pdf(r, this); };
     scrollTop();
@@ -555,7 +583,7 @@
     var err = document.getElementById('perr'); if (err) err.hidden = true;
     pdfTool = pdfTool || new Promise(function (ok, bad) {
       if (window.KaziPdf) return ok();
-      var s = document.createElement('script'); s.src = 'kazi-pdf.js?v=4'; s.onload = function () { ok(); }; s.onerror = function () { pdfTool = null; bad(new Error('load')); };
+      var s = document.createElement('script'); s.src = 'kazi-pdf.js?v=5'; s.onload = function () { ok(); }; s.onerror = function () { pdfTool = null; bad(new Error('load')); };
       document.head.appendChild(s);
     });
     var d = S.data;

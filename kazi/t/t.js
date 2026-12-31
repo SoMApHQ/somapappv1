@@ -113,7 +113,7 @@
       if (p.parentNote) html += '<p class="note gold">' + fmt(p.parentNote) + '</p>';
       html += '<details class="qs" data-id="' + esc(p.id) + '"' + (open ? ' open' : '') + '><summary>Questions and answers</summary>' + groupQs(p, function (q) {
         var canAlt = ['text', 'fraction', 'time'].indexOf(q.input.type) >= 0 || (q.input.type === 'parts' && q.input.parts.some(function (x) { return ['text', 'fraction', 'time'].indexOf(x.type) >= 0; }));
-        return '<div class="q' + (q.removed ? ' removed' : '') + '"><div class="qh"><span class="qn">' + q.n + '</span>' + (q.section ? '<span class="sec">' + esc(q.section) + '</span>' : '') + '<span class="mk">' + q.marks + (q.marks === 1 ? ' mark' : ' marks') + '</span></div>' +
+        return '<div class="q' + (q.removed ? ' removed' : '') + '"><div class="qh"><span class="qn">' + q.n + '</span>' + (q.section ? '<span class="sec">' + esc(q.section) + '</span>' : '') + '<span class="mk">' + q.marks + (q.marks === 1 ? ' mark' : ' marks') + '</span>' + (q.isNew ? '<span class="chip warn">New in the book</span>' : '') + '</div>' +
           (q.passage ? '<details class="passage"><summary>Passage</summary>' + fmt(q.passage) + '</details>' : '') +
           '<div class="qt">' + fmt(q.text) + '</div>' + img(q.figure) + choicesOf(q.input) +
           '<div class="ans">Answer: ' + answerOf(q.input) + '</div>' +
