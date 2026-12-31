@@ -19,7 +19,12 @@ import { copyMap, copyState } from './bookfiles.js';
 
 /** A copy kept on the director's computer (VITABU) may be used only for a book listed at the first watch, while its file is unchanged. */
 export const legacyOk = (r, firstWatch) => !Number(r.is_test) && Number(r.first_seen) === firstWatch && Boolean(r.first_fp) && r.first_fp === r.file_fp;
-export const WORDS = { new: 'Kipya', changed: 'Kimebadilika', reading: 'Kinasomwa', ready: 'Tayari', removed: 'Kimeondolewa' };
+export const WORDS = { new: 'Kipya', changed: 'Kimebadilika', reading: 'Kinasomwa', ready: 'Tayari', removed: 'Kimeondolewa', story: 'Hadithi', nokind: 'Aina haijachaguliwa' };
+// The kind of a book, chosen on the upload page: a syllabus book goes to the question reader; a story book is for reading only.
+export const KINDS = ['syllabus', 'story'];
+const kindOf = (b) => (KINDS.includes(b && b.bookKind) ? b.bookKind : null);
+/** The word shown for a book: a story book is "Hadithi"; a book whose kind is not chosen waits ("Aina haijachaguliwa"). */
+const shownWord = (r) => (r.word === 'removed' ? 'removed' : r.kind === 'story' ? 'story' : !r.kind && !r.bank_id ? 'nokind' : r.word);
 const WATCH_EVERY = 60 * 60 * 1000;      // the book list is read once an hour
 const CLAIM_MS = 12 * 60 * 60 * 1000;     // a book "being read" with no news for 12 hours goes back to the list
 const SCHOOL = 'socrates-school';
@@ -54,10 +59,12 @@ export async function watchBooks(env, fb, now, force) {
       continue;
     }
     if (!k) {
-      stmts.push(db.prepare(`INSERT INTO kazi_books (book_id, title, cls, cls_raw, subject, subject_key, year, file_type, file_name, file_fp, word, word_at, first_seen, is_test, first_fp)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'new', ?11, ?11, ?12, ?10)`).bind(id, b.title || '', cls, b.class || '', subject, _k.subjectKey(subject), String(b.year || ''), fileTypeOf(b), b.fileName || '', fp, now, isTestBook(b) ? 1 : 0));
+      stmts.push(db.prepare(`INSERT INTO kazi_books (book_id, title, cls, cls_raw, subject, subject_key, year, file_type, file_name, file_fp, word, word_at, first_seen, is_test, first_fp, kind, kind_at, kind_by)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'new', ?11, ?11, ?12, ?10, ?13, ?14, ?15)`).bind(id, b.title || '', cls, b.class || '', subject, _k.subjectKey(subject), String(b.year || ''), fileTypeOf(b), b.fileName || '', fp, now, isTestBook(b) ? 1 : 0,
+        kindOf(b), kindOf(b) ? now : null, kindOf(b) ? 'upload' : null));
       out.new++; continue;
     }
+    if (kindOf(b) && kindOf(b) !== k.kind) stmts.push(db.prepare("UPDATE kazi_books SET kind = ?2, kind_at = ?3, kind_by = 'upload' WHERE book_id = ?1").bind(id, kindOf(b), now));
     const moved = k.cls !== cls || k.subject_key !== _k.subjectKey(subject);
     const back = k.word === 'removed';
     if (k.file_fp !== fp || moved || back) {
@@ -74,8 +81,8 @@ export async function watchBooks(env, fb, now, force) {
   }
   // A book gone from the list altogether is removed too.
   for (const k of known.values()) if (!list[k.book_id] && k.word !== 'removed') { stmts.push(db.prepare("UPDATE kazi_books SET word = 'removed', word_at = ?2, changed_at = ?2 WHERE book_id = ?1").bind(k.book_id, now)); out.removed++; }
-  // An archived book stops giving new tests (its history stays).
-  stmts.push(db.prepare("UPDATE kazi_banks SET archived = 1 WHERE book_id IN (SELECT book_id FROM kazi_books WHERE word = 'removed') AND archived = 0"));
+  // An archived book stops giving new tests (its history stays). So does a story book: never questions from a story book.
+  stmts.push(...storyStmts(db));
   // Banks made before the watch (no book yet): joined to the active book of the same class and subject.
   stmts.push(db.prepare(`UPDATE kazi_books SET bank_id = (SELECT b.id FROM kazi_banks b WHERE b.cls = kazi_books.cls AND b.subject_key = kazi_books.subject_key AND b.book_id IS NULL LIMIT 1),
     bank_fp = file_fp, word = 'ready', word_at = ?1 WHERE bank_id IS NULL AND word = 'new' AND EXISTS (SELECT 1 FROM kazi_banks b WHERE b.cls = kazi_books.cls AND b.subject_key = kazi_books.subject_key AND b.book_id IS NULL)`).bind(now));
@@ -84,6 +91,28 @@ export async function watchBooks(env, fb, now, force) {
     ON CONFLICT(school_id, round) DO UPDATE SET settings = excluded.settings, updated_at = excluded.updated_at`).bind(JSON.stringify({ at: now }), now));
   for (let i = 0; i < stmts.length; i += 50) await db.batch(stmts.slice(i, i + 50));
   return out;
+}
+
+/** Banks follow their book: archived when the book is removed or is a story book; open again when it is back as a syllabus book. */
+function storyStmts(db) {
+  return [
+    db.prepare("UPDATE kazi_banks SET archived = 1 WHERE book_id IN (SELECT book_id FROM kazi_books WHERE word = 'removed' OR kind = 'story') AND archived = 0"),
+    db.prepare("UPDATE kazi_banks SET archived = 0 WHERE archived = 1 AND book_id IN (SELECT book_id FROM kazi_books WHERE word != 'removed' AND kind = 'syllabus')"),
+  ];
+}
+
+/** The upload page changes a book's kind (school admin or HQ). The page also writes it on the book; the change counts at once here. */
+export async function bookKind(env, staff, body) {
+  _k.assertAdmin(staff);
+  const db = env.DB; const now = _k.nowOf(env);
+  const id = _k.s(body && body.bookId, 40); const kind = String((body && body.kind) || '');
+  if (!KINDS.includes(kind)) throw new HttpError(400, 'BAD_KIND', 'Chagua aina ya kitabu.', 'Choose syllabus or story.');
+  const r = await db.prepare('SELECT book_id FROM kazi_books WHERE book_id = ?1').bind(id).first();
+  if (!r) return { ok: true, later: true }; // a book the watch has not seen yet: it takes the kind from the book itself
+  await db.prepare("UPDATE kazi_books SET kind = ?2, kind_at = ?3, kind_by = ?4, claimed_at = CASE WHEN ?2 = 'story' THEN NULL ELSE claimed_at END, note = CASE WHEN note LIKE 'Hadithi%' THEN NULL ELSE note END WHERE book_id = ?1")
+    .bind(id, kind, now, String(staff.email || '')).run();
+  await db.batch(storyStmts(db));
+  return { ok: true, kind };
 }
 
 // ------------------------------------------------------------------ the reader
@@ -96,7 +125,8 @@ export async function readerAuth(request, env) {
 }
 /** The order the reader takes books: a book half-read first; then classes that have no ready bank; then by class; Word before PDF. */
 export function nextBook(rows, now) {
-  const live = rows.filter((r) => r.word !== 'removed' && r.cls);
+  // Only a syllabus book is read; a story book or a book whose kind is not chosen never goes to the reader.
+  const live = rows.filter((r) => r.word !== 'removed' && r.cls && r.kind === 'syllabus');
   // A book the reader could not open waits (its note shows in the card) until its file changes.
   const half = live.find((r) => r.word === 'reading' && !r.note && now - Number(r.claimed_at || 0) < CLAIM_MS);
   if (half) return half;
@@ -255,6 +285,7 @@ export async function readerLoad(request, env, body) {
   const id = _k.s(body.bookId, 40);
   const book = await db.prepare('SELECT * FROM kazi_books WHERE book_id = ?1').bind(id).first();
   if (!book) throw new HttpError(404, 'NO_BOOK', 'Kitabu hakipo.', 'Unknown book.');
+  if (book.kind !== 'syllabus') throw new HttpError(409, 'NOT_SYLLABUS', 'Hiki si kitabu cha mtaala: hakitolewi maswali.', 'Only a syllabus book gets questions.');
   const bank = body.bank || {};
   const bad = checkUpload(bank);
   if (bad.length) throw new HttpError(400, 'BAD_BANK', 'Maswali yana makosa.', bad.slice(0, 10).join('; '));
@@ -297,13 +328,13 @@ export async function booksList(env, staff, fb) {
   _k.assertAdmin(staff);
   const db = env.DB; const now = _k.nowOf(env);
   if (fb) await watchBooks(env, fb, now, false).catch(() => null);
-  const { results } = await db.prepare('SELECT book_id, title, cls, cls_raw, subject, subject_key, year, file_type, word, word_at, bank_id, place, note, is_test, file_fp, first_fp, first_seen FROM kazi_books ORDER BY cls, subject').all();
+  const { results } = await db.prepare('SELECT book_id, title, cls, cls_raw, subject, subject_key, year, file_type, word, word_at, bank_id, place, note, is_test, file_fp, first_fp, first_seen, kind FROM kazi_books ORDER BY cls, subject').all();
   const firstWatch = Math.min(...(results || []).map((r) => Number(r.first_seen)));
   const cm = await copyMap(env);
   const copies = (results || []).map((r) => (cm.get(r.book_id) === r.file_fp ? 'private' : 'none'));
   const books = (results || []).map((r, i) => ({ bookId: r.book_id, title: r.title, cls: r.cls, classOnBook: r.cls_raw, subject: r.subject, year: r.year, fileType: r.file_type,
     test: Number(r.is_test) === 1, copy: copies[i] === 'private' ? 'private' : legacyOk(r, firstWatch) ? 'legacy' : 'none',
-    word: r.word, label: WORDS[r.word] || r.word, at: Number(r.word_at), bankId: r.bank_id, place: r.place || null, note: r.note || null }))
+    kind: r.kind || null, word: shownWord(r), label: WORDS[shownWord(r)] || r.word, at: Number(r.word_at), bankId: r.kind === 'story' ? null : r.bank_id, place: r.place || null, note: r.kind === 'story' ? null : r.note || null }))
     .sort((a, b) => _k.classRank(a.cls) - _k.classRank(b.cls) || String(a.subject).localeCompare(String(b.subject)));
   // Subjects each class is taught this year (from the teachers' class and subject lists) with no active book.
   let missing = [];
@@ -334,13 +365,13 @@ export async function booksList(env, staff, fb) {
 
 /** The upload page: one word and its date per book (no names, no links). */
 export async function bookWords(env) {
-  const { results } = await env.DB.prepare('SELECT book_id, word, word_at, file_fp, first_fp, first_seen, is_test FROM kazi_books').all();
+  const { results } = await env.DB.prepare('SELECT book_id, word, word_at, file_fp, first_fp, first_seen, is_test, kind, bank_id FROM kazi_books').all();
   const firstWatch = Math.min(...(results || []).map((r) => Number(r.first_seen)));
   const copies = await copyMap(env);
   const words = {};
   for (const r of results || []) {
     const copy = copies.get(r.book_id) === r.file_fp ? 'private' : legacyOk(r, firstWatch) ? 'legacy' : 'none';
-    words[r.book_id] = { word: r.word, label: WORDS[r.word] || r.word, at: Number(r.word_at), copy };
+    words[r.book_id] = { word: shownWord(r), label: WORDS[shownWord(r)] || r.word, at: Number(r.word_at), copy, kind: r.kind || null };
   }
   return json({ ok: true, words }, 200, { 'cache-control': 'public, max-age=120' });
 }

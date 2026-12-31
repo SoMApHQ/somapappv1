@@ -53,7 +53,7 @@ import { decideTeacher, editTeacher, getFamily, getPicture, getTeacher, kaziAdmi
 import { maendeleoAdmin, maendeleoChild, maendeleoSettings, teacherPupil } from './maendeleo.js';
 import { banksAdmin, banksOpen, banksSend, banksSettings, getPractice, schemeTeacher, sendPractice, startPractice } from './practice.js';
 import { fileDone, filePart, fileStart, readerFile } from './bookfiles.js';
-import { booksList, bookWords, readerFail, readerLoad, readerNext, readerPlace, readerRun, readerSwitch, readerTwin, watchBooks } from './books.js';
+import { bookKind, booksList, bookWords, readerFail, readerLoad, readerNext, readerPlace, readerRun, readerSwitch, readerTwin, watchBooks } from './books.js';
 import { choosePlan, cleanupPlan, createPlanLinks, getPlan, notePlan, planAdmin, planDecided, planQueued, runPlan } from './plan.js';
 
 export const VERSION = 'kazi-2027-01-01-books';
@@ -243,6 +243,7 @@ export async function handle(request, env, ctx) {
   if (method === 'POST' && path === '/kazi/bookfile/part') { const bytes = new Uint8Array(await request.arrayBuffer()); return json(await filePart(env, staff, url, bytes)); }
   if (method === 'POST' && path === '/kazi/bookfile/done') return json(await fileDone(env, staff, body, fb));
   if (method === 'POST' && path === '/kazi/books/reader') return json(await readerSwitch(env, staff, body));
+  if (method === 'POST' && path === '/kazi/books/kind') return json(await bookKind(env, staff, body));
   if (method === 'POST' && path === '/kazi/banks/send') return json(await banksSend(env, staff, body, fb));
   if (method === 'POST' && path === '/kazi/banks/open') return json(await banksOpen(env, staff, body));
   if (method === 'POST' && path === '/kazi/banks/settings') return json(await banksSettings(env, staff, body));
