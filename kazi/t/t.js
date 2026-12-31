@@ -10,6 +10,17 @@
   var app = document.getElementById('app');
   var D = null;
   var openIds = {};
+  var openTopics = {};
+  // A question bank (practice questions from the book) is shown topic by topic; a paper as one list.
+  function groupQs(p, one) {
+    if (!p.bank) return p.questions.map(one).join('');
+    var order = []; var by = {};
+    p.questions.forEach(function (q) { var k = q.section || 'Other'; if (!by[k]) { by[k] = []; order.push(k); } by[k].push(q); });
+    return order.map(function (k) {
+      var key = p.id + '|' + k; var live = by[k].filter(function (q) { return !q.removed; }).length;
+      return '<details class="topic" data-k="' + esc(key) + '"' + (openTopics[key] ? ' open' : '') + '><summary><b>' + esc(k) + '</b> <span class="muted">(' + live + ' questions)</span></summary>' + by[k].map(one).join('') + '</details>';
+    }).join('');
+  }
   var busy = false;
 
   function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -70,13 +81,14 @@
   function render() {
     var staff = D.mode === 'office' || D.mode === 'review';
     var until = D.expiresAt ? new Date(D.expiresAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
-    var html = '<section class="card lift"><div class="eyebrow">Holiday homework check</div><h2>' + (D.mode === 'office' ? 'School office' : D.mode === 'review' ? 'Review: all papers' : 'Teacher ' + esc(D.teacher)) + '</h2>' +
+    var html = '<section class="card lift"><div class="eyebrow">' + (D.bank ? 'Practice questions check' : 'Holiday homework check') + '</div><h2>' + (D.mode === 'office' ? 'School office' : D.mode === 'review' ? 'Review: all papers' : 'Teacher ' + esc(D.teacher)) + '</h2>' +
       (D.test ? '<p class="note gold">TEST: this is a test link.</p>' : '') +
       (D.mode === 'office' ? '<p class="mode">All papers of this round, as the teachers see them. You can change an answer or a note here. Only the teachers approve.</p>' : '') +
       (D.mode === 'review' ? '<p class="mode">Read only, with the answers. This link ends ' + esc(until) + '.</p>' : '') +
-      (staff ? '' : '<p class="lead">Check every question, its answer and its <b>Learn</b> note (the child sees it only after sending, under a wrong or empty answer). You can change an answer, add another accepted answer, change the note or remove a question. When you are happy, press <b>Approve</b>; if there is a problem, press <b>Return</b> and write the reason.</p>') +
+      (D.bank && !staff ? '<p class="lead">These practice questions were made from your class book. Children see them only after you approve, and only for practice (they never count in report forms). Check each answer and its <b>Learn</b> note; change, add another accepted answer or remove a question. Then press <b>Approve</b>, or <b>Return</b> with the reason.</p>' : '') +
+      (staff || D.bank ? '' : '<p class="lead">Check every question, its answer and its <b>Learn</b> note (the child sees it only after sending, under a wrong or empty answer). You can change an answer, add another accepted answer, change the note or remove a question. When you are happy, press <b>Approve</b>; if there is a problem, press <b>Return</b> and write the reason.</p>') +
       '<div class="sum">' + D.papers.map(function (p) { var s = STATUS[p.status] || [p.status, '']; return '<a href="#p-' + esc(p.id) + '" class="chip ' + s[1] + '">' + esc(p.cls) + ' · ' + esc(p.subject) + '</a>'; }).join('') + '</div></section>';
-    if (!D.papers.length) html += '<section class="card center"><p class="lead">There is no homework to check now.</p></section>';
+    if (!D.papers.length) html += '<section class="card center"><p class="lead">' + (D.bank ? 'There are no practice questions to check now.' : 'There is no homework to check now.') + '</p></section>';
     D.papers.forEach(function (p) {
       var s = STATUS[p.status] || [p.status, ''];
       var r = p.results;
@@ -99,7 +111,7 @@
           (r.children.length ? '<details><summary>Pupils\' marks (' + r.children.length + ')</summary><ol class="kids">' + r.children.map(function (c) { return '<li>' + esc(c.name) + ' <b>' + scaled(p, c.score, c.total) + '</b></li>'; }).join('') + '</ol></details>' : '') + '</div>';
       }
       if (p.parentNote) html += '<p class="note gold">' + fmt(p.parentNote) + '</p>';
-      html += '<details class="qs" data-id="' + esc(p.id) + '"' + (open ? ' open' : '') + '><summary>Questions and answers</summary>' + p.questions.map(function (q) {
+      html += '<details class="qs" data-id="' + esc(p.id) + '"' + (open ? ' open' : '') + '><summary>Questions and answers</summary>' + groupQs(p, function (q) {
         var canAlt = ['text', 'fraction', 'time'].indexOf(q.input.type) >= 0 || (q.input.type === 'parts' && q.input.parts.some(function (x) { return ['text', 'fraction', 'time'].indexOf(x.type) >= 0; }));
         return '<div class="q' + (q.removed ? ' removed' : '') + '"><div class="qh"><span class="qn">' + q.n + '</span>' + (q.section ? '<span class="sec">' + esc(q.section) + '</span>' : '') + '<span class="mk">' + q.marks + (q.marks === 1 ? ' mark' : ' marks') + '</span></div>' +
           (q.passage ? '<details class="passage"><summary>Passage</summary>' + fmt(q.passage) + '</details>' : '') +
@@ -112,10 +124,10 @@
           (q.removed ? '<button class="btn small" data-op="restore">Restore question</button>' :
             '<button class="btn small" data-op="answer">Change answer</button>' + (canAlt ? '<button class="btn small" data-op="accept">Add another answer</button>' : '') + '<button class="btn small" data-op="learn">Edit note</button><button class="btn small ghost" data-op="remove">Remove question</button>')) +
           '</div><div class="ed" hidden></div></div>';
-      }).join('') + '</details>';
-      html += '<div class="row"><button class="btn small" data-sample="' + esc(p.id) + '">⬇ Sample marked PDF</button></div>';
+      }) + '</details>';
+      if (!p.bank) html += '<div class="row"><button class="btn small" data-sample="' + esc(p.id) + '">⬇ Sample marked PDF</button></div>';
       if (staff) html += '</section>';
-      else html += '<div class="decide" data-p="' + esc(p.id) + '">' + (p.status === 'approved' ? '<p class="note green">You approved this homework. If you change an answer, the pupils\' marks are corrected again.</p>' :
+      else html += '<div class="decide" data-p="' + esc(p.id) + '">' + (p.status === 'approved' ? '<p class="note green">' + (p.bank ? 'You approved these questions: children can practise with them. If you change an answer, their marks are corrected again.' : 'You approved this homework. If you change an answer, the pupils\' marks are corrected again.') + '</p>' :
         '<button class="btn primary" data-d="approve">Approve</button><button class="btn" data-d="return">Return</button>') +
         '<div class="why" hidden><textarea rows="3" placeholder="Write why you are returning it (e.g. question 4 has a wrong answer)"></textarea><button class="btn primary" data-d="send-return">Send the reason</button></div></div></section>';
       if (p.bookTest) {
@@ -201,7 +213,7 @@
     var label = btn.textContent; btn.disabled = true; btn.textContent = 'Making the PDF…';
     pdfTool = pdfTool || new Promise(function (ok, bad) {
       if (window.KaziPdf) return ok();
-      var s = document.createElement('script'); s.src = '../kazi-pdf.js?v=3'; s.onload = function () { ok(); }; s.onerror = function () { pdfTool = null; bad(new Error('load')); };
+      var s = document.createElement('script'); s.src = '../kazi-pdf.js?v=4'; s.onload = function () { ok(); }; s.onerror = function () { pdfTool = null; bad(new Error('load')); };
       document.head.appendChild(s);
     });
     var sm = sample(p);
@@ -215,6 +227,7 @@
   function wire() {
     app.querySelectorAll('[data-sample]').forEach(function (b) { b.onclick = function () { samplePdf(b.dataset.sample, b); }; });
     app.querySelectorAll('details.qs').forEach(function (d) { d.ontoggle = function () { openIds[d.dataset.id] = d.open; }; });
+    app.querySelectorAll('details.topic').forEach(function (d) { d.ontoggle = function () { openTopics[d.dataset.k] = d.open; }; });
     app.querySelectorAll('.acts button').forEach(function (b) {
       b.onclick = function () {
         var a = b.parentNode; var p = a.dataset.p; var n = +a.dataset.n; var op = b.dataset.op;
@@ -236,7 +249,8 @@
           if (d === 'return') { box.querySelector('.why').hidden = false; box.querySelector('textarea').focus(); return; }
           if (busy) return;
           if (d === 'approve') {
-            if (!confirm('Approve this homework? It goes to the parents when the school presses "Send to parents".')) return;
+            var bk = (D.papers.filter(function (x) { return x.id === p; })[0] || {}).bank;
+            if (!confirm(bk ? 'Approve these practice questions? Children of this class can practise with them at once.' : 'Approve this homework? It goes to the parents when the school presses "Send to parents".')) return;
             busy = true; return api('POST', '/kazi/t/decide', { k: K, paperId: p, decision: 'approve' }).then(function (r) { after(r, 'Approved. Thank you!'); });
           }
           var why = box.querySelector('textarea').value.trim();

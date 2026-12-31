@@ -187,7 +187,7 @@ export async function practiceForFamily(env, link, kids, years, now) {
         const open = mine.find((r) => r.bank_id === b.id && !r.sent_at && now - Number(r.started_at) < RESUME_MS);
         list.push({ bankId: b.id, cls: b.cls, subject: b.subject, language: b.language, main: k.main, count: qs.length, done: done.length,
           average: done.length ? Math.round(done.reduce((t, r) => t + (r.total ? (r.score * 100) / r.total : 0), 0) / done.length) : null,
-          topics, open: open ? { id: open.id, topic: open.topic } : null, test: !b.released_at });
+          topics, open: open ? { id: open.id, topic: open.topic } : null, test: !b.released_at, perTest: questionsOf(st) });
       }
     }
     out.set(c.studentId, { banks: list, records: mine.filter((r) => r.sent_at) });
