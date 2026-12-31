@@ -133,7 +133,7 @@
         back.style.cssText = 'position:fixed;inset:0;background:rgba(10,26,63,.45);z-index:9999;display:flex;align-items:center;justify-content:center;padding:12px';
         const line = (n, t) => (n ? `<li><b>${n}</b> ${t}</li>` : '');
         back.innerHTML = `<div style="background:#fff;color:#18213a;border-radius:16px;max-width:460px;width:100%;padding:18px;font:15px/1.45 system-ui,sans-serif;box-shadow:0 20px 60px rgba(0,0,0,.25)">
-          <h3 style="margin:0 0 6px;color:#0a1a3f">Kabla ya kutuma</h3><p style="margin:0 0 6px">SMS zitakwenda kwa namba <b>${pc.willSend}</b>. Hawatapata:</p><ul style="margin:0 0 8px;padding-left:20px">
+          <h3 style="margin:0 0 6px;color:#0a1a3f">Kabla ya kutuma</h3><p style="margin:0 0 6px">SMS zitakwenda kwa namba <b>${pc.willSend}</b>. Hawatapata, au huenda wasipate:</p><ul style="margin:0 0 8px;padding-left:20px">
           ${line(pc.noNumber, 'hawana namba')}${line(pc.invalid, 'namba si sahihi')}${line(pc.failedTwice, 'zimeshindwa mara mbili kabla (bado zitajaribiwa)')}</ul>
           ${pc.schoolNoPhone ? `<p style="margin:0 0 8px;color:#5d6680;font-size:13.5px">Shuleni: watoto ${pc.schoolNoPhone} hawana namba sahihi kwenye rekodi, kwa hiyo hawapati SMS yoyote. Orodha: Mawasiliano → "Hawajapata SMS".</p>` : ''}
           <div style="display:flex;gap:8px;justify-content:flex-end"><button data-x="0" style="border:1px solid #cfd6e4;background:#fff;border-radius:10px;padding:9px 13px;font-weight:700">Ghairi</button>

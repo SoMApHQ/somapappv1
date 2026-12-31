@@ -18,6 +18,7 @@
   ];
   const TONE = { hakuna: 'bad', si_sahihi: 'bad', mara2: 'bad', haikufika: 'bad', haikutumwa: 'bad', salio: 'warn', haijulikani: '' };
   const SHOW = 150;
+  const HELD = { INSUFFICIENT_BALANCE: 'salio halitoshi', DAILY_LIMIT: 'kikomo cha SMS za leo kimefika', LIVE_LOCKED: 'SMS halisi hazijawashwa', NO_SENDER: 'jina la mtumaji halijawekwa', GATEWAY_UNKNOWN: 'SwalaSMS haikujibu, jaribu tena baada ya dakika chache' };
   let ctx = null; let data = null; let days = 30; let filter = ''; let kindF = ''; let q = ''; let shown = SHOW; let busy = false;
 
   function css() {
@@ -36,12 +37,13 @@
 #hjCard .hj-chips{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
 #hjCard .hj-chip{border:1px solid var(--line);border-radius:999px;padding:4px 10px;font-size:12.5px;cursor:pointer;background:var(--card);color:var(--ink)}
 #hjCard .hj-chip.on{background:#13306b;color:#fff;border-color:#13306b}
-#hjCard .hj-tag{display:inline-block;border-radius:999px;padding:2px 8px;font-size:11.5px;font-weight:700;background:#eef0f6}
+#hjCard .hj-tag{display:inline-block;border-radius:8px;padding:2px 8px;font-size:11.5px;font-weight:700;background:#eef0f6}
 #hjCard .hj-tag.bad{background:#fdecea;color:#b42318}#hjCard .hj-tag.warn{background:#fff4d6;color:#8a6412}#hjCard .hj-tag.ok{background:#e3f4ec;color:#13795b}
 #hjCard .hj-wrap{overflow-x:auto}#hjCard .hj-tbl{width:100%;border-collapse:collapse;font-size:13px}
 #hjCard .hj-tbl th{text-align:left;color:var(--muted);font-weight:600;border-bottom:1px solid var(--line);padding:6px 4px;white-space:nowrap}
 #hjCard .hj-tbl td{border-bottom:1px dashed var(--line);padding:7px 4px;vertical-align:top}
-#hjCard .hj-acts{white-space:nowrap}#hjCard .muted{color:var(--muted);font-size:12.5px}
+#hjCard .hj-item{border-bottom:1px dashed var(--line);padding:9px 2px}#hjCard .hj-item .l1{font-weight:700}#hjCard .hj-item .l2{color:var(--muted);font-size:12.5px;margin:2px 0 4px}
+#hjCard .hj-acts{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}#hjCard .hj-acts .hj-btn.sm{margin:0}#hjCard .muted{color:var(--muted);font-size:12.5px}
 #hjCard .hj-note{background:#fff7e6;border:1px solid #f3d48b;border-radius:10px;padding:8px 10px;font-size:13px;margin:8px 0}
 #hjCard .hj-err{background:#fdecea;border:1px solid #f3b4ad;color:#b42318;border-radius:10px;padding:8px 10px;font-size:13px;margin:8px 0}
 #hjCard input[type=search]{padding:8px 10px;border:1px solid var(--line);border-radius:10px;min-width:200px;flex:1 1 200px}
@@ -83,7 +85,7 @@
   CODES.filter(([c]) => counts[c]).map(([c, t]) => `<button class="hj-chip${filter === c ? ' on' : ''}" data-f="${c}">${esc(t)} (${num(counts[c])})</button>`).join('')}</div>
 <div class="hj-btns"><input type="search" id="hjQ" placeholder="Tafuta jina la mtoto au namba" value="${esc(q)}">
   <select id="hjKind"><option value="">Aina zote za SMS</option>${kinds.map((k) => `<option${k === kindF ? ' selected' : ''}>${esc(k)}</option>`).join('')}</select></div>
-${rows.length ? `<div class="hj-wrap"><table class="hj-tbl"><thead><tr><th>Mtoto</th><th>Darasa</th><th>Namba</th><th>SMS</th><th>Sababu</th><th></th></tr></thead><tbody>${
+${rows.length ? `<div class="hj-list">${
   rows.slice(0, shown).map((r) => {
     const i = data.rows.indexOf(r);
     const acts = r.msisdn ? [
@@ -92,9 +94,10 @@ ${rows.length ? `<div class="hj-wrap"><table class="hj-tbl"><thead><tr><th>Mtoto
       r.text ? `<button class="hj-btn sm" data-act="copy" data-i="${i}">Nakili ujumbe</button>` : '',
       r.called ? `<span class="hj-tag ok" title="${esc(r.called.by || '')}">Amepigiwa ${esc(when(r.called.at))}</span>` : `<button class="hj-btn sm" data-act="called" data-i="${i}">Nimempigia</button>`,
     ].join('') : `<a class="hj-btn sm" href="../ToSchoolerp/admission.html" target="_blank" rel="noopener">Weka namba (Admissions)</a>`;
-    return `<tr><td>${esc(kidsOf(r))}</td><td>${esc(classesOf(r))}</td><td>${esc(r.phone || '—')}</td><td>${esc(r.kind)}${r.at ? `<div class="muted">${esc(when(r.at))}</div>` : ''}</td>
-      <td><span class="hj-tag ${TONE[r.code] || ''}">${esc(r.reason)}</span></td><td class="hj-acts">${acts}</td></tr>`;
-  }).join('')}</tbody></table></div>${rows.length > shown ? `<div class="hj-btns"><button class="hj-btn" id="hjMore" type="button">Onyesha zaidi (${num(rows.length - shown)})</button></div>` : ''}`
+    return `<div class="hj-item"><div class="l1">${esc(kidsOf(r))} · ${esc(classesOf(r))}</div>
+      <div class="l2">${esc(r.phone || 'hakuna namba')} · ${esc(r.kind)}${r.at ? ' · ' + esc(when(r.at)) : ''}</div>
+      <span class="hj-tag ${TONE[r.code] || ''}">${esc(r.reason)}</span><div class="hj-acts">${acts}</div></div>`;
+  }).join('')}</div>${rows.length > shown ? `<div class="hj-btns"><button class="hj-btn" id="hjMore" type="button">Onyesha zaidi (${num(rows.length - shown)})</button></div>` : ''}`
   : '<div class="muted">Hakuna kwenye orodha hii.</div>'}
 ${data.more ? `<div class="muted">Na wengine ${num(data.more)} (orodha ni ndefu sana; chagua siku chache).</div>` : ''}`;
     wireHead(); wire();
@@ -142,7 +145,9 @@ ${data.more ? `<div class="muted">Na wengine ${num(data.more)} (orodha ni ndefu 
       busy = true; btn.disabled = true; btn.textContent = 'Inatuma…';
       try {
         const x = await ctx.svc.resend(ctx.schoolId, r.messageId);
-        r.canResend = false; r.reason = x.held ? 'Imesubirishwa (usiku): itatumwa asubuhi' : 'Imetumwa tena: subiri ripoti';
+        if (x.held) { msg(`Haijatumwa: ${esc(HELD[x.held] || 'jaribu tena baadaye')}.`, 'hj-err'); btn.disabled = false; btn.textContent = 'Jaribu tena'; return; }
+        if (x.via === 'kazi' && !x.queued) { msg('Haikupatikana kwenye foleni ya kazi ya likizo: tumia "Kiungo cha familia" kwenye kadi ya Kazi.', 'hj-err'); btn.disabled = false; btn.textContent = 'Jaribu tena'; return; }
+        r.canResend = false; r.reason = x.via === 'kazi' ? 'Imerudishwa kwenye foleni: itatumwa ndani ya dakika 10' : (x.status === 'failed' ? 'Imeshindwa tena' : 'Imetumwa tena: subiri ripoti');
         r.code = 'haijulikani'; render();
       } catch (e) {
         btn.disabled = false; btn.textContent = 'Jaribu tena';

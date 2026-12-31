@@ -27,7 +27,7 @@ const local = (m) => (m ? '0' + String(m).slice(3) : '');
 
 // ------------------------------------------------------------------ names of each kind of SMS
 const KIND = {
-  ada: 'Ada (kiungo)', certificates: 'Vyeti', fee_reminder: 'Taarifa ya malipo', fomu: 'Fomu ya kujiunga', general: 'Tangazo',
+  ada: 'Ada (kiungo)', certificates: 'Vyeti', fee_reminder: 'Ada (deni)', fomu: 'Fomu ya kujiunga', general: 'Tangazo',
   mpango: 'Mpango wa malipo', results: 'Matokeo', vitambulisho: 'Vitambulisho', ratiba: 'Ratiba', prefone: 'Preform One', invitation: 'Mwaliko',
 };
 function kindOf(purpose, ref, name) {
@@ -35,6 +35,7 @@ function kindOf(purpose, ref, name) {
   if (/^kazi:/.test(r)) return 'Kazi ya likizo';
   if (/^rt:|^ratiba/.test(r)) return 'Ratiba';
   if (/^prefone|^p1:/i.test(r) || /preform/i.test(String(name || ''))) return 'Preform One';
+  if (/^taarifa-|^malipo/.test(r) || (purpose === 'fee_reminder' && /taarifa/i.test(String(name || '')))) return 'Taarifa ya malipo';
   return KIND[purpose] || String(name || purpose || 'SMS').replace(/^[a-z0-9-]+-school\s+/i, '');
 }
 /** The reason a family did not get a message, in plain Swahili. Never more exact than what SwalaSMS said. */
@@ -139,8 +140,8 @@ export async function resend(env, staff, body) {
   if (!m) throw new HttpError(404, 'NO_MESSAGE', 'SMS hii haipo.', 'No such message.');
   if (!(m.status === 'failed' || (m.status === 'rejected' && m.failure_reason !== 'DUPLICATE_24H'))) throw new HttpError(409, 'NOT_FAILED', 'SMS hii haijashindwa: haitumwi tena.', 'Only a failed SMS is sent again.');
   // The same words already reached this phone (or are on their way): never twice.
-  const got = await db.prepare(`SELECT 1 FROM messages WHERE school_id = ?1 AND msisdn = ?2 AND text_hash = ?3 AND id != ?4 AND created_at > ?5
-    AND status IN ('delivered', 'queued', 'sent', 'pending', 'accepted') LIMIT 1`).bind(schoolId, m.msisdn, m.text_hash, m.id, m.created_at).first();
+  const got = await db.prepare(`SELECT 1 FROM messages WHERE school_id = ?1 AND msisdn = ?2 AND text_hash = ?3 AND id != ?4
+    AND status IN ('delivered', 'queued', 'sent', 'pending', 'accepted') LIMIT 1`).bind(schoolId, m.msisdn, m.text_hash, m.id).first();
   if (got) throw new HttpError(409, 'ALREADY_GOT', 'Namba hii imeshapata ujumbe huu (au uko njiani). Haitumwi tena.', 'This phone already has this message.');
   const n = Number((await db.prepare('SELECT COUNT(*) AS n FROM sms_resends WHERE message_id = ?1').bind(m.id).first())?.n || 0) + 1;
   // A homework SMS goes back through its own queue, so the homework card stays right.
