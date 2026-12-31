@@ -67,7 +67,15 @@
       if (!d || !d.ok) return message(d && d.__status === 429 ? 'Please wait a little' : 'Link not found', (d && (d.messageEn || d.message)) || 'Please contact the school.');
       S.data = d;
       document.getElementById('school').textContent = d.school || '';
+      // This phone remembers its family link, so the parent page (parent.html) can show "My progress" too.
+      try { localStorage.setItem('kazi:family', K); } catch (_) {}
       if (!d.open) return message(d.why === 'STOPPED' ? 'Homework is paused for now' : 'Homework is not open yet', 'The school will tell you. Keep this link.');
+      var q = new URLSearchParams(location.search);
+      if (q.get('view') === 'progress') {
+        var ci = d.children.map(function (c) { return c.studentId; }).indexOf(q.get('c'));
+        if (ci >= 0) pickChild(ci);
+        return progressView();
+      }
       home();
     });
   }
@@ -88,6 +96,7 @@
     var html = '<section class="card lift"><div class="eyebrow">Holiday homework</div><h2>' + (d.children.length > 1 ? 'Choose a child' : d.children.length ? 'Hello ' + esc(d.children[0].name) + '!' : 'Hello!') + '</h2>' +
       '<p class="lead">Let the child do it alone. After sending, the marks come at once.</p>' +
       (d.closed ? '<p class="note red">The time for this homework has ended. You can only see the results.</p>' : d.closesAt ? '<p class="note">Last day: <b>' + esc(new Date(d.closesAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })) + '</b></p>' : '') + '</section>';
+    html += progressCard(d);
     if (!d.children.length) html += '<section class="card center"><p class="lead">There is no homework for this link yet. Open it again later.</p></section>';
     d.children.forEach(function (c, ci) {
       html += '<section class="card"><div class="kid"><span class="avatar">' + esc((c.name || '?')[0]) + '</span><div><h3>' + esc(c.name) + '</h3><div class="muted">' + esc(c.cls) + '</div></div></div>';
@@ -101,6 +110,72 @@
     app.querySelectorAll('.paper').forEach(function (b) {
       b.onclick = function () { open(d.children[+b.dataset.c], d.children[+b.dataset.c].papers[+b.dataset.p]); };
     });
+    app.querySelectorAll('[data-pk]').forEach(function (b) { b.onclick = function (e) { e.stopPropagation(); pickChild(+b.dataset.pk); home(); }; });
+    var pg = document.getElementById('prog'); if (pg) pg.onclick = function () { progressView(); };
+    scrollTop();
+  }
+
+  // ---------------------------------------------------------------- "My progress": this child's own work only
+  function pickedIndex() {
+    var d = S.data, n = d.children.length; if (!n) return -1;
+    var i = S.pc; if (typeof i !== 'number') { try { i = +localStorage.getItem('kazi:' + K + ':pc') || 0; } catch (_) { i = 0; } }
+    return Math.max(0, Math.min(n - 1, i || 0));
+  }
+  function pickChild(i) { S.pc = i; try { localStorage.setItem('kazi:' + K + ':pc', String(i)); } catch (_) {} }
+  function spark(vals, w, h) {
+    if (!vals || vals.length < 2) return '';
+    var step = w / (vals.length - 1);
+    var pts = vals.map(function (v, i) { return (i * step).toFixed(1) + ',' + (h - 2 - (v / 100) * (h - 4)).toFixed(1); }).join(' ');
+    return '<svg class="spark" viewBox="0 0 ' + w + ' ' + h + '" width="' + w + '" height="' + h + '" aria-hidden="true"><polyline points="' + pts + '" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg>';
+  }
+  function progressCard(d) {
+    var i = pickedIndex(); if (i < 0) return '';
+    var c = d.children[i], p = c.progress || { done: 0 };
+    return '<section class="card prog" id="prog" role="button" tabindex="0" aria-label="My progress">' +
+      (d.children.length > 1 ? '<div class="pk">' + d.children.map(function (x, j) { return '<button class="pkb' + (j === i ? ' on' : '') + '" data-pk="' + j + '">' + esc(x.name) + '</button>'; }).join('') + '</div>' : '') +
+      '<div class="pr"><div><div class="eyebrow">My progress</div><b>' + esc(c.name) + '</b>' +
+      '<div class="muted">' + (p.done ? p.done + ' done · average <b>' + p.average + '%</b>' : 'No work finished yet') + '</div></div>' +
+      '<div class="sp">' + spark(p.spark, 84, 30) + '<span class="go">›</span></div></div></section>';
+  }
+  function chart(points) {
+    var w = 300, h = 110, pad = 8;
+    if (!points.length) return '';
+    var t0 = points[0].at, t1 = points[points.length - 1].at, span = Math.max(1, t1 - t0);
+    var x = function (p, i) { return points.length === 1 ? w / 2 : pad + ((p.at - t0) / span) * (w - 2 * pad) || pad + i * ((w - 2 * pad) / (points.length - 1)); };
+    var y = function (v) { return h - pad - (v / 100) * (h - 2 * pad); };
+    var hw = points.filter(function (p) { return !p.practice; });
+    var line = hw.length > 1 ? '<polyline points="' + hw.map(function (p) { return x(p, points.indexOf(p)).toFixed(1) + ',' + y(p.percent).toFixed(1); }).join(' ') + '" fill="none" stroke="#13306b" stroke-width="2.5" stroke-linejoin="round"/>' : '';
+    return '<svg class="chart" viewBox="0 0 ' + w + ' ' + h + '" role="img" aria-label="Marks over time">' +
+      [50, 80].map(function (g) { return '<line x1="0" x2="' + w + '" y1="' + y(g) + '" y2="' + y(g) + '" stroke="#e7e0cf" stroke-dasharray="4 4"/><text x="' + (w - 2) + '" y="' + (y(g) - 3) + '" text-anchor="end" font-size="10" fill="#5d6680">' + g + '%</text>'; }).join('') +
+      line + points.map(function (p, i) { return '<circle cx="' + x(p, i).toFixed(1) + '" cy="' + y(p.percent).toFixed(1) + '" r="4.5" fill="' + (p.practice ? '#e9c46a' : '#13306b') + '"/>'; }).join('') + '</svg>';
+  }
+  function progressView() {
+    var d = S.data, ci = pickedIndex(); if (ci < 0) return;
+    var c = d.children[ci], p = c.progress || { work: [], subjects: [] };
+    setYoung(c.cls);
+    var date = function (t) { return new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }); };
+    var html = '<section class="card lift"><button class="back" id="bk">‹ All homework</button><div class="eyebrow">My progress</div><h2>' + esc(c.name) + '</h2>' +
+      '<div class="stats"><div><b>' + (p.done || 0) + '</b><span>homework done</span></div><div><b>' + (p.average == null ? '–' : p.average + '%') + '</b><span>homework average</span></div>' +
+      (p.practiceDone ? '<div><b>' + p.practiceDone + '</b><span>practice tests · ' + p.practiceAverage + '%</span></div>' : '') + '</div>' +
+      (p.done ? '' : '<p class="lead">When ' + esc(c.name) + ' finishes homework, the marks and a graph show here.</p>') + '</section>';
+    (p.subjects || []).forEach(function (s) {
+      html += '<section class="card"><div class="subj"><h3>' + esc(s.subject) + '</h3>' + (s.average == null ? '' : '<span class="chip' + (s.average >= 50 ? ' ok' : '') + '">' + s.average + '%</span>') + '</div>' + chart(s.points) +
+        (s.praise.length ? '<p class="note green">⭐ Well done: <b>' + s.praise.map(esc).join(', ') + '</b></p>' : '') +
+        (s.practise.length ? '<p class="note gold">✏️ Practise: <b>' + s.practise.map(esc).join(', ') + '</b></p>' : '') + '</section>';
+    });
+    if ((p.work || []).length) {
+      html += '<section class="card"><div class="eyebrow">All work</div>' + p.work.map(function (w, wi) {
+        var has = c.papers.some(function (x) { return x.id === w.paperId && x.result; });
+        return '<div class="wk"><div><b>' + esc(w.subject) + '</b><small>' + esc(w.practice ? 'Practice' : (w.kind === 'likizo' ? 'Holiday homework' : 'Homework')) + ' · ' + date(w.at) + '</small></div>' +
+          '<span class="chip ' + (w.percent >= 50 ? 'ok' : '') + '">' + w.percent + '%</span>' +
+          (has ? '<span class="wb"><button class="btn sm" data-open="' + wi + '">Open</button><button class="btn sm" data-wpdf="' + wi + '">PDF</button></span>' : '') + '</div>';
+      }).join('') + '<p class="err" id="perr" hidden></p></section>';
+    }
+    app.innerHTML = html;
+    var paperOf = function (wi) { var w = p.work[wi]; return c.papers.filter(function (x) { return x.id === w.paperId; })[0]; };
+    document.getElementById('bk').onclick = home;
+    app.querySelectorAll('[data-open]').forEach(function (b) { b.onclick = function () { open(c, paperOf(+b.dataset.open)); }; });
+    app.querySelectorAll('[data-wpdf]').forEach(function (b) { b.onclick = function () { var x = paperOf(+b.dataset.wpdf); S.child = c; S.paper = x; pdf(x.result, b); }; });
     scrollTop();
   }
 

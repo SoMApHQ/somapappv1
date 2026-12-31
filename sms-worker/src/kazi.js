@@ -1046,6 +1046,45 @@ async function roundsOpen(db, schoolId, papers, now) {
   return out;
 }
 
+/** A topic's name from a section heading ("SECTION A: Fractions" -> "Fractions"). */
+const topicOf = (q) => (q && q.section ? String(q.section).replace(/^\s*(section|unit|part)\s+[\w\d]+\s*[:.-]\s*/i, '').trim() : '');
+/**
+ * "My progress" of one child: every finished piece of work (any round), its mark, a graph by subject, what to praise
+ * and what to practise. Only this child's own work: no positions, nobody else.
+ */
+function progressOf(child, papers, attOf) {
+  const work = [];
+  const subj = new Map();
+  for (const p of papers) {
+    const a = attOf.get(`${p.id}|${child.studentId}`);
+    if (!a || !a.sent_at || !Number(a.total)) continue;
+    const paper = JSON.parse(p.paper);
+    const pct = Math.round((Number(a.score) * 100) / Number(a.total));
+    const practice = p.kind === 'practice';
+    work.push({ paperId: p.id, subject: p.subject, kind: p.kind, practice, title: p.title, at: Number(a.sent_at), percent: pct, year: Number(p.year) });
+    if (!subj.has(p.subject)) subj.set(p.subject, { subject: p.subject, points: [], topics: new Map() });
+    const S = subj.get(p.subject);
+    S.points.push({ at: Number(a.sent_at), percent: pct, practice });
+    const byN = new Map(active(paper).map((q) => [q.n, q]));
+    for (const i of JSON.parse(a.items || '[]')) {
+      const t = topicOf(byN.get(i.n)); if (!t || i.needsTeacher) continue;
+      if (!S.topics.has(t)) S.topics.set(t, { got: 0, marks: 0 });
+      const x = S.topics.get(t); x.got += Number(i.got || 0); x.marks += Number(i.marks || 0);
+    }
+  }
+  work.sort((a, b) => b.at - a.at);
+  const avg = (list) => (list.length ? Math.round(list.reduce((t, w) => t + w.percent, 0) / list.length) : null);
+  const homework = work.filter((w) => !w.practice); const practice = work.filter((w) => w.practice);
+  const subjects = [...subj.values()].map((S) => {
+    const topics = [...S.topics.entries()].filter(([, x]) => x.marks >= 2).map(([topic, x]) => ({ topic, percent: Math.round((x.got * 100) / x.marks) }));
+    return { subject: S.subject, average: avg(S.points.filter((p) => !p.practice)), practiceAverage: avg(S.points.filter((p) => p.practice)), points: S.points.sort((a, b) => a.at - b.at),
+      praise: topics.filter((t) => t.percent >= 80).sort((a, b) => b.percent - a.percent).slice(0, 4).map((t) => t.topic),
+      practise: topics.filter((t) => t.percent < 60).sort((a, b) => a.percent - b.percent).slice(0, 4).map((t) => t.topic) };
+  }).sort((a, b) => a.subject.localeCompare(b.subject));
+  return { done: homework.length, average: avg(homework), practiceDone: practice.length, practiceAverage: avg(practice),
+    spark: homework.slice(0, 8).reverse().map((w) => w.percent), work, subjects };
+}
+
 async function familyView(env, link, now) {
   const db = env.DB;
   const { kids, papers, withPapers, forChild } = await familyPapers(db, link);
@@ -1062,6 +1101,7 @@ async function familyView(env, link, now) {
     // A child with no paper at all (e.g. a leaver) is not shown. Every round the school opened is on the same link.
     children: kids.filter((c) => withPapers.has(c.studentId)).map((c) => ({
       studentId: c.studentId, name: c.name, cls: c.cls, notReady: !forChild(c, papers).length,
+      progress: progressOf(c, forChild(c, papers), attOf),
       papers: forChild(c, live).map((p) => {
         const paper = JSON.parse(p.paper); const ro = rounds.get(p.round);
         const a = attOf.get(`${p.id}|${c.studentId}`);

@@ -625,3 +625,25 @@ test('office: find a child by name (class, phones, link, SMS status); 2026 child
   r = await admin(w, 'POST', '/kazi/family', { action: 'find', phone: '0713000004' });
   assert.equal(r.data.links[0].sms.state, 'failed');
 });
+
+test('My progress: only the child\'s own finished work, average, graph points, praise and practise by topic; another child on the same link stays apart', async () => {
+  const w = await world();
+  w.env.DB.sqlite.exec("UPDATE kazi_papers SET status = 'approved'");
+  await admin(w, 'POST', '/kazi/send', { who: 'parents', confirm: true });
+  const key = linkOf(w, 'family', '255713000001');
+  let f = await pub(w, 'GET', `/kazi/c?k=${key}`);
+  const before = f.data.children.find((c) => c.studentId === 'S1').progress;
+  assert.equal(before.done, 0); assert.equal(before.average, null);
+  // S1: Addition right, Shapes wrong, others right -> 8/10.
+  await pub(w, 'POST', '/kazi/c/send', { k: key, studentId: 'S1', paperId: 'p-c3-math', answers: { ...RIGHT, 2: 'A' } });
+  f = await pub(w, 'GET', `/kazi/c?k=${key}`);
+  const p = f.data.children.find((c) => c.studentId === 'S1').progress;
+  assert.equal(p.done, 1); assert.equal(p.average, 80);
+  assert.equal(p.work.length, 1); assert.equal(p.work[0].subject, 'Mathematics'); assert.equal(p.work[0].percent, 80);
+  assert.equal(p.subjects[0].points.length, 1);
+  assert.ok(p.subjects[0].praise.includes('Addition'));
+  assert.deepEqual(p.subjects[0].practise, ['Shapes']);
+  const other = f.data.children.find((c) => c.studentId === 'S2').progress;
+  assert.equal(other.done, 0, 'the sister\'s work is not counted for her brother');
+  assert.equal(JSON.stringify(f.data).includes('S3'), false, 'no other family');
+});
