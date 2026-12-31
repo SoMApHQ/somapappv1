@@ -11,7 +11,8 @@ import { normalizeRole, sha256Hex } from './util.js';
 import smsCore from '../../shared/sms_core.js';
 import { refreshDelivery } from './delivery.js';
 import { sendOneSms } from './one_sms.js';
-import { alreadyGot, freshText, targetOf } from './follow.js';
+import { alreadyGot, freshText, stillUsed, targetOf } from './follow.js';
+import adaCore from '../../shared/ada_core.js';
 
 const DAY = 24 * 3600 * 1000;
 const s = (v, n) => String(v == null ? '' : v).trim().slice(0, n);
@@ -217,7 +218,12 @@ async function moveLinks(db, table, schoolId, old, nw, studentIds, hashFor, extr
     if (!mine.length) continue;
     const scope = table === 'kazi_links' ? l.round : l.year;
     const newHash = await hashFor(scope, nw);
-    const target = await db.prepare(`SELECT * FROM ${table} WHERE school_id = ?1 AND ref_hash = ?2 AND ${table === 'kazi_links' ? "round = ?3 AND kind = 'family'" : 'year = ?3'}`).bind(schoolId, newHash, scope).first();
+    let target = await db.prepare(`SELECT * FROM ${table} WHERE school_id = ?1 AND ref_hash = ?2 AND ${table === 'kazi_links' ? "round = ?3 AND kind = 'family'" : 'year = ?3'}`).bind(schoolId, newHash, scope).first();
+    // Never join a child to a link that has ended or expired: that link gives up its place and a new one is made.
+    if (target && (target.expires_at <= Date.now() || (table === 'kazi_links' && target.ended_at))) {
+      await db.prepare(`UPDATE ${table} SET ref_hash = ?2${table === 'kazi_links' ? ', ended_at = COALESCE(ended_at, ?3)' : ''} WHERE key = ?1`).bind(target.key, 'ended|' + target.key, ...(table === 'kazi_links' ? [Date.now()] : [])).run();
+      target = null;
+    }
     if (mine.length === kids.length && !target && !fresh) {
       await db.prepare(`UPDATE ${table} SET phone = ?2, ref_hash = ?3, updated_at = ?4 WHERE key = ?1`).bind(l.key, nw, newHash, Date.now()).run();
     } else if (mine.length === kids.length && !target) {
@@ -249,6 +255,7 @@ async function moveLinks(db, table, schoolId, old, nw, studentIds, hashFor, extr
       const rest = kids.filter((c) => !mine.includes(c));
       if (rest.length) await db.prepare(`UPDATE ${table} SET children = ?2, updated_at = ?3 WHERE key = ?1`).bind(l.key, JSON.stringify(rest), Date.now()).run();
       else if (table === 'kazi_links') await db.prepare('UPDATE kazi_links SET ended_at = ?2, ended_by = ?3 WHERE key = ?1').bind(l.key, Date.now(), 'phone-change').run();
+      else if (fresh) await db.prepare(`UPDATE ${table} SET expires_at = ?2, ref_hash = ?3, updated_at = ?2 WHERE key = ?1`).bind(l.key, Date.now(), 'ended|' + l.key).run();
     }
     moved++;
   }
@@ -288,6 +295,7 @@ export async function changePhone(env, staff, body) {
     stmts.push(db.prepare('UPDATE st_snapshots SET brief = ?4, data = ?5 WHERE school_id = ?1 AND year = ?2 AND student_id = ?3').bind(schoolId, r.year, r.student_id, JSON.stringify(b), data));
   }
   if (stmts.length) await db.batch(stmts);
+  const movedIds = new Set((snaps || []).map((r) => { const b = JSON.parse(r.brief || '{}'); return adaCore.firstNameOf(b.name || b.fullName || '') + '|' + adaCore.canonClass(b.cls || ''); }));
   // 2. The family's homework, fee statement, plan and Ada links follow the new number (same keys where possible).
   const h = (prefix) => async (scope, phone) => (await sha256Hex(`${prefix}|${schoolId}|${scope}|${phone}`)).slice(0, 32);
   const links = {
@@ -305,15 +313,33 @@ export async function changePhone(env, staff, body) {
       ada += Number(r.meta?.changes || 0);
       continue;
     }
-    // Wrong number: a new Ada link for the new phone (same content), the old one ends.
+    // Wrong number: the moved children go to the new phone's Ada link (a live one, or a new one); the old link keeps
+    // only the children who stay, and ends when none is left. Ada keeps children by first name and class.
     const l = await db.prepare('SELECT * FROM ada_links WHERE school_id = ?1 AND year = ?2 AND ref_hash = ?3').bind(schoolId, yr, from).first();
-    if (!l || (await db.prepare('SELECT 1 FROM ada_links WHERE school_id = ?1 AND year = ?2 AND ref_hash = ?3').bind(schoolId, yr, to).first())) continue;
+    if (!l) continue;
     const t = Date.now();
-    await db.batch([
-      db.prepare('INSERT INTO ada_links (key, school_id, year, ref_hash, payload, pdf_allowed, preview, created_by, created_at, updated_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)')
-        .bind(newKeyLike(l.key), schoolId, yr, to, l.payload, l.pdf_allowed, l.preview, l.created_by, l.created_at, t, l.expires_at),
-      db.prepare('UPDATE ada_links SET expires_at = ?2, ref_hash = ?3, updated_at = ?2 WHERE key = ?1').bind(l.key, t, 'ended|' + l.key),
-    ]);
+    const kidsOf = (row) => { try { return JSON.parse(row.payload || '{}').children || []; } catch (_) { return []; } };
+    const idOf = (c) => adaCore.firstNameOf(c.name) + '|' + adaCore.canonClass(c.cls);
+    const all = kidsOf(l);
+    let mine = all.filter((c) => movedIds.has(idOf(c)));
+    if (!mine.length && !(await stillUsed(db, schoolId, old))) mine = all;
+    if (!mine.length) continue;
+    const rest = all.filter((c) => !mine.includes(c));
+    let target = await db.prepare('SELECT * FROM ada_links WHERE school_id = ?1 AND year = ?2 AND ref_hash = ?3').bind(schoolId, yr, to).first();
+    const stmts = [];
+    if (target && target.expires_at <= t) { stmts.push(db.prepare('UPDATE ada_links SET ref_hash = ?2 WHERE key = ?1').bind(target.key, 'ended|' + target.key)); target = null; }
+    if (target) {
+      const by = new Map(kidsOf(target).map((c) => [idOf(c), c])); for (const c of mine) by.set(idOf(c), c);
+      const pay = JSON.parse(target.payload || '{}'); pay.children = [...by.values()];
+      stmts.push(db.prepare('UPDATE ada_links SET payload = ?2, updated_at = ?3 WHERE key = ?1').bind(target.key, JSON.stringify(pay), t));
+    } else {
+      const pay = JSON.parse(l.payload || '{}'); pay.children = mine;
+      stmts.push(db.prepare('INSERT INTO ada_links (key, school_id, year, ref_hash, payload, pdf_allowed, preview, created_by, created_at, updated_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)')
+        .bind(newKeyLike(l.key), schoolId, yr, to, JSON.stringify(pay), l.pdf_allowed, l.preview, l.created_by, l.created_at, t, l.expires_at));
+    }
+    if (rest.length) { const pay = JSON.parse(l.payload || '{}'); pay.children = rest; stmts.push(db.prepare('UPDATE ada_links SET payload = ?2, updated_at = ?3 WHERE key = ?1').bind(l.key, JSON.stringify(pay), t)); }
+    else stmts.push(db.prepare('UPDATE ada_links SET expires_at = ?2, ref_hash = ?3, updated_at = ?2 WHERE key = ?1').bind(l.key, t, 'ended|' + l.key));
+    await db.batch(stmts);
     ada++;
   }
   links.ada = ada;

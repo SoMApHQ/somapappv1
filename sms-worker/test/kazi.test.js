@@ -896,3 +896,45 @@ test('fix d: "Jaribu tena hizi tu" on the homework card follows the number chang
   assert.equal(String(w.sent[0].to).replace(/^\+/, ''), '255713777777');
   assert.ok(w.sent[0].text.includes(nk) && !w.sent[0].text.includes(oldKey));
 });
+
+test('gap: wrong number, child moved to a SISTER\'s number: old homework, statement, plan and Ada links end and are refused; the child is on the sister\'s links; a dead link is never joined', async () => {
+  const w = await liveWorld();
+  const db = w.env.DB.sqlite; const far = 9999999999999;
+  const h = async (p, phone) => (await sh(`${p}|${SOC}|2026|${phone}`)).slice(0, 32);
+  const OLD = '255713000004', SIS = '255713000001';
+  const oldKazi = linkOf(w, 'family', OLD); const sisKazi = linkOf(w, 'family', SIS);
+  // Old phone's links (Zawadi, Class 4) and the sister's links (Amani + Neema).
+  await stLink(w, 'StZawadiAAAAAA', OLD, [{ studentId: 'S4', name: 'Zawadi' }]);
+  await stLink(w, 'StSisterAAAAAA', SIS, [{ studentId: 'S1', name: 'Amani' }, { studentId: 'S2', name: 'Neema' }]);
+  const plan = async (key, phone, kids, exp = far) => db.prepare("INSERT INTO plan_links (key, school_id, year, ref_hash, phone, children, created_at, updated_at, expires_at) VALUES (?, ?, 2026, ?, ?, ?, 1, 1, ?)").run(key, SOC, await h('plan', phone), phone, JSON.stringify(kids), exp);
+  await plan('PlZawadiAAAAAA', OLD, [{ studentId: 'S4', name: 'Zawadi' }]);
+  await plan('PlSisterDEADAA', SIS, [{ studentId: 'S1', name: 'Amani' }], 5); // the sister's plan link has EXPIRED
+  const ada = async (key, phone, kids) => db.prepare("INSERT INTO ada_links (key, school_id, year, ref_hash, payload, created_at, updated_at, expires_at) VALUES (?, ?, 2026, ?, ?, 1, 1, ?)").run(key, SOC, await h('ada', phone), JSON.stringify({ children: kids }), far);
+  await ada('AdZawadiAAAAAA', OLD, [{ name: 'Zawadi', cls: 'Class 4' }]);
+  await ada('AdSisterAAAAAA', SIS, [{ name: 'Amani', cls: 'Class 3' }, { name: 'Neema', cls: 'Class 6' }]);
+  const sent = w.sent.length;
+  const r = await admin(w, 'POST', '/phone/change', { oldOwner: 'other', old: '0713000004', new: '0713000001', studentIds: ['S4'] });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const now = Date.now();
+  const kids = (json) => JSON.parse(json).map((c) => c.studentId);
+  // Homework: old ended, Zawadi on the sister's live link.
+  assert.ok(w.env.DB.one('SELECT ended_at FROM kazi_links WHERE key = ?', oldKazi).ended_at);
+  assert.ok(kids(w.env.DB.one('SELECT children FROM kazi_links WHERE key = ?', sisKazi).children).includes('S4'));
+  // Statement: old ended, Zawadi joined the sister's live link.
+  assert.ok(w.env.DB.one("SELECT expires_at FROM st_links WHERE key = 'StZawadiAAAAAA'").expires_at <= now);
+  assert.deepEqual(kids(w.env.DB.one("SELECT children FROM st_links WHERE key = 'StSisterAAAAAA'").children).sort(), ['S1', 'S2', 'S4']);
+  // Plan: old ended; the sister's EXPIRED link is not joined: a new live link holds Zawadi.
+  assert.ok(w.env.DB.one("SELECT expires_at FROM plan_links WHERE key = 'PlZawadiAAAAAA'").expires_at <= now);
+  assert.deepEqual(kids(w.env.DB.one("SELECT children FROM plan_links WHERE key = 'PlSisterDEADAA'").children), ['S1'], 'dead link untouched');
+  const np = w.env.DB.one('SELECT key, children FROM plan_links WHERE phone = ? AND expires_at > ?', SIS, now);
+  assert.ok(np && np.key !== 'PlSisterDEADAA'); assert.deepEqual(kids(np.children), ['S4']);
+  // Ada: old ended, Zawadi on the sister's live Ada link.
+  assert.ok(w.env.DB.one("SELECT expires_at FROM ada_links WHERE key = 'AdZawadiAAAAAA'").expires_at <= now);
+  assert.deepEqual(JSON.parse(w.env.DB.one("SELECT payload FROM ada_links WHERE key = 'AdSisterAAAAAA'").payload).children.map((c) => c.name).sort(), ['Amani', 'Neema', 'Zawadi']);
+  // The person with the old SMS: every old link refused.
+  for (const path of [`/kazi/c?k=${oldKazi}`, '/s?k=StZawadiAAAAAA', '/plan?k=PlZawadiAAAAAA', '/ada?k=AdZawadiAAAAAA']) {
+    const x = await pub(w, 'GET', path);
+    assert.notEqual(x.status, 200, path + ' must be refused');
+  }
+  assert.equal(w.sent.length, sent, 'nothing sent');
+});
