@@ -195,12 +195,12 @@ function assertAdmin(staff) {
 async function guardedLink(request, env, ctx, key, kind) {
   const kinds = Array.isArray(kind) ? kind : [kind];
   const db = env.DB;
-  const t = Date.now();
+  const t = nowOf(env); // the same clock as the rest of the module (tests fix it)
   const windowStart = Math.floor(t / FAIL_WINDOW_MS) * FAIL_WINDOW_MS;
   const who = await ipHash(request);
   const [guard, row] = await Promise.all([
     db.prepare('SELECT fails FROM report_guard WHERE ip = ?1 AND window_start = ?2').bind(who, windowStart).first(),
-    KEY_RE.test(key) ? db.prepare('SELECT * FROM kazi_links WHERE key = ?1 AND kind IN (SELECT value FROM json_each(?2)) AND expires_at > ?3').bind(key, JSON.stringify(kinds), t).first() : Promise.resolve(null),
+    KEY_RE.test(key) ? db.prepare('SELECT * FROM kazi_links WHERE key = ?1 AND kind IN (SELECT value FROM json_each(?2)) AND expires_at > ?3 AND ended_at IS NULL').bind(key, JSON.stringify(kinds), t).first() : Promise.resolve(null),
   ]);
   if (Number(guard?.fails || 0) >= MAX_FAILS_PER_WINDOW) throw new HttpError(429, 'TOO_MANY_TRIES', 'Majaribio mengi mno. Jaribu tena baada ya dakika 10.', 'Too many tries. Please wait 10 minutes and try again.');
   if (!row) {
@@ -211,7 +211,9 @@ async function guardedLink(request, env, ctx, key, kind) {
   return row;
 }
 function countView(env, ctx, key, now) {
-  const p = env.DB.prepare('UPDATE kazi_links SET views = views + 1, last_view_at = ?2 WHERE key = ?1').bind(key, now).run();
+  // A family link lives on while it is used (KAZI_FAMILY_DAYS from the last use); other links keep their own end.
+  const p = env.DB.prepare("UPDATE kazi_links SET views = views + 1, last_view_at = ?2, expires_at = CASE WHEN kind = 'family' AND is_test = 0 THEN MAX(expires_at, ?3) ELSE expires_at END WHERE key = ?1")
+    .bind(key, now, familyExpiry(env, now)).run();
   if (ctx && ctx.waitUntil) ctx.waitUntil(p.catch(() => {}));
 }
 async function pictureIdsFor(db, schoolId, rows) {
@@ -340,6 +342,34 @@ async function upsertLink(db, { schoolId, round, kind, ref, owner, name, phone, 
   return r;
 }
 const linkExpiry = (st, now) => Math.max(now + 60 * DAY, (st.closesAt || 0) + 60 * DAY);
+// A family link serves the child all year: it lasts FAMILY_DAYS from its last use (setting KAZI_FAMILY_DAYS), until the office ends it.
+const familyDays = (env) => Math.max(30, Math.min(2000, Number(env && env.KAZI_FAMILY_DAYS) || 400));
+const familyExpiry = (env, now) => now + familyDays(env) * DAY;
+
+/** Each child's class in each year, from the school's yearly snapshots (a child who moves up keeps the same link and history). */
+async function classByYear(db, schoolId, kids) {
+  const ids = [...new Set((kids || []).map((c) => c.studentId).filter(Boolean))];
+  const out = new Map();
+  if (!ids.length) return out;
+  const { results } = await db.prepare('SELECT student_id, year, brief FROM st_snapshots WHERE school_id = ?1 AND brief IS NOT NULL AND student_id IN (SELECT value FROM json_each(?2))')
+    .bind(schoolId, JSON.stringify(ids)).all();
+  for (const r of results || []) {
+    let cls = null; try { cls = canonClass(JSON.parse(r.brief).cls); } catch (_) {}
+    if (!cls) continue;
+    if (!out.has(r.student_id)) out.set(r.student_id, new Map());
+    out.get(r.student_id).set(Number(r.year), cls);
+  }
+  return out;
+}
+/** The child's class in the paper's year: from that year's snapshot; with none (a test child), the class on the link. */
+const classIn = (years, child, year) => { const m = years.get(child.studentId); return m && m.size ? (m.get(Number(year)) || null) : child.cls; };
+/** The rounds a family link sees: every real round of its school (a test link: only its own test round). */
+const familyRoundSql = (link) => Number(link.is_test) ? { sql: 'round = ?2', arg: link.round } : { sql: "source_id IS NULL AND round NOT LIKE '%-jaribio' AND ?2 = ?2", arg: '' };
+/** Which round's SMS each family link already had. */
+async function familyRounds(db, schoolId, round) {
+  const { results } = await db.prepare('SELECT link_key, sms_at, sms_cls FROM kazi_family_rounds WHERE school_id = ?1 AND round = ?2').bind(schoolId, round).all();
+  return new Map((results || []).map((r) => [r.link_key, r]));
+}
 
 async function outboxStmt(db, { schoolId, round, kind, linkKey, msisdn, text, now, more }) {
   // A family gets one SMS per link, plus one per class that becomes ready later (more = those classes); never the same twice:
@@ -385,20 +415,23 @@ export async function kaziAdmin(env, staff, url, fb) {
   await refreshTeachers(env, fb, schoolId, papers).catch(() => null); // Firebase slow or down: the last known teachers stay
   const st = await settingsOf(db, schoolId, round);
   const year = papers.length ? Number(papers[0].year) : Number(round.match(/\d{4}/)?.[0] || 0);
-  const [fam, attempts, links, outbox, cfg] = await Promise.all([
+  const [fam, attempts, links, outbox, cfg, sentState, failedRows] = await Promise.all([
     year ? familiesOf(db, schoolId, year) : new Map(),
     db.prepare(`SELECT paper_id, COUNT(*) AS opened, SUM(sent_at IS NOT NULL) AS finished, AVG(CASE WHEN sent_at IS NOT NULL AND total > 0 THEN score * 100.0 / total END) AS avg
       FROM kazi_attempts WHERE school_id = ?1 AND paper_id IN (SELECT id FROM kazi_papers WHERE school_id = ?1 AND round = ?2) GROUP BY paper_id`).bind(schoolId, round).all(),
-    db.prepare("SELECT kind, owner, phone, children, sms_at, sms_cls, views, is_test FROM kazi_links WHERE school_id = ?1 AND round = ?2").bind(schoolId, round).all(),
+    db.prepare("SELECT key, kind, phone, children, views, is_test FROM kazi_links WHERE school_id = ?1 AND kind = 'family' AND is_test = 0 AND ended_at IS NULL AND expires_at > ?2").bind(schoolId, now).all(),
     db.prepare('SELECT kind, status, COUNT(*) AS n FROM kazi_outbox WHERE school_id = ?1 AND round = ?2 GROUP BY kind, status').bind(schoolId, round).all(),
     getConfig(db),
+    familyRounds(db, schoolId, round),
+    db.prepare("SELECT id, kind, msisdn, result, retry, tries FROM kazi_outbox WHERE school_id = ?1 AND round = ?2 AND status = 'failed' ORDER BY created_at LIMIT 500").bind(schoolId, round).all(),
   ]);
   const balance = await getBalance(db, schoolId, bucketForMode(cfg.mode));
   const byPaper = new Map((attempts.results || []).map((r) => [r.paper_id, r]));
-  const famLinks = (links.results || []).filter((l) => l.kind === 'family' && !Number(l.is_test));
+  // A family link serves every round; this round's SMS is in kazi_family_rounds.
+  const famLinks = (links.results || []).map((l) => ({ ...l, ...(sentState.get(l.key) || { sms_at: null, sms_cls: null }) }));
   const smsFamilies = new Set(famLinks.filter((l) => l.sms_at).map((l) => l.phone));
-  const childrenSent = new Map(); // class -> children whose family got the SMS
-  for (const l of famLinks) if (l.sms_at) for (const c of JSON.parse(l.children || '[]')) childrenSent.set(c.cls, (childrenSent.get(c.cls) || 0) + 1);
+  const childrenSent = new Map(); // class -> children (of this year) whose family got this round's SMS
+  for (const l of famLinks) if (l.sms_at) for (const c of fam.get(l.phone) || JSON.parse(l.children || '[]')) childrenSent.set(c.cls, (childrenSent.get(c.cls) || 0) + 1);
   const classes = new Map(); for (const kids of fam.values()) for (const c of kids) { if (!classes.has(c.cls)) classes.set(c.cls, new Set()); classes.get(c.cls).add(c.studentId); }
 
   // Who would get an SMS now
@@ -421,6 +454,8 @@ export async function kaziAdmin(env, staff, url, fb) {
     families: { total: fam.size, sent: smsFamilies.size, toSendNow: familiesNew },
     teachersToSendNow: teachersReady.size,
     outbox: (outbox.results || []).map((r) => ({ kind: r.kind, status: r.status, n: Number(r.n) })),
+    // SMS the gateway refused: the reason, and a button tries only these again.
+    failed: (failedRows.results || []).map((r) => ({ id: r.id, kind: r.kind, phone: maskPhone(r.msisdn), why: r.result || '', retry: Number(r.retry || 0) })),
     examples: {
       teacher: teacherText(schoolId, exT ? exT.name : 'Rehema', 'XXXXXXXXXXXXXX', false),
       parent: parentText(schoolId, [{ name: 'Amani' }], 'XXXXXXXXXXXXXX'),
@@ -504,46 +539,64 @@ export async function kaziSend(env, staff, body, fb) {
     const [fam, all, linkRows] = await Promise.all([
       familiesOf(db, schoolId, Number(go[0].year)),
       papersOf(db, schoolId, round),
-      db.prepare("SELECT key, phone, sms_at, sms_cls FROM kazi_links WHERE school_id = ?1 AND round = ?2 AND kind = 'family' AND is_test = 0").bind(schoolId, round).all(),
+      // One link per family for every round: the family's live link, whatever round made it.
+      db.prepare("SELECT key, round, phone, children, created_at, ended_at, expires_at FROM kazi_links WHERE school_id = ?1 AND kind = 'family' AND is_test = 0 ORDER BY created_at").bind(schoolId).all(),
     ]);
-    const linkOfPhone = new Map((linkRows.results || []).map((l) => [l.phone, l]));
+    const told = await familyRounds(db, schoolId, round);
+    const linkOfPhone = new Map(); const endedPhones = new Set();
+    for (const l of linkRows.results || []) {
+      if (l.ended_at) { endedPhones.add(l.phone); continue; }
+      if (Number(l.expires_at) <= now) continue;
+      const had = linkOfPhone.get(l.phone); if (!had || (l.round === round && had.round !== round)) linkOfPhone.set(l.phone, l);
+    }
+    const stateOf = (l) => (l && told.get(l.key)) || null;
     // What each family still needs, worked out in memory from ONE read of the links; then only the next group is written.
     const work = [];
     for (const msisdn of [...fam.keys()].sort()) {
       const kids = fam.get(msisdn);
       if (!kids.some((c) => goCls.has(c.cls))) continue;
       const ready = [...new Set(kids.filter((c) => goCls.has(c.cls)).map((c) => c.cls))].sort();
-      const l = linkOfPhone.get(msisdn);
-      if (!l || !l.sms_at) { work.push({ msisdn, kids, ready, first: true }); continue; }
-      const told = announcedOf(l, all);
-      const fresh = ready.filter((c) => !told.has(c));
-      if (fresh.length) work.push({ msisdn, kids, ready, fresh, told });
-      else if (!l.sms_cls) work.push({ msisdn, kids, ready, told, fixOnly: true });
+      const l = linkOfPhone.get(msisdn); const sf = stateOf(l);
+      // The office ended this phone's link (the parent has a new number): nothing goes to it until the school record has the new number.
+      if (!l && endedPhones.has(msisdn)) continue;
+      if (!sf || !sf.sms_at) { work.push({ msisdn, kids, ready, first: true, l }); continue; }
+      const had = announcedOf(sf, all);
+      const fresh = ready.filter((c) => !had.has(c));
+      if (fresh.length) work.push({ msisdn, kids, ready, fresh, told: had, l });
+      else if (!sf.sms_cls) work.push({ msisdn, kids, ready, told: had, fixOnly: true, l });
     }
     const size = Math.min(FAMILY_GROUP, Math.max(1, Number(body.size) || FAMILY_GROUP));
     const group = work.slice(0, size);
     let queued = 0; let more = 0;
     if (group.length) {
       const hash = (msisdn) => sha256Hex(`kazi|family|${schoolId}|${round}|${msisdn}`).then((h) => h.slice(0, 32));
-      const upserts = await Promise.all(group.map(async (g) => db.prepare(`INSERT INTO kazi_links (key, school_id, round, kind, ref_hash, owner, name, phone, children, is_test, created_at, updated_at, expires_at)
+      const fexp = Math.max(exp, familyExpiry(env, now));
+      // Children: those of this year, plus any child already on the link (history stays with the link).
+      const merged = (g) => { const byId = new Map(JSON.parse((g.l && g.l.children) || '[]').map((c) => [c.studentId, c])); for (const c of g.kids) byId.set(c.studentId, c); return JSON.stringify([...byId.values()]); };
+      const upserts = await Promise.all(group.map(async (g) => (g.l
+        ? db.prepare('UPDATE kazi_links SET children = ?2, updated_at = ?3, expires_at = MAX(expires_at, ?4) WHERE key = ?1 RETURNING key').bind(g.l.key, merged(g), now, fexp)
+        : db.prepare(`INSERT INTO kazi_links (key, school_id, round, kind, ref_hash, owner, name, phone, children, is_test, created_at, updated_at, expires_at)
         VALUES (?1, ?2, ?3, 'family', ?4, NULL, NULL, ?5, ?6, 0, ?7, ?7, ?8)
         ON CONFLICT(school_id, round, kind, ref_hash) DO UPDATE SET phone = excluded.phone, children = excluded.children, updated_at = excluded.updated_at, expires_at = MAX(kazi_links.expires_at, excluded.expires_at)
-        RETURNING key, sms_at, sms_cls`).bind(newKey(), schoolId, round, await hash(g.msisdn), g.msisdn, JSON.stringify(g.kids), now, exp)));
+        RETURNING key`).bind(newKey(), schoolId, round, await hash(g.msisdn), g.msisdn, JSON.stringify(g.kids), now, fexp))));
       const got = await db.batch(upserts);
       const writes = [];
       for (let i = 0; i < group.length; i++) {
         const g = group[i]; const link = (got[i] && got[i].results || [])[0];
         if (!link) continue;
-        if (g.first && !link.sms_at) {
+        const famRound = (smsCls, onlyIfNew) => db.prepare(`INSERT INTO kazi_family_rounds (school_id, round, link_key, sms_at, sms_cls) VALUES (?1, ?2, ?3, ?4, ?5)
+          ON CONFLICT(school_id, round, link_key) DO ${onlyIfNew ? 'NOTHING' : 'UPDATE SET sms_cls = excluded.sms_cls'}`).bind(schoolId, round, link.key, now, smsCls);
+        if (g.first) {
           writes.push(await outboxStmt(db, { schoolId, round, kind: 'family', linkKey: link.key, msisdn: g.msisdn, text: parentText(schoolId, g.kids, link.key), now }));
+          writes.push(famRound(JSON.stringify(g.ready), true));
           writes.push(db.prepare('UPDATE kazi_links SET sms_at = ?2, sms_cls = ?3 WHERE key = ?1 AND sms_at IS NULL').bind(link.key, now, JSON.stringify(g.ready)));
           queued++;
         } else if (g.fresh) {
           writes.push(await outboxStmt(db, { schoolId, round, kind: 'family', linkKey: link.key, msisdn: g.msisdn, text: parentMoreText(schoolId, g.kids.filter((c) => g.fresh.includes(c.cls)), link.key), now, more: g.fresh.join(',') }));
-          writes.push(db.prepare('UPDATE kazi_links SET sms_cls = ?2 WHERE key = ?1').bind(link.key, JSON.stringify([...new Set([...g.told, ...g.fresh])].sort())));
+          writes.push(famRound(JSON.stringify([...new Set([...g.told, ...g.fresh])].sort()), false));
           queued++; more++;
         } else if (g.fixOnly) {
-          writes.push(db.prepare('UPDATE kazi_links SET sms_cls = ?2 WHERE key = ?1 AND sms_cls IS NULL').bind(link.key, JSON.stringify([...g.told].sort())));
+          writes.push(famRound(JSON.stringify([...g.told].sort()), false));
         }
       }
       if (writes.length) await db.batch(writes);
@@ -552,6 +605,75 @@ export async function kaziSend(env, staff, body, fb) {
     return { ok: true, who: 'parents', queued, more, released: toRelease.length, done: group.length, left: Math.max(0, work.length - group.length), families };
   }
   throw new HttpError(400, 'BAD_WHO', 'Chagua walimu au wazazi.', 'who must be teachers or parents.');
+}
+
+/** The office: find a family's link by phone, end it, or move it to a new phone (the children's history stays: it is kept by student). */
+export async function kaziFamilyLink(env, staff, body) {
+  assertAdmin(staff);
+  const schoolId = staff.schoolId; const db = env.DB; const now = nowOf(env);
+  const ph = (x) => { const p = smsCore.normalizeTzPhone(s(x, 20)); if (p.status !== 'VALID') throw new HttpError(400, 'BAD_PHONE', 'Namba ya simu si sahihi.', 'Invalid phone.'); return p.msisdn; };
+  const phone = ph(body.phone);
+  const liveOf = (msisdn) => db.prepare("SELECT * FROM kazi_links WHERE school_id = ?1 AND kind = 'family' AND is_test = 0 AND phone = ?2 AND ended_at IS NULL AND expires_at > ?3 ORDER BY created_at LIMIT 1").bind(schoolId, msisdn, now).first();
+  const view = (l) => l && ({ key: l.key, url: `https://${SITE}/kazi/?k=${l.key}`, phone: l.phone, children: JSON.parse(l.children || '[]').map((c) => ({ name: c.name, cls: c.cls })),
+    createdAt: l.created_at, views: Number(l.views || 0), lastViewAt: l.last_view_at || null, endedAt: l.ended_at || null, endedBy: l.ended_by || null, expiresAt: l.expires_at });
+  const action = s(body.action, 10);
+  if (action === 'find') {
+    const { results } = await db.prepare("SELECT * FROM kazi_links WHERE school_id = ?1 AND kind = 'family' AND is_test = 0 AND phone = ?2 ORDER BY created_at DESC LIMIT 10").bind(schoolId, phone).all();
+    return { ok: true, links: (results || []).map(view) };
+  }
+  const old = await liveOf(phone);
+  if (!old) throw new HttpError(404, 'NO_LINK', 'Namba hii haina kiungo kinachotumika.', 'No live family link for this phone.');
+  if (body.confirm !== true) throw new HttpError(400, 'CONFIRM', 'Thibitisha kwanza.', 'confirm:true required.');
+  if (action === 'end') {
+    await db.prepare('UPDATE kazi_links SET ended_at = ?2, ended_by = ?3, updated_at = ?2 WHERE key = ?1 AND ended_at IS NULL').bind(old.key, now, s(staff.email, 120)).run();
+    return { ok: true, ended: view({ ...old, ended_at: now, ended_by: staff.email }) };
+  }
+  if (action === 'move') {
+    const to = ph(body.newPhone);
+    if (to === phone) throw new HttpError(400, 'SAME_PHONE', 'Namba mpya ni ile ile.', 'Same phone.');
+    const had = await liveOf(to);
+    const byId = new Map(JSON.parse((had && had.children) || '[]').map((c) => [c.studentId, c]));
+    for (const c of JSON.parse(old.children || '[]')) if (!byId.has(c.studentId)) byId.set(c.studentId, c);
+    const kids = JSON.stringify([...byId.values()]);
+    const exp = Math.max(Number(old.expires_at), familyExpiry(env, now));
+    let key;
+    if (had) { key = had.key; await db.prepare('UPDATE kazi_links SET children = ?2, updated_at = ?3, expires_at = MAX(expires_at, ?4) WHERE key = ?1').bind(key, kids, now, exp).run(); }
+    else {
+      const hash = (await sha256Hex(`kazi|family|${schoolId}|${old.round}|${to}`)).slice(0, 32);
+      const row = await db.prepare(`INSERT INTO kazi_links (key, school_id, round, kind, ref_hash, phone, children, is_test, created_at, updated_at, expires_at)
+        VALUES (?1, ?2, ?3, 'family', ?4, ?5, ?6, 0, ?7, ?7, ?8)
+        ON CONFLICT(school_id, round, kind, ref_hash) DO UPDATE SET children = excluded.children, ended_at = NULL, ended_by = NULL, updated_at = excluded.updated_at, expires_at = MAX(kazi_links.expires_at, excluded.expires_at)
+        RETURNING key`).bind(newKey(), schoolId, old.round, hash, to, kids, now, exp).first();
+      key = row.key;
+    }
+    // The rounds the old phone was told about count for the new link too: no SMS goes by itself; the office presses "Tuma SMS".
+    await db.batch([
+      db.prepare('INSERT OR IGNORE INTO kazi_family_rounds (school_id, round, link_key, sms_at, sms_cls) SELECT school_id, round, ?2, sms_at, sms_cls FROM kazi_family_rounds WHERE school_id = ?3 AND link_key = ?1').bind(old.key, key, schoolId),
+      db.prepare('UPDATE kazi_links SET ended_at = ?2, ended_by = ?3, updated_at = ?2 WHERE key = ?1 AND ended_at IS NULL').bind(old.key, now, s(`${staff.email} -> ${to.slice(0, 6)}***`, 120)),
+    ]);
+    return { ok: true, ended: old.key, link: view(await db.prepare('SELECT * FROM kazi_links WHERE key = ?1').bind(key).first()) };
+  }
+  if (action === 'sms') {
+    // One SMS with the family's link, on the office's press only.
+    const round = s(body.round, 60);
+    if (!ROUND_RE.test(round)) throw new HttpError(400, 'BAD_ROUND', 'Kundi la kazi halijulikani.', 'round required.');
+    await queueSms(db, { schoolId, round, kind: 'family', linkKey: old.key, msisdn: old.phone, text: parentText(schoolId, JSON.parse(old.children || '[]'), old.key), now, more: `office:${now}` });
+    return { ok: true, queued: 1 };
+  }
+  throw new HttpError(400, 'BAD_ACTION', 'Kitendo hakijulikani.', 'action must be find, end, move or sms.');
+}
+
+const maskPhone = (m) => (m ? `0${String(m).slice(3, 6)} *** ${String(m).slice(-3)}` : '');
+/** "Jaribu tena": only the failed SMS chosen (or all failed of the round) go back to the queue, each with a new gateway seed. */
+export async function kaziRetry(env, staff, body) {
+  assertAdmin(staff);
+  const round = s(body.round, 60);
+  if (!ROUND_RE.test(round)) throw new HttpError(400, 'BAD_ROUND', 'Kundi la kazi halijulikani.', 'round required.');
+  const ids = Array.isArray(body.ids) ? body.ids.map((x) => s(x, 64)).filter(Boolean).slice(0, 500) : null;
+  const r = await env.DB.prepare(`UPDATE kazi_outbox SET status = 'pending', retry = retry + 1, tries = 0, result = NULL, sent_at = NULL
+    WHERE school_id = ?1 AND round = ?2 AND status = 'failed' AND (?3 IS NULL OR id IN (SELECT value FROM json_each(?3)))`)
+    .bind(staff.schoolId, round, ids ? JSON.stringify(ids) : null).run();
+  return { ok: true, queued: Number(r.meta && r.meta.changes || 0) };
 }
 
 /** Sends a few queued SMS. Safe to call again and again, also from two places at once (the card and the cron):
@@ -571,7 +693,7 @@ export async function kaziPump(env, schoolId, round, actor, limit = PUMP_BATCH) 
     if (Date.now() - t0 > PUMP_BUDGET_MS) { back.push(m.id); continue; }
     let r;
     try {
-      r = await sendOneSms(env, { schoolId: m.school_id, msisdn: m.msisdn, text: m.text, ref: `kazi:${m.kind}:${m.link_key}`, seed: `kazi|${m.id}`,
+      r = await sendOneSms(env, { schoolId: m.school_id, msisdn: m.msisdn, text: m.text, ref: `kazi:${m.kind}:${m.link_key}`, seed: Number(m.retry) ? `kazi|${m.id}|r${m.retry}` : `kazi|${m.id}`,
         actor: actor || 'auto:kazi', purpose: 'other', name: m.kind === 'family' ? 'Kazi ya likizo: wazazi' : 'Kazi ya likizo: walimu', refPrefix: 'kazi', perPhoneDay: 6 });
     } catch (e) { r = { held: String(e && e.message || e).slice(0, 80) }; }
     const status = r.held ? 'held' : (r.status === 'sent' || r.status === 'done' || r.status === 'accepted') ? 'sent' : 'failed';
@@ -845,36 +967,49 @@ export async function markTeacher(request, env, ctx, body) {
 // ------------------------------------------------------------------ family page
 async function familyPapers(db, link) {
   const kids = JSON.parse(link.children || '[]');
-  const cls = [...new Set(kids.map((c) => c.cls))];
-  const { results } = await db.prepare(`SELECT * FROM kazi_papers WHERE school_id = ?1 AND round = ?2 AND cls IN (SELECT value FROM json_each(?3))`)
-    .bind(link.school_id, link.round, JSON.stringify(cls)).all();
-  const all = results || [];
-  return { kids, withPapers: new Set(all.map((p) => p.cls)),
-    papers: all.filter((p) => p.released_at && p.status !== 'returned').sort((a, b) => a.subject.localeCompare(b.subject)) };
+  const years = await classByYear(db, link.school_id, kids);
+  const r = familyRoundSql(link);
+  const { results } = await db.prepare(`SELECT * FROM kazi_papers WHERE school_id = ?1 AND ${r.sql}`).bind(link.school_id, r.arg).all();
+  // A paper is the child's when it is for the child's class in the paper's own year.
+  const mine = (results || []).filter((p) => kids.some((c) => classIn(years, c, p.year) === p.cls));
+  const forChild = (c, list) => list.filter((p) => classIn(years, c, p.year) === p.cls);
+  return { kids, years, forChild, withPapers: new Set(kids.filter((c) => forChild(c, mine).length).map((c) => c.studentId)),
+    papers: mine.filter((p) => p.released_at && p.status !== 'returned').sort((a, b) => (Number(b.year) - Number(a.year)) || a.subject.localeCompare(b.subject)) };
+}
+/** Settings and open/closed of every round among these papers. */
+async function roundsOpen(db, schoolId, papers, now) {
+  const out = new Map();
+  for (const round of new Set(papers.map((p) => p.round))) {
+    const st = await settingsOf(db, schoolId, round.replace(/-jaribio$/, ''));
+    out.set(round, { st, open: roundOpen(st, now), show: answersVisible(st, now) });
+  }
+  return out;
 }
 
 async function familyView(env, link, now) {
   const db = env.DB;
-  const { kids, papers, withPapers } = await familyPapers(db, link);
+  const { kids, papers, withPapers, forChild } = await familyPapers(db, link);
   const st = await settingsOf(db, link.school_id, link.round.replace(/-jaribio$/, ''));
   const open = roundOpen(st, now);
+  const rounds = await roundsOpen(db, link.school_id, papers, now);
+  const live = papers.filter((p) => rounds.get(p.round).open.open);
   const pics = await pictureIdsFor(db, link.school_id, papers);
   const { results: atts } = await db.prepare(`SELECT * FROM kazi_attempts WHERE school_id = ?1 AND student_id IN (SELECT json_extract(value, '$.studentId') FROM json_each(?2))`)
     .bind(link.school_id, JSON.stringify(kids)).all();
   const attOf = new Map((atts || []).map((a) => [`${a.paper_id}|${a.student_id}`, a]));
-  const show = answersVisible(st, now);
   return {
     ok: true, school: schoolSms(link.school_id), schoolId: link.school_id, letterhead: letterhead(link.school_id), open: open.open, why: open.why || null, closed: Boolean(open.closed), closesAt: st.closesAt || 0, showAnswers: st.showAnswers,
-    // A child whose class has no paper at all in this round (e.g. last year's leavers) is not shown.
-    children: kids.filter((c) => withPapers.has(c.cls)).map((c) => ({
-      studentId: c.studentId, name: c.name, cls: c.cls, notReady: !papers.some((p) => p.cls === c.cls),
-      papers: open.open ? papers.filter((p) => p.cls === c.cls).map((p) => {
-        const paper = JSON.parse(p.paper);
+    // A child with no paper at all (e.g. a leaver) is not shown. Every round the school opened is on the same link.
+    children: kids.filter((c) => withPapers.has(c.studentId)).map((c) => ({
+      studentId: c.studentId, name: c.name, cls: c.cls, notReady: !forChild(c, papers).length,
+      papers: forChild(c, live).map((p) => {
+        const paper = JSON.parse(p.paper); const ro = rounds.get(p.round);
         const a = attOf.get(`${p.id}|${c.studentId}`);
-        return { ...publicPaper(p, paper, pics.get(p.source_id || p.id) || new Map()),
+        return { ...publicPaper(p, paper, pics.get(p.source_id || p.id) || new Map()), round: p.round, year: Number(p.year), cls: p.cls,
+          closesAt: ro.st.closesAt || 0, closed: Boolean(ro.open.closed),
           draft: a && !a.sent_at ? JSON.parse(a.answers || '{}') : null, draftPos: a && !a.sent_at ? Number(a.pos || 0) : 0,
-          result: a && a.sent_at ? resultView(paper, a, show, p.cls) : null };
-      }) : [],
+          result: a && a.sent_at ? resultView(paper, a, ro.show, p.cls) : null };
+      }),
     })),
   };
 }
@@ -907,10 +1042,12 @@ async function childPaper(env, link, body, now) {
   const kids = JSON.parse(link.children || '[]');
   const child = kids.find((c) => c.studentId === s(body.studentId, 64));
   if (!child) throw new HttpError(404, 'NO_CHILD', 'Mtoto huyu hayupo kwenye kiungo hiki.', 'This child is not on this link.');
-  const p = await db.prepare(`SELECT * FROM kazi_papers WHERE school_id = ?1 AND id = ?2 AND round = ?3 AND released_at IS NOT NULL AND status != 'returned'`)
-    .bind(link.school_id, s(body.paperId, 80), link.round).first();
-  if (!p || p.cls !== child.cls) throw new HttpError(404, 'NO_PAPER', 'Kazi hii haipo kwa mtoto huyu.', 'This homework is not open for this child.');
-  const st = await settingsOf(db, link.school_id, link.round.replace(/-jaribio$/, ''));
+  const r = familyRoundSql(link);
+  const p = await db.prepare(`SELECT * FROM kazi_papers WHERE school_id = ?1 AND ${r.sql.replaceAll('?2', '?3')} AND id = ?2 AND released_at IS NOT NULL AND status != 'returned'`)
+    .bind(link.school_id, s(body.paperId, 80), r.arg).first();
+  const years = p ? await classByYear(db, link.school_id, [child]) : new Map();
+  if (!p || classIn(years, child, p.year) !== p.cls) throw new HttpError(404, 'NO_PAPER', 'Kazi hii haipo kwa mtoto huyu.', 'This homework is not open for this child.');
+  const st = await settingsOf(db, link.school_id, p.round.replace(/-jaribio$/, ''));
   const open = roundOpen(st, now);
   if (!open.open) throw new HttpError(409, open.why, 'Kazi hii haijafunguliwa au imesimamishwa na shule.', 'This homework is not open yet, or the school has paused it.');
   return { child, p, paper: JSON.parse(p.paper), st, closed: open.closed };
@@ -960,7 +1097,7 @@ export async function getPicture(request, env, ctx) {
   const key = s(q.get('k'), 20);
   const picId = s(q.get('p'), 40);
   const db = env.DB;
-  const link = KEY_RE.test(key) ? await db.prepare('SELECT * FROM kazi_links WHERE key = ?1 AND expires_at > ?2').bind(key, Date.now()).first() : null;
+  const link = KEY_RE.test(key) ? await db.prepare('SELECT * FROM kazi_links WHERE key = ?1 AND expires_at > ?2 AND ended_at IS NULL').bind(key, nowOf(env)).first() : null;
   if (!link) return guardedLink(request, env, ctx, key, 'family'); // counts the wrong key, throws
   const pic = /^[A-Za-z0-9]{16,40}$/.test(picId) ? await db.prepare('SELECT * FROM kazi_pictures WHERE id = ?1 AND school_id = ?2').bind(picId, link.school_id).first() : null;
   if (!pic) throw new HttpError(404, 'NO_PICTURE', 'Picha haipo.', 'No picture.');

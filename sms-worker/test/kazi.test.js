@@ -462,7 +462,7 @@ test('office link: every paper with answers and notes, may correct, never approv
   assert.equal(v.data.papers.find((p) => p.id === 'p-c6-math').questions[0].learn, 'Count carefully, one by one.');
   r = await pub(w, 'POST', '/kazi/t/edit', { k: rk, paperId: 'p-c6-math', op: 'learn', n: 1, value: 'Changed by review link.' });
   assert.equal(r.status, 404, 'read only');
-  w.env.DB.sqlite.prepare('UPDATE kazi_links SET expires_at = ? WHERE key = ?').run(Date.now() - 1, rk);
+  w.env.DB.sqlite.prepare('UPDATE kazi_links SET expires_at = ? WHERE key = ?').run(w.env.KAZI_NOW - 1, rk);
   assert.equal((await pub(w, 'GET', `/kazi/t?k=${rk}`)).status, 404, 'ended');
 });
 
@@ -518,4 +518,78 @@ test('400 families: prepared 40 a request, sent 4 a request, three pumps at once
   w.env.DB.sqlite.exec(`UPDATE kazi_outbox SET status = 'sending', sent_at = ${Date.now()} WHERE rowid IN (SELECT rowid FROM kazi_outbox WHERE kind = 'family' LIMIT 1)`);
   const q = await admin(w, 'POST', '/kazi/pump', {});
   assert.equal(q.data.claimed, 0); assert.equal(q.data.inflight, 1); assert.equal(q.data.left, 1);
+});
+
+test('one family link all year: a new round and a new class use the same link, history stays, each use extends it; the office moves a link to a new phone', async () => {
+  const w = await world();
+  w.env.DB.sqlite.exec("UPDATE kazi_papers SET status = 'approved'");
+  let r = await admin(w, 'POST', '/kazi/send', { who: 'parents', confirm: true });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  await pumpAll(w);
+  const key = linkOf(w, 'family', '255713000001');
+  // The child finishes the 2026 paper.
+  r = await pub(w, 'POST', '/kazi/c/send', { k: key, studentId: 'S1', paperId: 'p-c3-math', answers: RIGHT });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  // 2027: Amani moves up to Class 4; a new round for 2027 classes.
+  const now = Date.now();
+  w.env.DB.sqlite.prepare("INSERT INTO st_snapshots (school_id, year, student_id, data, made_at, brief) VALUES (?, 2027, 'S1', '{}', ?, ?)").run(SOC, now, JSON.stringify({ name: 'AMANI TEST ONE', cls: 'Class 4', phones: ['255713000001'] }));
+  w.env.DB.sqlite.prepare(`INSERT INTO kazi_papers (school_id, id, round, kind, year, cls, subject, subject_key, title, language, paper, original, status, teacher_ids, created_at, updated_at)
+    VALUES (?, 'p27-c4', 'wiki-2027-01', 'weekend', 2027, 'Class 4', 'Mathematics', 'math', 'C4 maths', 'en', ?, ?, 'approved', '[]', ?, ?)`).run(SOC, JSON.stringify(PAPER('Class 4', 'Mathematics')), JSON.stringify(PAPER('Class 4', 'Mathematics')), now, now);
+  r = await call(worker, w, 'POST', '/kazi/send', { email: ADMIN, body: { schoolId: SOC, round: 'wiki-2027-01', who: 'parents', confirm: true } });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(w.env.DB.one("SELECT COUNT(*) AS n FROM kazi_links WHERE kind = 'family' AND phone = '255713000001' AND is_test = 0").n, 1, 'still one link');
+  const out = w.env.DB.one("SELECT link_key FROM kazi_outbox WHERE round = 'wiki-2027-01' AND msisdn = '255713000001'");
+  assert.equal(out.link_key, key, 'the new round SMS carries the same link');
+  const f = await pub(w, 'GET', `/kazi/c?k=${key}`);
+  assert.equal(f.status, 200);
+  const amani = f.data.children.find((c) => c.studentId === 'S1');
+  assert.deepEqual(amani.papers.map((p) => p.id).sort(), ['p-c3-math', 'p27-c4'], 'last year\'s work and this year\'s, on one link');
+  assert.ok(amani.papers.find((p) => p.id === 'p-c3-math').result, 'the 2026 result is still there');
+  const exp = w.env.DB.one('SELECT expires_at FROM kazi_links WHERE key = ?', key).expires_at;
+  assert.ok(exp >= w.env.KAZI_NOW + 399 * 24 * 3600 * 1000, 'a used family link lasts 400 days from its last use');
+
+  // The parent's phone changes: the office moves the link; the old key ends, the new phone sees the same children and history.
+  r = await admin(w, 'POST', '/kazi/family', { action: 'find', phone: '0713000001' });
+  assert.equal(r.status, 200); assert.equal(r.data.links.length, 1);
+  r = await admin(w, 'POST', '/kazi/family', { action: 'move', phone: '0713000001', newPhone: '0713999999' });
+  assert.equal(r.status, 400, 'confirm first');
+  r = await admin(w, 'POST', '/kazi/family', { action: 'move', phone: '0713000001', newPhone: '0713999999', confirm: true });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const nk = r.data.link.key;
+  assert.notEqual(nk, key);
+  assert.equal((await pub(w, 'GET', `/kazi/c?k=${key}`)).status, 404, 'the old link has ended');
+  const g = await pub(w, 'GET', `/kazi/c?k=${nk}`);
+  assert.equal(g.status, 200);
+  assert.ok(g.data.children.find((c) => c.studentId === 'S1').papers.find((p) => p.id === 'p-c3-math').result, 'history follows the child');
+  const before = w.sent.length;
+  r = await admin(w, 'POST', '/kazi/send', { who: 'parents', confirm: true });
+  assert.equal(r.data.queued, 0, 'no SMS to the ended phone, none to the new phone by itself');
+  r = await admin(w, 'POST', '/kazi/family', { action: 'sms', phone: '0713999999', confirm: true });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  await pumpAll(w);
+  assert.equal(w.sent.length, before + 1, 'one SMS, on the office press');
+  assert.match(w.sent.at(-1).text, new RegExp(nk));
+});
+
+test('failed SMS: listed with the reason; "Jaribu tena" sends only those, with a new seed, once', async () => {
+  const w = await world();
+  w.env.DB.sqlite.exec("UPDATE kazi_papers SET status = 'approved'");
+  await admin(w, 'POST', '/kazi/send', { who: 'parents', confirm: true });
+  // The gateway refuses one family's SMS.
+  const realSwala = w.swala;
+  w.swala = async (url, init, body) => (JSON.stringify(body).includes('255713000004') ? { status: 422, json: { success: false, error: { code: 'INVALID', message: 'bad number' } } } : realSwala(url, init, body));
+  await pumpAll(w);
+  let a = await call(worker, w, 'GET', `/kazi/admin?school=${SOC}&round=${ROUND}`, { email: ADMIN });
+  assert.equal(a.data.failed.length, 1, JSON.stringify(a.data.failed));
+  assert.equal(a.data.failed[0].phone, '0713 *** 004');
+  assert.ok(a.data.failed[0].why);
+  w.swala = realSwala;
+  const before = w.sent.length;
+  const r = await admin(w, 'POST', '/kazi/retry', { ids: [a.data.failed[0].id] });
+  assert.equal(r.data.queued, 1);
+  await pumpAll(w);
+  assert.equal(w.sent.length, before + 1, 'only the failed one went');
+  a = await call(worker, w, 'GET', `/kazi/admin?school=${SOC}&round=${ROUND}`, { email: ADMIN });
+  assert.equal(a.data.failed.length, 0);
+  assert.equal((await admin(w, 'POST', '/kazi/retry', {})).data.queued, 0, 'nothing left to retry');
 });
