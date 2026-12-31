@@ -8,7 +8,7 @@
  *     statement, plan and Ada links, and keeps who changed it, when, and the old number. finance.html is not needed.
  * The Worker refuses anyone who does not edit students (admin, head teacher, secretary, HQ) before anything is written.
  *
- * Use: SomapPhoneChange.open({ old: '0712...' })   (needs firebase compat app+auth+database, SOMAP context, SomapSmsService)
+ * Use: SomapPhoneChange.open({ old: '0712...' })   (needs firebase compat app+auth+database, SOMAP context, shared/sms_core.js + smshtml/sms-service.js)
  */
 (function (root) {
   'use strict';
@@ -72,9 +72,9 @@
     var close = function () { back.remove(); };
     $('spcClose').onclick = close;
     back.addEventListener('click', function (e) { if (e.target === back) close(); });
-    var svc = (root.SomapSmsService && root.SomapSmsService.create) ? root.SomapSmsService.create() : null;
-    var school = (root.SOMAP && root.SOMAP.getSchool && root.SOMAP.getSchool()) || {};
-    var schoolId = school.id || opts.schoolId || 'socrates-school';
+    var svc = opts.svc || ((root.SomapSms && root.SomapSms.create) ? root.SomapSms.create() : null);
+    var schoolId = opts.schoolId || (root.SOMAP && root.SOMAP.getSchoolId && root.SOMAP.getSchoolId()) || '';
+    if (!schoolId) { back.remove(); alert('Chagua shule kwanza.'); return; }
     var year = Number(opts.year) || new Date().getFullYear();
     var db = root.firebase.database();
     var studentsPath = root.SOMAP && root.SOMAP.P ? root.SOMAP.P('students') : 'students';
@@ -150,6 +150,22 @@
     };
     if (opts.old && opts.new) $('spcFind').click();
     setTimeout(function () { ($('spcNew').value ? $('spcFind') : $('spcNew')).focus(); }, 50);
+  }
+
+  // Any page: a button with data-spc-old="<number>" (may be empty) opens the change. With data-spc-input="<id>",
+  // that form field shows the new number afterwards, so a later "Save" of the form does not put the old one back.
+  if (typeof document !== 'undefined' && document.addEventListener) {
+    document.addEventListener('click', function (e) {
+      var b = e.target && e.target.closest ? e.target.closest('[data-spc-old]') : null;
+      if (!b) return;
+      e.preventDefault();
+      var inputId = b.getAttribute('data-spc-input');
+      var input = inputId ? document.getElementById(inputId) : null;
+      var old = input ? input.value : b.getAttribute('data-spc-old');
+      open({ old: old, onDone: function (r) {
+        if (input && norm(input.value) === r.old) input.value = local(r.new);
+      } });
+    });
   }
 
   var api = { open: open, _phoneFields: phoneFields, _swapIn: swapIn, _norm: norm };
