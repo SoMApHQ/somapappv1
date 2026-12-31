@@ -3,6 +3,7 @@
 // The timestamp is not signed, so replays are stopped by remembering each event.
 import { HttpError, json } from './http.js';
 import { bytesToHex, safeEqual } from './util.js';
+import { markDelivery } from './delivery.js';
 
 export async function hmacSha256(secret, body) {
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
@@ -41,11 +42,8 @@ export async function handleWebhook(request, env) {
   const status = STATUS[event];
   if (status && uid) {
     const reason = status === 'failed' ? String(evt.error || evt.status || 'failed').slice(0, 200) : null;
-    const t = Date.now();
-    await env.DB.batch([
-      env.DB.prepare('UPDATE messages SET status = ?2, failure_reason = COALESCE(?3, failure_reason), updated_at = ?4 WHERE gateway_uid = ?1').bind(uid, status, reason, t),
-      env.DB.prepare('UPDATE pipe_tests SET status = ?2 WHERE gateway_uid = ?1').bind(uid, status),
-    ]);
+    await markDelivery(env, uid, status, reason); // a homework SMS that did not arrive shows in the card, ready to send again
+    await env.DB.prepare('UPDATE pipe_tests SET status = ?2 WHERE gateway_uid = ?1').bind(uid, status).run();
   }
   return json({ ok: true });
 }

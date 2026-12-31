@@ -80,6 +80,7 @@
 <div class="kz-facts">
   <span class="kz-fact">Kazi <b>${real.length}</b></span><span class="kz-fact">Tayari kwa wazazi <b>${ready}</b></span>
   <span class="kz-fact">Familia <b>${num(d.families.sent)}</b> / ${num(d.families.total)} zimetumiwa</span>
+  ${d.delivery && d.families.sent ? `<span class="kz-fact">Zimefika <b>${num(d.delivery.delivered)}</b> · hazikufika <b>${num(d.delivery.failed)}</b> · hazijajulikana ${num(d.delivery.unknown)}</span>` : ''}
   <span class="kz-fact">Salio <b>${num(d.balance)}</b> SMS</span>${pending ? `<span class="kz-fact">Zinasubiri kutumwa <b>${pending}</b></span>` : ''}</div>
 ${st.stopped ? '<div class="kz-bad"><b>Swichi ya kusimamisha iko ON:</b> watoto hawawezi kufungua kazi, na hakuna SMS inayotumwa.</div>' : ''}
 ${d.night ? '<div class="kz-warn">🌙 Sasa ni usiku (20:30 hadi 07:00). Ukibonyeza, SMS zitaenda sasa hivi; ni bora kusubiri asubuhi.</div>' : ''}
@@ -89,6 +90,7 @@ ${two.length ? `<div class="kz-warn">Walimu wawili: ${two.map((p) => esc(p.cls +
   <button class="kz-btn main" data-act="teachers" ${d.teachersToSendNow && !st.stopped ? '' : 'disabled'}>Tuma kwa walimu (${d.teachersToSendNow})</button>
   <button class="kz-btn main" data-act="parents" ${d.families.toSendNow && !st.stopped ? '' : 'disabled'}>Tuma kwa wazazi (${d.families.toSendNow})</button>
   ${pending ? '<button class="kz-btn" data-act="pump">Endelea kutuma</button>' : ''}
+  ${d.delivery && d.delivery.unknown ? '<button class="kz-btn" data-act="dlr" title="Inauliza SwalaSMS kila SMS kama imefika">Angalia kama zimefika</button>' : ''}
   <button class="kz-btn" data-act="review" title="Kiungo kimoja cha kusoma tu, chenye majibu, kinaisha baada ya saa 24">Kiungo cha ukaguzi</button>
   <button class="kz-btn" data-act="reload">Onyesha upya</button></div>
 <div class="kz-wrap"><table class="kz-tbl"><thead><tr><th></th><th>Darasa · Somo</th><th>Mwalimu</th><th>Hali</th><th>Wazazi</th><th>Wamefungua</th><th>Wamemaliza</th><th>Wastani</th><th></th></tr></thead><tbody>
@@ -102,8 +104,9 @@ ${d.papers.map((p) => { const s = p.noAnswer && p.status === 'waiting' ? ['Mwali
 </tbody></table></div>
 ${(d.failed || []).length ? `<div class="kz-bad"><b>SMS ${d.failed.length} zimeshindwa kutumwa.</b> <button class="kz-btn sm" data-act="retry" type="button">Jaribu tena hizi tu</button>
   <div class="kz-wrap"><table class="kz-tbl"><thead><tr><th>Simu</th><th>Kwa</th><th>Sababu</th></tr></thead><tbody>${d.failed.map((f) => `<tr><td>${esc(f.phone)}</td><td>${f.kind === 'family' ? 'Mzazi' : 'Mwalimu'}</td><td>${esc(f.why || 'haijulikani')}${f.retry ? ` <span class="muted">(jaribio ${f.retry + 1})</span>` : ''}</td></tr>`).join('')}</tbody></table></div></div>` : ''}
-<details><summary>Kiungo cha familia (namba ya simu imebadilika)</summary><div class="muted">Kiungo cha familia kinadumu mwaka mzima, kwa kazi zote. Mzazi akibadilisha namba: tafuta namba ya zamani, kisha hamishia kwenye namba mpya. Kiungo cha zamani kinafungwa; historia ya mtoto inabaki.</div>
-  <div class="kz-btns"><input id="kzFamOld" inputmode="tel" placeholder="Namba ya zamani" style="max-width:170px"><button class="kz-btn" data-act="famfind" type="button">Tafuta</button></div>
+<details><summary>Kiungo cha familia (tafuta mtoto au namba)</summary><div class="muted">Kiungo cha familia kinadumu mwaka mzima, kwa kazi zote. Tafuta kwa jina la mtoto au namba ya simu. Mzazi akibadilisha namba: hamishia kiungo kwenye namba mpya; kiungo cha zamani kinafungwa, historia ya mtoto inabaki.</div>
+  <div class="kz-btns"><input id="kzFamOld" placeholder="Jina la mtoto au namba ya simu" style="max-width:260px"><button class="kz-btn" data-act="famfind" type="button">Tafuta</button>
+  <button class="kz-btn" data-act="famnophone" type="button">Watoto wasio na namba</button></div>
   <div id="kzFam"></div></details>
 <details><summary>Mipangilio</summary><div class="kz-set">
   <label>Siku ya kufungua<input type="date" id="kzOpen" value="${toDate(st.opensAt)}"></label>
@@ -214,35 +217,75 @@ ${(d.failed || []).length ? `<div class="kz-bad"><b>SMS ${d.failed.length} zimes
     b.disabled = false;
   }
 
+  // The family link tool: one phone (its links), or a child found by name (class, record phones, link, SMS).
+  let famPhone = '';
+  const smsChip = (sm) => sm ? `<span class="kz-chip ${sm.state === 'delivered' ? 'ok' : sm.state === 'failed' ? 'bad' : sm.state === 'sent' ? 'warn' : ''}">${esc(sm.text)}</span>` : '';
+  const linkRow = (l) => `<div class="kz-ex">${l.endedAt ? '<b>Imefungwa</b> ' + esc(new Date(l.endedAt).toLocaleDateString('sw-TZ')) : '<b>Kinatumika</b>'} · simu ${esc(l.phone || '')}${l.children ? ' · ' + l.children.map((c) => esc(c.name + ' (' + c.cls + ')')).join(', ') : ''} · imefunguliwa mara ${num(l.views)} ${smsChip(l.sms)}
+      ${l.endedAt ? '' : `<div class="kz-btns"><input class="kz-link" readonly value="${esc(l.url)}"><button class="kz-btn sm" data-act="famcopy" data-url="${esc(l.url)}" type="button">Nakili kiungo</button>
+      <button class="kz-btn sm" data-act="fampick" data-phone="${esc(l.phone)}" type="button">Badilisha namba / funga / SMS</button></div>`}</div>`;
   function famBox(links) {
     const box = document.getElementById('kzFam'); if (!box) return;
     const live = links.find((l) => !l.endedAt);
-    box.innerHTML = !links.length ? '<div class="kz-warn">Namba hii haina kiungo cha familia.</div>' : links.map((l) => `<div class="kz-ex">${l.endedAt ? '<b>Imefungwa</b> ' + esc(new Date(l.endedAt).toLocaleDateString('sw-TZ')) : '<b>Kinatumika</b>'} · ${l.children.map((c) => esc(c.name + ' (' + c.cls + ')')).join(', ')} · imefunguliwa mara ${num(l.views)}
-      ${l.endedAt ? '' : `<input class="kz-link" readonly value="${esc(l.url)}">`}</div>`).join('') + (live ? `<div class="kz-btns"><input id="kzFamNew" inputmode="tel" placeholder="Namba mpya" style="max-width:170px">
-      <button class="kz-btn" data-act="fammove" type="button">Hamishia namba mpya</button><button class="kz-btn" data-act="famend" type="button">Funga kiungo tu</button>
-      <button class="kz-btn" data-act="famsms" type="button" title="SMS moja yenye kiungo, kwa namba hii">Tuma SMS ya kiungo</button></div>` : '');
+    box.innerHTML = (!links.length ? '<div class="kz-warn">Namba hii haina kiungo cha familia.</div>' : links.map(linkRow).join('')) + (live ? famActions(live.phone) : '');
   }
-  async function famAct(act) {
-    const old = document.getElementById('kzFamOld').value.trim();
+  const famActions = (phone) => { famPhone = phone; return `<div class="kz-btns"><span class="muted">Simu ${esc(phone)}:</span><input id="kzFamNew" inputmode="tel" placeholder="Namba mpya" style="max-width:170px">
+      <button class="kz-btn" data-act="fammove" type="button">Hamishia namba mpya</button><button class="kz-btn" data-act="famend" type="button">Funga kiungo tu</button>
+      <button class="kz-btn" data-act="famsms" type="button" title="SMS moja yenye kiungo, kwa namba hii">Tuma SMS ya kiungo</button></div>`; };
+  function kidsBox(children) {
+    const box = document.getElementById('kzFam'); if (!box) return;
+    box.innerHTML = !children.length ? '<div class="kz-warn">Hakuna mtoto mwenye jina hilo.</div>' : children.map((c) => `<div class="kz-ex"><b>${esc(c.name)}</b> · ${esc(c.cls)} (${c.year})
+      · simu kwenye rekodi: ${c.phones.length ? c.phones.map(esc).join(', ') : '<span class="kz-flag">hakuna namba sahihi</span>'}
+      ${c.links.length ? c.links.map((l) => linkRow(l)).join('') : '<div class="muted">Hana kiungo cha familia bado.</div>'}</div>`).join('');
+  }
+  const fixRecordNote = (r) => `<div class="kz-warn"><b>Rekebisha pia rekodi ya mtoto</b>, la sivyo SMS ya kazi ijayo itaenda kwa namba ya zamani:
+      SoMAp → <a href="../ToSchoolerp/admission.html" target="_blank" rel="noopener">Admissions</a> → tafuta ${r.fixRecord.children.map((c) => '<b>' + esc(c.name) + '</b> (' + esc(c.cls) + ')').join(', ')} → Edit → namba ya mzazi = <b>${esc(r.fixRecord.newPhone)}</b> → Save.
+      Kisha fungua <a href="../finance.html" target="_blank" rel="noopener">Finance</a> mara moja: inasasisha orodha ya SMS.</div>`;
+  async function famAct(act, b) {
+    const q = document.getElementById('kzFamOld').value.trim();
     const box = document.getElementById('kzFam');
     try {
-      if (act === 'famfind') return famBox((await ctx.svc.kaziFamily(ctx.schoolId, { action: 'find', phone: old })).links);
+      if (act === 'famcopy') { let ok = false; try { await navigator.clipboard.writeText(b.dataset.url); ok = true; } catch (_) {} b.textContent = ok ? '✓ Imenakiliwa' : 'Nakili mwenyewe'; return; }
+      if (act === 'fampick') { b.closest('.kz-ex').insertAdjacentHTML('beforeend', famActions(b.dataset.phone)); b.remove(); return; }
+      if (act === 'famnophone') {
+        const r = await ctx.svc.kaziFamily(ctx.schoolId, { action: 'nophone', year: data && data.year });
+        box.innerHTML = `<div class="kz-warn"><b>Watoto ${num(r.total)} wa ${r.year} hawana namba sahihi ya mzazi</b>: hawapati SMS ya kazi. Ongeza namba kwenye <a href="../ToSchoolerp/admission.html" target="_blank" rel="noopener">Admissions</a> (Edit), kisha fungua Finance mara moja. Ripoti kamili: <a href="phone-report.html" target="_blank" rel="noopener">Namba za Wazazi</a>.</div>` +
+          r.classes.map((c) => `<div class="kz-ex"><b>${esc(c.cls)}</b> (${c.children.length}): ${c.children.map((x) => esc(x.name)).join(', ')}</div>`).join('');
+        return;
+      }
+      if (act === 'famfind') {
+        if (/^[+\d\s-]{9,}$/.test(q)) return famBox((await ctx.svc.kaziFamily(ctx.schoolId, { action: 'find', phone: q })).links);
+        return kidsBox((await ctx.svc.kaziFamily(ctx.schoolId, { action: 'name', name: q })).children);
+      }
+      const old = famPhone;
       if (act === 'famend') {
-        if (!(await confirmBox('Funga kiungo?', '<p>Kiungo cha namba hii kitaacha kufanya kazi. Historia ya watoto inabaki.</p>', 'Funga'))) return;
+        if (!(await confirmBox('Funga kiungo?', '<p>Kiungo cha namba ' + esc(old) + ' kitaacha kufanya kazi. Historia ya watoto inabaki.</p>', 'Funga'))) return;
         await ctx.svc.kaziFamily(ctx.schoolId, { action: 'end', phone: old, confirm: true });
       } else if (act === 'fammove') {
         const nw = document.getElementById('kzFamNew').value.trim();
         if (!(await confirmBox('Hamishia namba mpya?', `<p>Kiungo cha ${esc(old)} kinafungwa, na ${esc(nw)} kinapata kiungo chake chenye watoto na historia yao. Hakuna SMS inayotumwa mpaka ubonyeze "Tuma SMS ya kiungo".</p>`, 'Hamisha'))) return;
         const r = await ctx.svc.kaziFamily(ctx.schoolId, { action: 'move', phone: old, newPhone: nw, confirm: true });
-        document.getElementById('kzFamOld').value = nw;
-        return famBox([r.link]);
+        famBox([r.link]);
+        box.insertAdjacentHTML('afterbegin', fixRecordNote(r));
+        return;
       } else if (act === 'famsms') {
         if (!(await confirmBox('Tuma SMS?', '<p>SMS moja yenye kiungo cha familia, kwa namba ' + esc(old) + '.</p>', 'Tuma'))) return;
         await ctx.svc.kaziFamily(ctx.schoolId, { action: 'sms', phone: old, round, confirm: true });
         await pumpAll();
       }
       famBox((await ctx.svc.kaziFamily(ctx.schoolId, { action: 'find', phone: old })).links);
-    } catch (err) { if (box) box.innerHTML = '<div class="kz-bad">' + esc(err && err.message || err) + '</div>'; }
+    } catch (err) { if (box) box.insertAdjacentHTML('afterbegin', '<div class="kz-bad">' + esc(err && err.message || err) + '</div>'); }
+  }
+  // "Angalia kama zimefika": asks SwalaSMS each SMS not yet known, a few per request, until all were asked once.
+  async function checkDelivery() {
+    const before = Date.now(); let r = null; let asked = 0;
+    for (let i = 0; i < 200; i++) {
+      r = await again(() => ctx.svc.kaziFamily(ctx.schoolId, { action: 'status', round, before }), 'Inaangalia SMS.');
+      asked += r.checked;
+      say(`Inaangalia kama zimefika: ${num(asked)} zimeangaliwa${r.left ? `, zimebaki ${num(r.left)}` : ''}...`);
+      if (r.error && !r.checked) { say('SwalaSMS imekataa kuulizwa: ' + r.error, 'kz-bad'); return; }
+      if (!r.left) break;
+    }
+    say(`Zimeangaliwa ${num(asked)}.`);
   }
 
   async function onClick(ev) {
@@ -253,7 +296,7 @@ ${(d.failed || []).length ? `<div class="kz-bad"><b>SMS ${d.failed.length} zimes
     if (act === 'look') return openOffice(b.dataset.id, 'p');
     if (act === 'sample') return openOffice(b.dataset.id, 'pdf');
     if (act === 'review') return reviewLink(b);
-    if (/^fam/.test(act)) return famAct(act);
+    if (/^fam/.test(act)) return famAct(act, b);
     busy = true; b.disabled = true;
     try {
       if (act === 'teachers' || act === 'parents') {
@@ -265,6 +308,8 @@ ${(d.failed || []).length ? `<div class="kz-bad"><b>SMS ${d.failed.length} zimes
         else await prepareParents();
         await pumpAll();
         await load();
+      } else if (act === 'dlr') {
+        await checkDelivery();
       } else if (act === 'retry') {
         if (!(await confirmBox('Jaribu tena?', `<p>SMS ${data.failed.length} zilizoshindwa tu zitatumwa tena. Nyingine hazitumwi tena.</p>`, 'Jaribu tena'))) return;
         await ctx.svc.kaziRetry(ctx.schoolId, round, data.failed.map((f) => f.id));
@@ -288,7 +333,7 @@ ${(d.failed || []).length ? `<div class="kz-bad"><b>SMS ${d.failed.length} zimes
       say((progress ? progress.text.replace(/ Inaendelea.*$|\.\.\.$/, '') + ' ' : '') + (err && err.message || String(err)) + ' Bonyeza "Endelea kutuma" kuendelea.', 'kz-bad');
     } finally {
       busy = false; b.disabled = false;
-      if (act === 'parents' || act === 'teachers' || act === 'pump' || act === 'retry') load(); // the counts and "Endelea kutuma" show what is left
+      if (act === 'parents' || act === 'teachers' || act === 'pump' || act === 'retry' || act === 'dlr') load(); // the counts and "Endelea kutuma" show what is left
     }
   }
 

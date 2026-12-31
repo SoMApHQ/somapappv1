@@ -19,6 +19,7 @@
 //  GET  /kazi/pic?k=&p=                   one picture of a paper the link may see
 // Homework marks never go to report forms, averages or rankings: they stay here.
 import smsCore from '../../shared/sms_core.js';
+import { kaziDeliveryCounts, refreshKaziDelivery } from './delivery.js';
 import fomuCore from '../../shared/fomu_core.js';
 import marker from '../../shared/homework_marker.js';
 import { bucketForMode, getBalance, getConfig } from './db.js';
@@ -415,7 +416,7 @@ export async function kaziAdmin(env, staff, url, fb) {
   await refreshTeachers(env, fb, schoolId, papers).catch(() => null); // Firebase slow or down: the last known teachers stay
   const st = await settingsOf(db, schoolId, round);
   const year = papers.length ? Number(papers[0].year) : Number(round.match(/\d{4}/)?.[0] || 0);
-  const [fam, attempts, links, outbox, cfg, sentState, failedRows] = await Promise.all([
+  const [fam, attempts, links, outbox, cfg, sentState, failedRows, delivery] = await Promise.all([
     year ? familiesOf(db, schoolId, year) : new Map(),
     db.prepare(`SELECT paper_id, COUNT(*) AS opened, SUM(sent_at IS NOT NULL) AS finished, AVG(CASE WHEN sent_at IS NOT NULL AND total > 0 THEN score * 100.0 / total END) AS avg
       FROM kazi_attempts WHERE school_id = ?1 AND paper_id IN (SELECT id FROM kazi_papers WHERE school_id = ?1 AND round = ?2) GROUP BY paper_id`).bind(schoolId, round).all(),
@@ -424,6 +425,7 @@ export async function kaziAdmin(env, staff, url, fb) {
     getConfig(db),
     familyRounds(db, schoolId, round),
     db.prepare("SELECT id, kind, msisdn, result, retry, tries FROM kazi_outbox WHERE school_id = ?1 AND round = ?2 AND status = 'failed' ORDER BY created_at LIMIT 500").bind(schoolId, round).all(),
+    kaziDeliveryCounts(db, schoolId, round),
   ]);
   const balance = await getBalance(db, schoolId, bucketForMode(cfg.mode));
   const byPaper = new Map((attempts.results || []).map((r) => [r.paper_id, r]));
@@ -452,6 +454,7 @@ export async function kaziAdmin(env, staff, url, fb) {
   return {
     ok: true, rounds, round, year, now, night: isNight(now), settings: st, balance,
     families: { total: fam.size, sent: smsFamilies.size, toSendNow: familiesNew },
+    delivery, // family SMS: delivered / failed / not known yet (from SwalaSMS reports or "Angalia kama zimefika")
     teachersToSendNow: teachersReady.size,
     outbox: (outbox.results || []).map((r) => ({ kind: r.kind, status: r.status, n: Number(r.n) })),
     // SMS the gateway refused: the reason, and a button tries only these again.
@@ -612,14 +615,23 @@ export async function kaziFamilyLink(env, staff, body) {
   assertAdmin(staff);
   const schoolId = staff.schoolId; const db = env.DB; const now = nowOf(env);
   const ph = (x) => { const p = smsCore.normalizeTzPhone(s(x, 20)); if (p.status !== 'VALID') throw new HttpError(400, 'BAD_PHONE', 'Namba ya simu si sahihi.', 'Invalid phone.'); return p.msisdn; };
+  const action = s(body.action, 10);
+  if (action === 'name') return familyByName(env, staff, s(body.name, 60), now);
+  if (action === 'nophone') return childrenWithoutPhone(env, staff, Number(body.year) || new Date(now + 3 * HOUR).getUTCFullYear());
+  if (action === 'status') {
+    const round = s(body.round, 60);
+    if (!ROUND_RE.test(round)) throw new HttpError(400, 'BAD_ROUND', 'Kundi la kazi halijulikani.', 'round required.');
+    return { ok: true, ...(await refreshKaziDelivery(env, { schoolId, round, before: Number(body.before) || now })) };
+  }
   const phone = ph(body.phone);
   const liveOf = (msisdn) => db.prepare("SELECT * FROM kazi_links WHERE school_id = ?1 AND kind = 'family' AND is_test = 0 AND phone = ?2 AND ended_at IS NULL AND expires_at > ?3 ORDER BY created_at LIMIT 1").bind(schoolId, msisdn, now).first();
   const view = (l) => l && ({ key: l.key, url: `https://${SITE}/kazi/?k=${l.key}`, phone: l.phone, children: JSON.parse(l.children || '[]').map((c) => ({ name: c.name, cls: c.cls })),
     createdAt: l.created_at, views: Number(l.views || 0), lastViewAt: l.last_view_at || null, endedAt: l.ended_at || null, endedBy: l.ended_by || null, expiresAt: l.expires_at });
-  const action = s(body.action, 10);
   if (action === 'find') {
     const { results } = await db.prepare("SELECT * FROM kazi_links WHERE school_id = ?1 AND kind = 'family' AND is_test = 0 AND phone = ?2 ORDER BY created_at DESC LIMIT 10").bind(schoolId, phone).all();
-    return { ok: true, links: (results || []).map(view) };
+    const links = (results || []).map(view);
+    for (const l of links) l.sms = await smsStatusOf(db, schoolId, l.key);
+    return { ok: true, links };
   }
   const old = await liveOf(phone);
   if (!old) throw new HttpError(404, 'NO_LINK', 'Namba hii haina kiungo kinachotumika.', 'No live family link for this phone.');
@@ -651,7 +663,9 @@ export async function kaziFamilyLink(env, staff, body) {
       db.prepare('INSERT OR IGNORE INTO kazi_family_rounds (school_id, round, link_key, sms_at, sms_cls) SELECT school_id, round, ?2, sms_at, sms_cls FROM kazi_family_rounds WHERE school_id = ?3 AND link_key = ?1').bind(old.key, key, schoolId),
       db.prepare('UPDATE kazi_links SET ended_at = ?2, ended_by = ?3, updated_at = ?2 WHERE key = ?1 AND ended_at IS NULL').bind(old.key, now, s(`${staff.email} -> ${to.slice(0, 6)}***`, 120)),
     ]);
-    return { ok: true, ended: old.key, link: view(await db.prepare('SELECT * FROM kazi_links WHERE key = ?1').bind(key).first()) };
+    // The school record still has the old number: the next homework SMS goes by the record, so it must be corrected there too.
+    return { ok: true, ended: old.key, link: view(await db.prepare('SELECT * FROM kazi_links WHERE key = ?1').bind(key).first()),
+      fixRecord: { children: JSON.parse(kids).map((c) => ({ name: c.name, cls: c.cls })), page: 'ToSchoolerp/admission.html', newPhone: to } };
   }
   if (action === 'sms') {
     // One SMS with the family's link, on the office's press only.
@@ -661,6 +675,52 @@ export async function kaziFamilyLink(env, staff, body) {
     return { ok: true, queued: 1 };
   }
   throw new HttpError(400, 'BAD_ACTION', 'Kitendo hakijulikani.', 'action must be find, end, move or sms.');
+}
+
+/** The last homework SMS of a family link and what became of it. */
+async function smsStatusOf(db, schoolId, key) {
+  const o = await db.prepare("SELECT kind, round, status, result, retry, sent_at, created_at FROM kazi_outbox WHERE school_id = ?1 AND link_key = ?2 ORDER BY created_at DESC LIMIT 1").bind(schoolId, key).first();
+  if (!o) return { state: 'none', text: 'Hakuna SMS bado' };
+  const m = await db.prepare("SELECT status, failure_reason FROM messages WHERE school_id = ?1 AND ref = ?2 ORDER BY created_at DESC LIMIT 1").bind(schoolId, `kazi:${o.kind}:${key}`).first();
+  if (o.status === 'failed') return { state: 'failed', text: o.result || 'Imeshindwa', at: o.created_at };
+  if (o.status !== 'sent') return { state: 'waiting', text: 'Inasubiri kutumwa', at: o.created_at };
+  if (m && m.status === 'delivered') return { state: 'delivered', text: 'Imefika', at: o.sent_at };
+  if (m && m.status === 'failed') return { state: 'failed', text: 'Haikufika: ' + (m.failure_reason || ''), at: o.sent_at };
+  return { state: 'sent', text: 'Imetumwa (haijajulikana kama imefika)', at: o.sent_at };
+}
+/** The office searches a child by name: class, the phones in the school record, the family link and its SMS. */
+async function familyByName(env, staff, name, now) {
+  const db = env.DB; const schoolId = staff.schoolId;
+  const words = String(name || '').trim().toUpperCase().split(/\s+/).filter((w) => w.length >= 2).slice(0, 4);
+  if (!words.length) throw new HttpError(400, 'NO_NAME', 'Andika angalau herufi 2 za jina.', 'Type at least 2 letters.');
+  const like = words.map((_, i) => `UPPER(COALESCE(json_extract(brief, '$.fullName'), json_extract(brief, '$.name'), '')) LIKE ?${i + 2}`).join(' AND ');
+  const { results } = await db.prepare(`SELECT student_id, year, brief FROM st_snapshots WHERE school_id = ?1 AND brief IS NOT NULL AND ${like}
+    AND year = (SELECT MAX(year) FROM st_snapshots t WHERE t.school_id = ?1 AND t.student_id = st_snapshots.student_id AND t.year <= ?${words.length + 2}) LIMIT 20`)
+    .bind(schoolId, ...words.map((w) => `%${w}%`), new Date(now + 3 * HOUR).getUTCFullYear()).all();
+  const children = [];
+  for (const r of results || []) {
+    const b = JSON.parse(r.brief);
+    const { results: ls } = await db.prepare(`SELECT l.* FROM kazi_links l, json_each(l.children) j WHERE l.school_id = ?1 AND l.kind = 'family' AND l.is_test = 0
+      AND json_extract(j.value, '$.studentId') = ?2 ORDER BY l.ended_at IS NOT NULL, l.created_at DESC LIMIT 5`).bind(schoolId, r.student_id).all();
+    const links = [];
+    for (const l of ls || []) links.push({ key: l.key, url: `https://${SITE}/kazi/?k=${l.key}`, phone: l.phone, endedAt: l.ended_at || null, views: Number(l.views || 0), sms: await smsStatusOf(db, schoolId, l.key) });
+    children.push({ studentId: r.student_id, name: b.fullName || b.name || '', cls: canonClass(b.cls) || b.cls || '', year: Number(r.year), phones: b.phones || [], links });
+  }
+  return { ok: true, children };
+}
+/** Children of a year whose school record has no valid phone: no homework SMS can reach them. */
+async function childrenWithoutPhone(env, staff, year) {
+  const { results } = await env.DB.prepare("SELECT student_id, brief FROM st_snapshots WHERE school_id = ?1 AND year = ?2 AND brief IS NOT NULL").bind(staff.schoolId, year).all();
+  const by = new Map();
+  for (const r of results || []) {
+    const b = JSON.parse(r.brief);
+    if (Array.isArray(b.phones) && b.phones.length) continue;
+    const cls = canonClass(b.cls) || String(b.cls || 'Bila darasa');
+    if (!by.has(cls)) by.set(cls, []);
+    by.get(cls).push({ studentId: r.student_id, name: b.fullName || b.name || '' });
+  }
+  const classes = [...by.entries()].sort((a, b) => classRank(a[0]) - classRank(b[0])).map(([cls, kids]) => ({ cls, children: kids.sort((x, y) => x.name.localeCompare(y.name)) }));
+  return { ok: true, year, total: classes.reduce((t, c) => t + c.children.length, 0), classes };
 }
 
 const maskPhone = (m) => (m ? `0${String(m).slice(3, 6)} *** ${String(m).slice(-3)}` : '');
