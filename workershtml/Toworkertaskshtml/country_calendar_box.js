@@ -51,7 +51,9 @@
     } catch (_) { st.me = { role: '' }; }
     render();
   }
-  function mayConfirm() { return st.me && (st.me.isHq || st.me.role === 'admin'); }
+  // PAUSED (1 Jan 2027): Confirm waits until public holidays can never be opened by a School Calendar record.
+  var PAUSED = true;
+  function mayConfirm() { return !PAUSED && st.me && (st.me.isHq || st.me.role === 'admin'); }
 
   function render() {
     var hol = holidays();
@@ -90,7 +92,7 @@
         '<p class="muted">Public holidays stay as they are (no attendance for anyone). Weekends: no attendance. No SMS is sent.</p></details>') +
       '<div class="cc-row"><button class="btn primary" id="ccConfirm" type="button"' + (problems.length || !mayConfirm() || st.busy ? ' disabled' : '') + '>' +
       (st.busy ? 'Saving…' : 'Confirm ' + st.year + (toWrite ? ' (' + toWrite + ' record' + (toWrite === 1 ? '' : 's') + ')' : '')) + '</button>' +
-      (st.me && !mayConfirm() ? '<span class="muted">Only the head of the school (admin) can confirm.</span>' : '') +
+      (PAUSED ? '<span class="muted">Confirm is paused for a short fix (public holidays). Nothing is lost.</span>' : st.me && !mayConfirm() ? '<span class="muted">Only the head of the school (admin) can confirm.</span>' : '') +
       (!st.me ? '<span class="muted">Checking who you are…</span>' : '') + '</div><div id="ccMsg"></div>';
     wire();
   }
