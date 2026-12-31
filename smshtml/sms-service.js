@@ -288,6 +288,7 @@
       kaziBanksOpen: (schoolId, bankId, open) => api('POST', '/kazi/banks/open', { schoolId, bankId, open: open !== false, confirm: true }),
       kaziBanksSettings: (schoolId, questions, more) => api('POST', '/kazi/banks/settings', { schoolId, questions, ...(more || {}) }),
       kaziBooks: (schoolId) => api('GET', '/kazi/books?' + q(schoolId)),
+      kaziReaderSwitch: (schoolId, off) => api('POST', '/kazi/books/reader', { schoolId, off: off === true }),
       ratibaList: (schoolId) => api('GET', '/ratiba?' + q(schoolId)),
       ratibaSettings: (schoolId, body) => api('POST', '/ratiba/settings', { schoolId, ...body }),
       ratibaDecide: (schoolId, body) => api('POST', '/ratiba/decide', { schoolId, ...body }),

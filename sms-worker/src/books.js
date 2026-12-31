@@ -60,7 +60,7 @@ export async function watchBooks(env, fb, now, force) {
       const reread = k.file_fp !== fp || !k.bank_fp || k.bank_fp !== fp;
       const word = reread ? (k.bank_id ? 'changed' : 'new') : 'ready';
       stmts.push(db.prepare(`UPDATE kazi_books SET title = ?2, cls = ?3, cls_raw = ?4, subject = ?5, subject_key = ?6, year = ?7, file_type = ?8, file_name = ?9, file_fp = ?10,
-        word = ?11, word_at = ?12, changed_at = ?12, claimed_at = NULL WHERE book_id = ?1`).bind(id, b.title || '', cls, b.class || '', subject, _k.subjectKey(subject), String(b.year || ''), fileTypeOf(b), b.fileName || '', fp, word, now));
+        word = ?11, word_at = ?12, changed_at = ?12, claimed_at = NULL, note = NULL WHERE book_id = ?1`).bind(id, b.title || '', cls, b.class || '', subject, _k.subjectKey(subject), String(b.year || ''), fileTypeOf(b), b.fileName || '', fp, word, now));
       // A changed class or subject: the bank serves the new class at once.
       if (moved && k.bank_id) stmts.push(db.prepare('UPDATE kazi_banks SET cls = ?2, subject = ?3, subject_key = ?4, updated_at = ?5 WHERE id = ?1').bind(k.bank_id, cls, subject, _k.subjectKey(subject), now));
       if (back && k.bank_id) stmts.push(db.prepare('UPDATE kazi_banks SET archived = 0, updated_at = ?2 WHERE id = ?1').bind(k.bank_id, now));
@@ -92,17 +92,47 @@ async function readerAuth(request, env) {
 /** The order the reader takes books: a book half-read first; then classes that have no ready bank; then by class; Word before PDF. */
 export function nextBook(rows, now) {
   const live = rows.filter((r) => r.word !== 'removed' && r.cls);
-  const half = live.find((r) => r.word === 'reading' && now - Number(r.claimed_at || 0) < CLAIM_MS);
+  // A book the reader could not open waits (its note shows in the card) until its file changes.
+  const half = live.find((r) => r.word === 'reading' && !r.note && now - Number(r.claimed_at || 0) < CLAIM_MS);
   if (half) return half;
   const readyCls = new Set(live.filter((r) => r.bank_id && r.word !== 'new').map((r) => r.cls));
-  const todo = live.filter((r) => r.word === 'new' || r.word === 'changed' || (r.word === 'reading' && now - Number(r.claimed_at || 0) >= CLAIM_MS));
+  const todo = live.filter((r) => !r.note).filter((r) => r.word === 'new' || r.word === 'changed' || (r.word === 'reading' && now - Number(r.claimed_at || 0) >= CLAIM_MS));
   return todo.sort((a, b) => Number(readyCls.has(a.cls)) - Number(readyCls.has(b.cls)) || _k.classRank(a.cls) - _k.classRank(b.cls)
     || (a.word === 'changed') - (b.word === 'changed') || (a.file_type === 'docx' ? 0 : 1) - (b.file_type === 'docx' ? 0 : 1) || String(a.subject).localeCompare(String(b.subject)))[0] || null;
+}
+
+// The reader's switch and its last runs (shown in the card; the books are one list for all schools).
+async function readerState(db) {
+  const r = await db.prepare("SELECT settings FROM kazi_rounds WHERE school_id = '*' AND round = 'reader'").first().catch(() => null);
+  let v = {}; try { v = r ? JSON.parse(r.settings) : {}; } catch (_) { v = {}; }
+  return { off: false, runs: [], ...v };
+}
+async function saveReaderState(db, st, by, now) {
+  await db.prepare(`INSERT INTO kazi_rounds (school_id, round, settings, updated_by, updated_at) VALUES ('*', 'reader', ?1, ?2, ?3)
+    ON CONFLICT(school_id, round) DO UPDATE SET settings = excluded.settings, updated_by = excluded.updated_by, updated_at = excluded.updated_at`).bind(JSON.stringify(st), by, now).run();
+}
+export async function readerRun(request, env, body) {
+  await readerAuth(request, env);
+  const db = env.DB; const now = _k.nowOf(env);
+  const st = await readerState(db);
+  st.runs = [{ at: now, result: _k.s(body.result, 200), book: _k.s(body.title, 120) || null }, ...(st.runs || [])].slice(0, 10);
+  await saveReaderState(db, st, 'reader', now);
+  return json({ ok: true });
+}
+export async function readerSwitch(env, staff, body) {
+  _k.assertAdmin(staff);
+  if (!staff.isHq && staff.schoolId !== SCHOOL) throw new HttpError(403, 'ADMIN_ONLY', 'Ni kwa mkurugenzi pekee.', 'Director only.');
+  const db = env.DB; const now = _k.nowOf(env);
+  const st = await readerState(db);
+  st.off = body.off === true;
+  await saveReaderState(db, st, String(staff.email || ''), now);
+  return { ok: true, off: st.off };
 }
 
 export async function readerNext(request, env, fb) {
   await readerAuth(request, env);
   const db = env.DB; const now = _k.nowOf(env);
+  if ((await readerState(db)).off) return json({ ok: true, none: true, off: true });
   if (fb) await watchBooks(env, fb, now, false).catch(() => null);
   const { results } = await db.prepare('SELECT * FROM kazi_books').all();
   const b = nextBook(results || [], now);
@@ -282,7 +312,9 @@ export async function booksList(env, staff, fb) {
       missing = [...taught.entries()].filter(([k]) => !have.has(k)).map(([, v]) => v).sort((a, b) => _k.classRank(a.cls) - _k.classRank(b.cls) || a.subject.localeCompare(b.subject));
     } catch (_) { missing = []; }
   }
-  return { ok: true, words: WORDS, books, missing, uploadUrl: 'https://somapv2i.com/Bookshtml/upload.html' };
+  const rs = await readerState(db);
+  return { ok: true, words: WORDS, books, missing, uploadUrl: 'https://somapv2i.com/Bookshtml/upload.html',
+    reader: { off: Boolean(rs.off), runs: rs.runs || [], canSwitch: Boolean(staff.isHq || staff.schoolId === SCHOOL) } };
 }
 
 /** The upload page: one word and its date per book (no names, no links). */

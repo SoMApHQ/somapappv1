@@ -184,6 +184,9 @@ ${b.banks.map((x) => { const s = x.noAnswer && x.status === 'waiting' ? ['Mwalim
     const when = (t) => new Date(t).toLocaleDateString('sw-TZ', { day: 'numeric', month: 'short', year: 'numeric' });
     return `<details class="kz-box" data-keep="books"${keepOpen.has('books') ? ' open' : ''}><summary>Vitabu: <b>${live.length}</b> · Tayari <b>${n('ready')}</b> · Kipya <b>${n('new')}</b> · Kinasomwa <b>${n('reading')}</b> · Kimebadilika <b>${n('changed')}</b></summary>
 <div class="muted">Kila kitabu kinachopakiwa kinasomwa na kupata maswali yenyewe (usiku na mchana). Neno moja na tarehe yake.</div>
+${(() => { const rd = books.reader || {}; const last = (rd.runs || [])[0];
+  return `<div class="kz-facts"><span class="kz-fact">Msomaji wa vitabu: <b>${rd.off ? 'AMEZIMWA' : 'ANAFANYA KAZI'}</b></span><span class="kz-fact">Mara ya mwisho: <b>${last ? esc(when(last.at) + ' ' + new Date(last.at).toLocaleTimeString('sw-TZ', { hour: '2-digit', minute: '2-digit' })) : 'bado'}</b>${last ? ' · ' + esc(last.result) + (last.book ? ' (' + esc(last.book) + ')' : '') : ''}</span></div>
+${rd.canSwitch ? `<div class="kz-btns"><button class="kz-btn" data-act="${rd.off ? 'ron' : 'roff'}" type="button">${rd.off ? 'Washa msomaji' : 'Zima msomaji'}</button></div>` : ''}`; })()}
 <div class="kz-wrap"><table class="kz-tbl"><thead><tr><th>Darasa · Somo</th><th>Kitabu</th><th>Hali</th></tr></thead><tbody>
 ${books.books.map((x) => `<tr><td><b>${esc(x.cls || x.classOnBook || '?')}</b> · ${esc(x.subject)}</td><td>${esc(x.title)}<div class="muted">${esc(String(x.fileType || '').toUpperCase())} ${esc(x.year || '')}</div></td>
 <td><span class="kz-chip ${WORD_CHIP[x.word] || ''}">${esc(x.label)}</span><div class="muted">${esc(when(x.at))}${x.word === 'reading' && x.place ? ' · ' + esc(x.place) : ''}</div>${x.note ? `<div class="kz-flag">${esc(x.note)}</div>` : ''}</td></tr>`).join('')}
@@ -220,6 +223,8 @@ ${books.missing && books.missing.length ? `<div class="kz-set"><b>Masomo yasiyo 
         const text = open ? `<p>${esc(x.cls + ' ' + x.subject)}: ${x.noTeacher ? 'darasa hili halina mwalimu wa somo' : 'mwalimu hakujibu SMS mbili'}. Ukifungua, watoto wa darasa hili wanaanza kufanya mazoezi bila idhini ya mwalimu.</p>` : `<p>Watoto wa ${esc(x.cls + ' ' + x.subject)} hawataona mazoezi haya tena mpaka ufungue au mwalimu aidhinishe. Historia yao inabaki.</p>`;
         if (!(await confirmBox(open ? 'Fungua kwa watoto?' : 'Funga mazoezi?', text, open ? 'Fungua' : 'Funga'))) return;
         await ctx.svc.kaziBanksOpen(ctx.schoolId, x.id, open);
+      } else if (act === 'ron' || act === 'roff') {
+        await ctx.svc.kaziReaderSwitch(ctx.schoolId, act === 'roff');
       } else if (act === 'bsave') {
         const auto = document.getElementById('kzAuto').checked;
         const was = Boolean((banks.settings || {}).autoBooks);
@@ -412,7 +417,7 @@ ${books.missing && books.missing.length ? `<div class="kz-set"><b>Masomo yasiyo 
     if (act === 'sample') return openOffice(b.dataset.id, 'pdf');
     if (act === 'review') return reviewLink(b);
     if (/^fam/.test(act)) return famAct(act, b);
-    if (/^b(send|pump|reload|look|open|close|save)$/.test(act)) return bankAct(act, b);
+    if (/^(b(send|pump|reload|look|open|close|save)|ron|roff)$/.test(act)) return bankAct(act, b);
     busy = true; b.disabled = true;
     try {
       if (act === 'teachers' || act === 'parents') {

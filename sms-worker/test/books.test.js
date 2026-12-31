@@ -230,3 +230,26 @@ test('switch "Vitabu vipya vijiendeshe": OFF sends nothing; ON sends once (not a
   assert.equal(db.one('SELECT released_at FROM kazi_banks WHERE id = ?', BID).released_at, null);
   assert.ok(w.sent.length <= 2 && w.sent.every((x) => /^(255|0)?712000001$/.test(String(x.to).replace(/\D/g, ''))), JSON.stringify(w.sent.map((x) => x.to)));
 });
+
+test('the reader: its run log and switch in the card; a book it cannot open waits until its file changes', async () => {
+  const { w, setBook } = await world();
+  setBook('BK1', BOOK()); setBook('BK2', BOOK({ subject: 'English', driveFileId: 'F2' }));
+  let r = await reader(w, 'GET', '/kazi/reader/next');
+  const first = r.data.book.bookId;
+  await reader(w, 'POST', '/kazi/reader/fail', { bookId: first, why: 'The file could not be downloaded.' });
+  r = await reader(w, 'GET', '/kazi/reader/next');
+  assert.notEqual(r.data.book.bookId, first, 'the book that failed waits');
+  await reader(w, 'POST', '/kazi/reader/run', { result: 'Nothing new', title: '' });
+  let card = await admin(w, 'GET', `/kazi/books?school=${SOC}`);
+  assert.equal(card.data.reader.runs[0].result, 'Nothing new');
+  assert.ok(card.data.books.find((b) => b.bookId === first).note);
+  // Off: the reader stops at once.
+  assert.equal((await admin(w, 'POST', '/kazi/books/reader', { off: true })).data.off, true);
+  assert.equal((await reader(w, 'GET', '/kazi/reader/next')).data.off, true);
+  await admin(w, 'POST', '/kazi/books/reader', { off: false });
+  // A new file for the book that failed: it is read again.
+  setBook(first, { ...(first === 'BK1' ? BOOK() : BOOK({ subject: 'English', driveFileId: 'F2' })), version: 9 });
+  await watch(w);
+  card = await admin(w, 'GET', `/kazi/books?school=${SOC}`);
+  assert.equal(card.data.books.find((b) => b.bookId === first).note, null);
+});

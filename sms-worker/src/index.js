@@ -51,7 +51,7 @@ import { decideJob, listJobs, runRatiba, saveSettings as saveRatibaSettings } fr
 import { auditRefs, listSnapshots, assignReceipt, cleanupStatement, createStatementLinks, getReceipt, getStatement, noteStatement, pendingSubmissions, refStatus, reserveRef, runStatement, saveSnapshots, submissionDecided, submissionsQueued, submitPayment } from './statement.js';
 import { decideTeacher, editTeacher, getFamily, getPicture, getTeacher, kaziAdmin, kaziOfficeLink, kaziPumpStaff, kaziSend, kaziRetry, kaziFamilyLink, kaziSettings, kaziStudent, kaziTest, markTeacher, runKazi, saveFamily, sendFamily } from './kazi.js';
 import { banksAdmin, banksOpen, banksSend, banksSettings, getPractice, sendPractice, startPractice } from './practice.js';
-import { booksList, bookWords, readerFail, readerLoad, readerNext, readerPlace, readerTwin, watchBooks } from './books.js';
+import { booksList, bookWords, readerFail, readerLoad, readerNext, readerPlace, readerRun, readerSwitch, readerTwin, watchBooks } from './books.js';
 import { choosePlan, cleanupPlan, createPlanLinks, getPlan, notePlan, planAdmin, planDecided, planQueued, runPlan } from './plan.js';
 
 export const VERSION = 'kazi-2027-01-01-books';
@@ -156,6 +156,7 @@ export async function handle(request, env, ctx) {
   if (method === 'GET' && path === '/kazi/reader/next') return readerNext(request, env, createFirebaseReader(env));
   if (method === 'POST' && path === '/kazi/reader/place') return readerPlace(request, env, await readJson(request));
   if (method === 'POST' && path === '/kazi/reader/fail') return readerFail(request, env, await readJson(request));
+  if (method === 'POST' && path === '/kazi/reader/run') return readerRun(request, env, await readJson(request));
   if (method === 'POST' && path === '/kazi/reader/twin') return readerTwin(request, env, await readJson(request));
   if (method === 'POST' && path === '/kazi/reader/load') return readerLoad(request, env, await readJson(request, 8 * 1024 * 1024));
   // The one word beside each book on the upload page (public: book ids and a word, nothing else).
@@ -229,6 +230,7 @@ export async function handle(request, env, ctx) {
   if (method === 'POST' && path === '/kazi/office-link') return json(await kaziOfficeLink(env, staff, body));
   if (method === 'GET' && path === '/kazi/banks') return json(await banksAdmin(env, staff, url, fb));
   if (method === 'GET' && path === '/kazi/books') return json(await booksList(env, staff, fb));
+  if (method === 'POST' && path === '/kazi/books/reader') return json(await readerSwitch(env, staff, body));
   if (method === 'POST' && path === '/kazi/banks/send') return json(await banksSend(env, staff, body, fb));
   if (method === 'POST' && path === '/kazi/banks/open') return json(await banksOpen(env, staff, body));
   if (method === 'POST' && path === '/kazi/banks/settings') return json(await banksSettings(env, staff, body));
