@@ -50,6 +50,7 @@ import { handleFomu, runFomu } from './fomu.js';
 import { decideJob, listJobs, runRatiba, saveSettings as saveRatibaSettings } from './ratiba.js';
 import { auditRefs, listSnapshots, assignReceipt, cleanupStatement, createStatementLinks, getReceipt, getStatement, noteStatement, pendingSubmissions, refStatus, reserveRef, runStatement, saveSnapshots, submissionDecided, submissionsQueued, submitPayment } from './statement.js';
 import { decideTeacher, editTeacher, getFamily, getPicture, getTeacher, kaziAdmin, kaziOfficeLink, kaziPumpStaff, kaziSend, kaziRetry, kaziFamilyLink, kaziSettings, kaziStudent, kaziTest, markTeacher, runKazi, saveFamily, sendFamily } from './kazi.js';
+import { maendeleoAdmin, maendeleoChild, maendeleoSettings, teacherPupil } from './maendeleo.js';
 import { banksAdmin, banksOpen, banksSend, banksSettings, getPractice, schemeTeacher, sendPractice, startPractice } from './practice.js';
 import { fileDone, filePart, fileStart, readerFile } from './bookfiles.js';
 import { booksList, bookWords, readerFail, readerLoad, readerNext, readerPlace, readerRun, readerSwitch, readerTwin, watchBooks } from './books.js';
@@ -144,6 +145,7 @@ export async function handle(request, env, ctx) {
   if (method === 'GET' && path === '/kazi/t') return getTeacher(request, env, ctx);
   if (method === 'POST' && path === '/kazi/t/edit') return editTeacher(request, env, ctx, await readJson(request));
   if (method === 'POST' && path === '/kazi/t/decide') return decideTeacher(request, env, ctx, await readJson(request));
+  if (method === 'POST' && path === '/kazi/t/pupil') return teacherPupil(request, env, ctx, await readJson(request));
   if (method === 'POST' && path === '/kazi/t/scheme') return schemeTeacher(request, env, ctx, await readJson(request));
   if (method === 'POST' && path === '/kazi/t/mark') return markTeacher(request, env, ctx, await readJson(request));
   if (method === 'GET' && path === '/kazi/c') return getFamily(request, env, ctx);
@@ -232,6 +234,9 @@ export async function handle(request, env, ctx) {
   if (method === 'GET' && path === '/kazi/student') return json(await kaziStudent(env, staff, url));
   if (method === 'POST' && path === '/kazi/office-link') return json(await kaziOfficeLink(env, staff, body));
   if (method === 'GET' && path === '/kazi/banks') return json(await banksAdmin(env, staff, url, fb));
+  if (method === 'GET' && path === '/kazi/maendeleo') return json(await maendeleoAdmin(env, staff));
+  if (method === 'GET' && path === '/kazi/maendeleo/child') return json(await maendeleoChild(env, staff, url));
+  if (method === 'POST' && path === '/kazi/maendeleo/settings') return json(await maendeleoSettings(env, staff, body));
   if (method === 'GET' && path === '/kazi/books') return json(await booksList(env, staff, fb));
   // The private copy of a book for the reader (upload page, right after it saved the book).
   if (method === 'POST' && path === '/kazi/bookfile/start') return json(await fileStart(env, staff, body, fb));

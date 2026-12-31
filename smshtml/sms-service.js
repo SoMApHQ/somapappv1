@@ -288,6 +288,10 @@
       kaziBanksOpen: (schoolId, bankId, open) => api('POST', '/kazi/banks/open', { schoolId, bankId, open: open !== false, confirm: true }),
       kaziBanksSettings: (schoolId, questions, more) => api('POST', '/kazi/banks/settings', { schoolId, questions, ...(more || {}) }),
       kaziBooks: (schoolId) => api('GET', '/kazi/books?' + q(schoolId)),
+      // Maendeleo ya watoto (follow-up, school only): lists, one child, the limits.
+      maendeleo: (schoolId) => api('GET', '/kazi/maendeleo?' + q(schoolId)),
+      maendeleoChild: (schoolId, studentId) => api('GET', '/kazi/maendeleo/child?' + q(schoolId) + '&s=' + encodeURIComponent(studentId)),
+      maendeleoSettings: (schoolId, limits) => api('POST', '/kazi/maendeleo/settings', { schoolId, ...(limits || {}) }),
       kaziReaderSwitch: (schoolId, off) => api('POST', '/kazi/books/reader', { schoolId, off: off === true }),
       ratibaList: (schoolId) => api('GET', '/ratiba?' + q(schoolId)),
       ratibaSettings: (schoolId, body) => api('POST', '/ratiba/settings', { schoolId, ...body }),
