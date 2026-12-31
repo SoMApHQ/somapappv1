@@ -12,14 +12,9 @@
   const EAT = 3 * 3600 * 1000;
   const pad = (n) => String(n).padStart(2, '0');
   const when = (ms) => { if (!ms) return ''; const d = new Date(Number(ms) + EAT); return `${pad(d.getUTCDate())}/${pad(d.getUTCMonth() + 1)} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`; };
-  const CODES = [
-    ['hakuna', 'Hakuna namba'], ['si_sahihi', 'Namba si sahihi'], ['mara2', 'Imeshindwa mara mbili'], ['haikufika', 'Haikufika'],
-    ['haikutumwa', 'Haikutumwa'], ['salio', 'Salio halitoshi'], ['haijulikani', 'Bado haijulikani'],
-  ];
   const TONE = { hakuna: 'bad', si_sahihi: 'bad', mara2: 'bad', haikufika: 'bad', haikutumwa: 'bad', salio: 'warn', haijulikani: '' };
-  const SHOW = 150;
   const HELD = { INSUFFICIENT_BALANCE: 'salio halitoshi', DAILY_LIMIT: 'kikomo cha SMS za leo kimefika', LIVE_LOCKED: 'SMS halisi hazijawashwa', NO_SENDER: 'jina la mtumaji halijawekwa', GATEWAY_UNKNOWN: 'SwalaSMS haikujibu, jaribu tena baada ya dakika chache' };
-  let ctx = null; let data = null; let days = 30; let filter = ''; let kindF = ''; let q = ''; let shown = SHOW; let busy = false;
+  let ctx = null; let data = null; let days = 30; let kindF = ''; let q = ''; let busy = false;
 
   function css() {
     if (document.getElementById('hjCss')) return;
@@ -47,7 +42,14 @@
 #hjCard .hj-note{background:#fff7e6;border:1px solid #f3d48b;border-radius:10px;padding:8px 10px;font-size:13px;margin:8px 0}
 #hjCard .hj-err{background:#fdecea;border:1px solid #f3b4ad;color:#b42318;border-radius:10px;padding:8px 10px;font-size:13px;margin:8px 0}
 #hjCard input[type=search]{padding:8px 10px;border:1px solid var(--line);border-radius:10px;min-width:200px;flex:1 1 200px}
-#hjCard select{padding:7px;border-radius:10px;border:1px solid var(--line)}`;
+#hjCard select{padding:7px;border-radius:10px;border:1px solid var(--line)}
+#hjCard{padding-top:10px;padding-bottom:10px}#hjCard .hj-sum{cursor:pointer;font-weight:800;font-size:16px;color:var(--ink);list-style:none;display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center}
+#hjCard .hj-sum::-webkit-details-marker{display:none}#hjCard .hj-sum::after{content:"▾";margin-left:auto;color:var(--muted)}#hjCard details[open]>.hj-sum::after{content:"▴"}
+#hjCard .hj-line1{font-weight:600;font-size:13.5px;color:var(--muted)}#hjCard .hj-line1 b{color:var(--ink)}
+#hjCard .hj-grp{border:1px solid var(--line);border-radius:10px;padding:6px 10px;margin:6px 0}#hjCard .hj-grp>summary{cursor:pointer;font-weight:700;color:var(--ink);margin:0}
+#hjCard .hj-line{display:flex;justify-content:space-between;gap:8px;width:100%;background:none;border:0;padding:8px 2px;text-align:left;cursor:pointer;color:var(--ink);font:inherit;font-size:13.5px}
+#hjCard .hj-line .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#hjCard .hj-line .ph{color:var(--muted);white-space:nowrap}
+#hjCard .hj-item{padding:0}#hjCard .hj-more{padding:0 2px 8px}`;
     document.head.appendChild(st);
   }
 
@@ -57,64 +59,102 @@
   function kidsOf(r) { return (r.children || []).map((c) => c.name).join(', ') || '(mtoto hajulikani)'; }
   function classesOf(r) { return [...new Set((r.children || []).map((c) => c.cls).filter(Boolean))].join(', '); }
 
+  // Groups, in this order. "Bado haijulikani" is last and is not a failure.
+  const GROUPS = [
+    ['namba', 'Namba si sahihi / Hakuna namba', (r) => !r.msisdn],
+    ['mara2', 'Imeshindwa mara mbili', (r) => r.code === 'mara2'],
+    ['haikufika', 'Haikufika', (r) => r.code === 'haikufika'],
+    ['haikutumwa', 'Haikutumwa', (r) => r.code === 'haikutumwa'],
+    ['salio', 'Salio halitoshi', (r) => r.code === 'salio'],
+    ['haijulikani', 'Bado haijulikani (si kushindwa)', (r) => r.code === 'haijulikani'],
+  ];
+  const PAGE = 10;
+  const openSet = new Set(); const shownBy = {}; const tapped = new Set(); let mainOpen = false;
+  const outsider = (r) => r.msisdn && !(r.children || []).length;
+  function groupOf(r) {
+    if (outsider(r)) return 'nje';
+    const g = GROUPS.find(([, , f]) => f(r)); return g ? g[0] : 'haijulikani';
+  }
+
   function visible() {
     if (!data) return [];
     const needle = q.trim().toLowerCase();
-    return data.rows.filter((r) => (!filter || r.code === filter) && (!kindF || r.kind === kindF || r.kind === 'Zote')
+    return data.rows.filter((r) => (!kindF || r.kind === kindF || r.kind === 'Zote')
       && (!needle || kidsOf(r).toLowerCase().includes(needle) || String(r.phone).includes(needle.replace(/\s/g, ''))));
+  }
+
+  function line(r) {
+    const i = data.rows.indexOf(r);
+    const who = outsider(r) ? 'Si mzazi wa mwanafunzi' : `${kidsOf(r)} · ${classesOf(r)}`;
+    let out = `<div class="hj-item"><button type="button" class="hj-line" data-tap="${i}" aria-expanded="${tapped.has(i)}"><span class="nm">${esc(who)}</span><span class="ph">${esc(r.phone || '—')}${r.movedFrom ? ' (mpya)' : ''}</span></button>`;
+    if (tapped.has(i)) {
+      const acts = r.msisdn ? [
+        r.canResend ? `<button class="hj-btn sm" data-act="resend" data-i="${i}">Jaribu tena</button>` : '',
+        `<button class="hj-btn sm" data-act="phone" data-i="${i}">Badilisha namba</button>`,
+        r.text ? `<button class="hj-btn sm" data-act="copy" data-i="${i}">Nakili ujumbe</button>` : '',
+        r.called ? `<span class="hj-tag ok" title="${esc(r.called.by || '')}">Amepigiwa ${esc(when(r.called.at))}</span>` : `<button class="hj-btn sm" data-act="called" data-i="${i}">Nimempigia</button>`,
+      ].join('') : `<a class="hj-btn sm" href="../ToSchoolerp/admission.html" target="_blank" rel="noopener">Weka namba (Admissions)</a>`;
+      out += `<div class="hj-more">${r.movedFrom ? `<div class="l2">Namba imebadilishwa: zamani ${esc(r.movedFrom)}, sasa ${esc(r.phone)}. Jaribu tena inaenda kwa namba mpya.</div>` : ''}<div class="l2">${esc(r.kind)}${r.at ? ' · ' + esc(when(r.at)) : ''}</div><span class="hj-tag ${TONE[r.code] || ''}">${esc(r.reason)}</span><div class="hj-acts">${acts}</div></div>`;
+    }
+    return out + '</div>';
+  }
+
+  function group(key, title, rows, searching) {
+    if (!rows.length) return '';
+    const n = shownBy[key] || PAGE;
+    const open = openSet.has(key) || (searching && rows.length <= 30);
+    return `<details class="hj-grp" data-grp="${key}"${open ? ' open' : ''}><summary>${esc(title)} <b>${num(rows.length)}</b></summary>
+      ${open ? rows.slice(0, n).map(line).join('') + (rows.length > n ? `<button class="hj-btn sm" data-more="${key}" type="button">Onyesha zaidi (${num(rows.length - n)})</button>` : '') : ''}</details>`;
   }
 
   function render() {
     const box = el(); if (!box) return;
-    const head = `<div class="hj-head"><h2><i class="fas fa-triangle-exclamation" style="color:#b42318"></i> Hawajapata SMS</h2>
-      <select id="hjDays" aria-label="Muda">${[7, 30, 60, 120].map((d) => `<option value="${d}"${d === days ? ' selected' : ''}>Siku ${d} zilizopita</option>`).join('')}</select></div>`;
-    if (!data) { box.innerHTML = head + '<div id="hjMsg"></div><div class="muted">Inapakia…</div>'; wireHead(); return; }
-    const counts = {}; for (const r of data.rows) counts[r.code] = (counts[r.code] || 0) + 1;
+    const title = '<i class="fas fa-triangle-exclamation" style="color:#b42318"></i> Hawajapata SMS';
+    if (!data) { box.innerHTML = `<div class="hj-sum">${title} <span class="muted">Inapakia…</span></div><div id="hjMsg"></div>`; return; }
+    const need = data.rows.filter((r) => r.code !== 'haijulikani').length;
+    const unknown = data.rows.length - need;
+    const rows = visible(); const searching = Boolean(q.trim());
+    const by = {}; for (const r of rows) (by[groupOf(r)] ||= []).push(r);
     const kinds = data.totals.map((t) => t.kind);
-    const rows = visible();
-    const tot = data.totals.length ? `<div class="hj-wrap"><table class="hj-tot"><thead><tr><th>SMS</th><th>Zimefika</th><th>Hazikufika</th><th>Hazijajulikana</th></tr></thead><tbody>${
+    const tot = data.totals.length ? `<details class="hj-grp" data-grp="aina"${openSet.has('aina') ? ' open' : ''}><summary>Kwa aina ya SMS</summary><div class="hj-wrap"><table class="hj-tot"><thead><tr><th>SMS</th><th>Zimefika</th><th>Hazikufika</th><th>Hazijajulikana</th></tr></thead><tbody>${
       data.totals.map((t) => `<tr><td>${esc(t.kind)}</td><td><span class="hj-tag ok">${num(t.delivered)}</span></td><td><span class="hj-tag${t.failed ? ' bad' : ''}">${num(t.failed)}</span></td><td>${num(t.unknown)}</td></tr>`).join('')
-    }</tbody></table></div><div class="muted">Kila familia inahesabiwa mara moja kwa kila aina, kwa SMS yake ya mwisho.</div>` : '<div class="muted">Hakuna SMS zilizotumwa katika muda huu.</div>';
-    box.innerHTML = head + `<div id="hjMsg"></div>${tot}
+    }</tbody></table></div><div class="muted">Kila familia inahesabiwa mara moja kwa kila aina, kwa SMS yake ya mwisho. "Hazijajulikana" si kushindwa.</div></details>` : '';
+    const groups = GROUPS.slice(0, 5).map(([k, t]) => group(k, t, by[k] || [], searching)).join('')
+      + group('nje', 'Nje ya orodha ya wanafunzi', by.nje || [], searching)
+      + group('haijulikani', GROUPS[5][1], by.haijulikani || [], searching);
+    box.innerHTML = `<details id="hjMain"${mainOpen ? ' open' : ''}><summary class="hj-sum">${title}
+      <span class="hj-line1">Wanahitaji hatua: <b>${num(need)}</b> · Hazijaangaliwa: <b>${num(unknown)}</b></span></summary>
+<div id="hjMsg"></div>
 <div class="hj-btns">
-  <button class="hj-btn main" id="hjCheck" type="button">Angalia kama zimefika</button>
-  <button class="hj-btn" id="hjCsv" type="button">Pakua orodha (CSV)</button>
-  <button class="hj-btn" id="hjPhone" type="button">Badilisha namba ya mzazi</button>
+  <button class="hj-btn main sm" id="hjCheck" type="button">Angalia kama zimefika</button>
+  <button class="hj-btn sm" id="hjPhone" type="button">Badilisha namba ya mzazi</button>
+  <button class="hj-btn sm" id="hjCsv" type="button">Pakua (CSV)</button>
+  <select id="hjDays" aria-label="Muda">${[7, 30, 60, 120].map((d) => `<option value="${d}"${d === days ? ' selected' : ''}>Siku ${d}</option>`).join('')}</select>
 </div>
-<div class="hj-chips"><button class="hj-chip${!filter ? ' on' : ''}" data-f="">Zote (${num(data.rows.length)})</button>${
-  CODES.filter(([c]) => counts[c]).map(([c, t]) => `<button class="hj-chip${filter === c ? ' on' : ''}" data-f="${c}">${esc(t)} (${num(counts[c])})</button>`).join('')}</div>
 <div class="hj-btns"><input type="search" id="hjQ" placeholder="Tafuta jina la mtoto au namba" value="${esc(q)}">
   <select id="hjKind"><option value="">Aina zote za SMS</option>${kinds.map((k) => `<option${k === kindF ? ' selected' : ''}>${esc(k)}</option>`).join('')}</select></div>
-${rows.length ? `<div class="hj-list">${
-  rows.slice(0, shown).map((r) => {
-    const i = data.rows.indexOf(r);
-    const acts = r.msisdn ? [
-      r.canResend ? `<button class="hj-btn sm" data-act="resend" data-i="${i}">Jaribu tena</button>` : '',
-      `<button class="hj-btn sm" data-act="phone" data-i="${i}">Badilisha namba</button>`,
-      r.text ? `<button class="hj-btn sm" data-act="copy" data-i="${i}">Nakili ujumbe</button>` : '',
-      r.called ? `<span class="hj-tag ok" title="${esc(r.called.by || '')}">Amepigiwa ${esc(when(r.called.at))}</span>` : `<button class="hj-btn sm" data-act="called" data-i="${i}">Nimempigia</button>`,
-    ].join('') : `<a class="hj-btn sm" href="../ToSchoolerp/admission.html" target="_blank" rel="noopener">Weka namba (Admissions)</a>`;
-    return `<div class="hj-item"><div class="l1">${esc(kidsOf(r))} · ${esc(classesOf(r))}</div>
-      <div class="l2">${esc(r.phone || 'hakuna namba')} · ${esc(r.kind)}${r.at ? ' · ' + esc(when(r.at)) : ''}</div>
-      <span class="hj-tag ${TONE[r.code] || ''}">${esc(r.reason)}</span><div class="hj-acts">${acts}</div></div>`;
-  }).join('')}</div>${rows.length > shown ? `<div class="hj-btns"><button class="hj-btn" id="hjMore" type="button">Onyesha zaidi (${num(rows.length - shown)})</button></div>` : ''}`
-  : '<div class="muted">Hakuna kwenye orodha hii.</div>'}
-${data.more ? `<div class="muted">Na wengine ${num(data.more)} (orodha ni ndefu sana; chagua siku chache).</div>` : ''}`;
-    wireHead(); wire();
+${groups || '<div class="muted">Hakuna kwenye orodha hii.</div>'}
+${tot}
+${data.more ? `<div class="muted">Na wengine ${num(data.more)} (orodha ni ndefu sana; chagua siku chache).</div>` : ''}</details>`;
+    wire();
   }
 
-  function wireHead() {
-    const d = document.getElementById('hjDays');
-    if (d) d.onchange = () => { days = Number(d.value) || 30; load(); };
-  }
   function wire() {
     const box = el();
-    box.querySelectorAll('[data-f]').forEach((b) => { b.onclick = () => { filter = b.dataset.f; shown = SHOW; render(); }; });
+    const main = document.getElementById('hjMain');
+    main.addEventListener('toggle', () => { mainOpen = main.open; });
+    box.querySelectorAll('details[data-grp]').forEach((d) => d.addEventListener('toggle', () => {
+      const k = d.dataset.grp; const was = openSet.has(k);
+      if (d.open) openSet.add(k); else openSet.delete(k);
+      if (d.open !== was && k !== 'aina') render();
+    }));
+    const dd = document.getElementById('hjDays'); dd.onchange = () => { days = Number(dd.value) || 30; load(); };
     const qi = document.getElementById('hjQ');
     let t = 0;
-    qi.oninput = () => { clearTimeout(t); t = setTimeout(() => { q = qi.value; shown = SHOW; render(); const n = document.getElementById('hjQ'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250); };
-    document.getElementById('hjKind').onchange = (e) => { kindF = e.target.value; shown = SHOW; render(); };
-    const more = document.getElementById('hjMore'); if (more) more.onclick = () => { shown += SHOW; render(); };
+    qi.oninput = () => { clearTimeout(t); t = setTimeout(() => { q = qi.value; render(); const n = document.getElementById('hjQ'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250); };
+    document.getElementById('hjKind').onchange = (e) => { kindF = e.target.value; render(); };
+    box.querySelectorAll('[data-more]').forEach((b) => { b.onclick = () => { shownBy[b.dataset.more] = (shownBy[b.dataset.more] || PAGE) + PAGE; render(); }; });
+    box.querySelectorAll('[data-tap]').forEach((b) => { b.onclick = () => { const i = +b.dataset.tap; if (tapped.has(i)) tapped.delete(i); else tapped.add(i); render(); }; });
     document.getElementById('hjCheck').onclick = check;
     document.getElementById('hjCsv').onclick = csv;
     document.getElementById('hjPhone').onclick = () => openPhone('');
@@ -141,13 +181,13 @@ ${data.more ? `<div class="muted">Na wengine ${num(data.more)} (orodha ni ndefu 
       return;
     }
     if (kind === 'resend') {
-      if (!window.confirm(`Tuma tena SMS ya "${r.kind}" kwa ${r.phone}?\n\nSMS 1 itatumwa sasa.`)) return;
+      if (!window.confirm(`Tuma tena SMS ya "${r.kind}" (${kidsOf(r)})?\n\nSMS 1. Kama namba ilibadilishwa, inaenda kwa namba mpya.`)) return;
       busy = true; btn.disabled = true; btn.textContent = 'Inatuma…';
       try {
         const x = await ctx.svc.resend(ctx.schoolId, r.messageId);
         if (x.held) { msg(`Haijatumwa: ${esc(HELD[x.held] || 'jaribu tena baadaye')}.`, 'hj-err'); btn.disabled = false; btn.textContent = 'Jaribu tena'; return; }
         if (x.via === 'kazi' && !x.queued) { msg('Haikupatikana kwenye foleni ya kazi ya likizo: tumia "Kiungo cha familia" kwenye kadi ya Kazi.', 'hj-err'); btn.disabled = false; btn.textContent = 'Jaribu tena'; return; }
-        r.canResend = false; r.reason = x.via === 'kazi' ? 'Imerudishwa kwenye foleni: itatumwa ndani ya dakika 10' : (x.status === 'failed' ? 'Imeshindwa tena' : 'Imetumwa tena: subiri ripoti');
+        r.canResend = false; r.reason = (x.via === 'kazi' ? 'Imerudishwa kwenye foleni: itatumwa ndani ya dakika 10' : (x.status === 'failed' ? 'Imeshindwa tena' : 'Imetumwa tena: subiri ripoti')) + (x.to && x.to !== r.phone ? ' (kwa namba mpya ' + x.to + ')' : '');
         r.code = 'haijulikani'; render();
       } catch (e) {
         btn.disabled = false; btn.textContent = 'Jaribu tena';
@@ -185,7 +225,7 @@ ${data.more ? `<div class="muted">Na wengine ${num(data.more)} (orodha ni ndefu 
   async function load() {
     try {
       const r = await ctx.svc.unreached(ctx.schoolId, days);
-      data = { rows: r.rows || [], totals: r.totals || [], more: r.more || 0 };
+      data = { rows: r.rows || [], totals: r.totals || [], more: r.more || 0 }; tapped.clear();
       render();
     } catch (e) {
       if (!data) { const box = el(); box.innerHTML = '<h2><i class="fas fa-triangle-exclamation" style="color:#b42318"></i> Hawajapata SMS</h2><div id="hjMsg"></div><button class="hj-btn" id="hjRetry" type="button">Jaribu kupakia tena</button>'; document.getElementById('hjRetry').onclick = load; }

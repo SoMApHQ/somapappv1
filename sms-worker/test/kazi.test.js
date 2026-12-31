@@ -737,3 +737,39 @@ test('one phone change: the Worker\'s numbers for 2026 and 2027, homework and st
   r = await admin(w, 'POST', '/kazi/send', { who: 'parents', confirm: true });
   assert.equal(r.data.queued, 0);
 });
+
+test('after a number change: the old number leaves "Hawajapata SMS" and "Jaribu tena" goes to the NEW number (once)', async () => {
+  const w = await world();
+  w.env.DB.sqlite.exec("UPDATE kazi_papers SET status = 'approved'");
+  await admin(w, 'POST', '/kazi/send', { who: 'parents', confirm: true });
+  await pumpAll(w);
+  w.env.DB.sqlite.exec("UPDATE messages SET bucket = 'live'");
+  w.env.DB.sqlite.exec("UPDATE messages SET status = 'failed', failure_reason = 'failed' WHERE msisdn = '255713000004'");
+  w.env.DB.sqlite.exec("UPDATE kazi_outbox SET status = 'failed' WHERE msisdn = '255713000004'");
+  w.env.LIVE_ENABLED = 'true'; w.env.SWALASMS_LIVE_KEY = 'swl_live_TESTONLY';
+  w.sent = [];
+  w.swala = async (url, init, body) => {
+    if (url.endsWith('/v1/sender-ids')) return { status: 200, json: { success: true, data: [] } };
+    for (const r of body.recipients || []) w.sent.push({ to: r.to || r, text: body.message || r.message });
+    return { status: 202, json: { success: true, data: { messages: (body.recipients || []).map((r) => ({ to: r.to || r, message_uid: 'u-' + Math.random(), status: 'queued', units: 1 })) } } };
+  };
+  let r = await call(worker, w, 'GET', `/sms/unreached?school=${SOC}&year=2026`, { email: ADMIN });
+  const row = r.data.rows.find((x) => x.phone === '0713000004');
+  assert.ok(row, 'listed before the change');
+  const ids = w.env.DB.rows("SELECT student_id FROM st_snapshots WHERE brief LIKE '%255713000004%'").map((x) => x.student_id);
+  r = await admin(w, 'POST', '/phone/change', { old: '0713000004', new: '0713444444', studentIds: ids });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  r = await call(worker, w, 'GET', `/sms/unreached?school=${SOC}&year=2026`, { email: ADMIN });
+  assert.equal(r.data.rows.some((x) => x.phone === '0713000004'), false, 'the old number left the list');
+  const moved = r.data.rows.find((x) => x.messageId === row.messageId);
+  assert.equal(moved.phone, '0713444444', 'the family line moved to the new number');
+  assert.equal(moved.movedFrom, '0713000004');
+  assert.ok(moved.children.length, 'its children are found under the new number');
+  r = await admin(w, 'POST', '/sms/resend', { messageId: row.messageId });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.to, '0713444444');
+  await pumpAll(w);
+  assert.deepEqual(w.sent.map((x) => String(x.to).replace(/^\+/, '')), ['255713444444'], 'sent to the new number only');
+  r = await admin(w, 'POST', '/sms/resend', { messageId: row.messageId });
+  assert.equal(r.status, 409, 'never twice');
+});

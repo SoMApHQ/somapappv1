@@ -15,6 +15,7 @@
   const STATUS = { draft: ['Haijatumwa kwa mwalimu', ''], waiting: ['Kwa mwalimu', 'warn'], approved: ['Imeidhinishwa', 'ok'], returned: ['Imerudishwa', 'bad'] };
   let ctx = null; let data = null; let busy = false; let round = '';
   const picked = new Set();
+  const keepOpen = new Set(); // dropdowns the director opened stay open when the card refreshes
 
   function css() {
     if (document.getElementById('kaziCss')) return;
@@ -44,7 +45,7 @@
 #kaziCard .kz-set{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin-top:8px}
 #kaziCard .kz-set label{font-size:12.5px;color:var(--muted);display:flex;flex-direction:column;gap:3px}
 #kaziCard .kz-sw{display:flex;align-items:center;gap:8px;font-weight:700}
-#kaziCard details{margin-top:10px}#kaziCard summary{cursor:pointer;font-weight:700}
+#kaziCard details{margin-top:10px}#kaziCard .kz-box{border:1px solid var(--line);border-radius:10px;padding:8px 10px}#kaziCard .kz-box>summary{font-weight:600}#kaziCard summary{cursor:pointer;font-weight:700}
 #kaziCard .kz-ex{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;background:#f6f7fb;border-radius:8px;padding:8px;margin-top:6px;white-space:pre-wrap;word-break:break-word}
 #kaziModal{position:fixed;inset:0;background:rgba(10,26,63,.45);display:flex;align-items:center;justify-content:center;z-index:9999;padding:14px}
 #kaziModal .box{background:#fff;color:#18213a;border-radius:16px;max-width:520px;width:100%;padding:18px;box-shadow:0 20px 60px rgba(0,0,0,.3)}
@@ -93,6 +94,7 @@ ${two.length ? `<div class="kz-warn">Walimu wawili: ${two.map((p) => esc(p.cls +
   ${d.delivery && d.delivery.unknown ? '<button class="kz-btn" data-act="dlr" title="Inauliza SwalaSMS kila SMS kama imefika">Angalia kama zimefika</button>' : ''}
   <button class="kz-btn" data-act="review" title="Kiungo kimoja cha kusoma tu, chenye majibu, kinaisha baada ya saa 24">Kiungo cha ukaguzi</button>
   <button class="kz-btn" data-act="reload">Onyesha upya</button></div>
+<details class="kz-box" data-keep="papers"${keepOpen.has('papers') ? ' open' : ''}><summary>Kazi kwa darasa: <b>${real.length}</b> · Tayari kwa wazazi: <b>${ready}</b></summary>
 <div class="kz-wrap"><table class="kz-tbl"><thead><tr><th></th><th>Darasa · Somo</th><th>Mwalimu</th><th>Hali</th><th>Wazazi</th><th>Wamefungua</th><th>Wamemaliza</th><th>Wastani</th><th></th></tr></thead><tbody>
 ${d.papers.map((p) => { const s = p.noAnswer && p.status === 'waiting' ? ['Mwalimu hajajibu', 'bad'] : STATUS[p.status] || [p.status, ''];
   return `<tr><td><input type="checkbox" data-pick="${esc(p.id)}"${picked.has(p.id) ? ' checked' : ''}${p.test ? ' disabled' : ''} aria-label="Chagua kwa jaribio"></td>
@@ -101,9 +103,9 @@ ${d.papers.map((p) => { const s = p.noAnswer && p.status === 'waiting' ? ['Mwali
   <td><span class="kz-chip ${s[1]}">${esc(s[0])}</span>${p.returnReason ? `<div class="muted">“${esc(p.returnReason)}”</div>` : ''}${p.released ? '<div class="muted">kwa wazazi ✓</div>' : ''}</td>
   <td>${p.sent} / ${p.pupils}</td><td>${p.opened}</td><td>${p.finished}</td><td>${p.average == null ? '–' : p.scale ? `${Math.round(p.average * p.totalMarks / 100)} / ${p.totalMarks} × ${p.scale.factor} = <b>${Math.round(p.average * p.scale.to / 100)} / ${p.scale.to}</b>` : p.average + '%'}</td>
   <td class="kz-row-acts"><button class="kz-btn sm" data-act="look" data-id="${esc(p.id)}" type="button">Angalia</button><button class="kz-btn sm" data-act="sample" data-id="${esc(p.id)}" type="button">Mfano wa PDF</button></td></tr>`; }).join('')}
-</tbody></table></div>
+</tbody></table></div></details>
 ${(d.failed || []).length ? `<div class="kz-bad"><b>SMS ${d.failed.length} zimeshindwa kutumwa.</b> <button class="kz-btn sm" data-act="retry" type="button">Jaribu tena hizi tu</button>
-  <div class="kz-wrap"><table class="kz-tbl"><thead><tr><th>Simu</th><th>Kwa</th><th>Sababu</th></tr></thead><tbody>${d.failed.map((f) => `<tr><td>${esc(f.phone)}</td><td>${f.kind === 'family' ? 'Mzazi' : 'Mwalimu'}</td><td>${esc(f.why || 'haijulikani')}${f.retry ? ` <span class="muted">(jaribio ${f.retry + 1})</span>` : ''}</td></tr>`).join('')}</tbody></table></div></div>` : ''}
+  <details data-keep="failed"${keepOpen.has('failed') ? ' open' : ''}><summary>Onyesha namba</summary><div class="kz-wrap"><table class="kz-tbl"><thead><tr><th>Simu</th><th>Kwa</th><th>Sababu</th></tr></thead><tbody>${d.failed.map((f) => `<tr><td>${esc(f.phone)}</td><td>${f.kind === 'family' ? 'Mzazi' : 'Mwalimu'}</td><td>${esc(f.why || 'haijulikani')}${f.retry ? ` <span class="muted">(jaribio ${f.retry + 1})</span>` : ''}</td></tr>`).join('')}</tbody></table></div></details></div>` : ''}
 <details><summary>Kiungo cha familia (tafuta mtoto au namba)</summary><div class="muted">Kiungo cha familia kinadumu mwaka mzima, kwa kazi zote. Tafuta kwa jina la mtoto au namba ya simu. Mzazi akibadilisha namba: hamishia kiungo kwenye namba mpya; kiungo cha zamani kinafungwa, historia ya mtoto inabaki.</div>
   <div class="kz-btns"><input id="kzFamOld" placeholder="Jina la mtoto au namba ya simu" style="max-width:260px"><button class="kz-btn" data-act="famfind" type="button">Tafuta</button>
   <button class="kz-btn" data-act="famnophone" type="button">Watoto wasio na namba</button></div>
@@ -119,6 +121,7 @@ ${(d.failed || []).length ? `<div class="kz-bad"><b>SMS ${d.failed.length} zimes
   <div class="kz-btns"><input id="kzPhone" inputmode="tel" placeholder="Namba ya majaribio" style="max-width:200px"><button class="kz-btn" data-act="test">Tuma jaribio</button></div></details>
 <details><summary>Mfano wa ujumbe</summary><div class="kz-ex">${esc(d.examples.teacher)}</div><div class="kz-ex">${esc(d.examples.parent)}</div><div class="kz-ex">${esc(d.examples.parents)}</div></details>
 <div class="kz-bad" id="kzErr" hidden></div>`;
+    el.querySelectorAll('details[data-keep]').forEach((x) => x.addEventListener('toggle', () => { if (x.open) keepOpen.add(x.dataset.keep); else keepOpen.delete(x.dataset.keep); }));
     paintProgress();
   }
 
