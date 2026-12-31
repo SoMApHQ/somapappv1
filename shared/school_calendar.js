@@ -736,6 +736,19 @@
       }
     });
 
+    // A public holiday stays off for everyone. Only a Working Day Override record can make it a working day, and only
+    // for the people that record covers. No other record (a break, an event, a reopening) can open it.
+    if (publicHolidayEntries.length) {
+      const opens = function opens(group) {
+        return matchedEntries.some(function isOverride(entry) {
+          const effects = normalizeEffects(entry.effects, entry.type);
+          return (entry.type === 'working_day_override' || effects.weekendOverrideWorkingDay) && entry.scopeMatch && entry.scopeMatch[group];
+        });
+      };
+      if (!opens('affectsStudents')) { blockStudentAttendance = true; countAsSchoolDayStudents = false; }
+      if (!opens('affectsWorkers')) { blockWorkerAttendance = true; countAsSchoolDayWorkers = false; }
+    }
+
     const countAsSchoolDay = audience === 'workers' ? countAsSchoolDayWorkers : countAsSchoolDayStudents;
     const primary = choosePrimaryAnnouncement({ matchedEntries, publicHolidayEntries });
     const isHeadteacherHoliday = matchedEntries.some(function findHoliday(entry) {

@@ -83,3 +83,33 @@ test('attendance follows the confirmed records: break = children off, workers on
   const hol = await at('2027-04-07', 'workers');
   assert.equal(hol.blockWorkerAttendance, true, 'Karume Day: public holiday for everyone');
 });
+
+test('public holidays stay off for everyone after a Confirm (2026 and 2027); only a Working Day Override opens one, for its own people', async () => {
+  const snap = (v) => ({ val: () => v, exists: () => v != null });
+  const world = (entries) => { global.firebase = { apps: [1], database: () => ({ ref: (p) => ({ once: async () => snap(/schoolCalendar\/entries$/.test(p) ? entries : null), child: () => ({ once: async () => snap(null) }) }) }) }; };
+  global.SOMAP = { getSchoolId: () => 'hol-school', P: (x) => 'schools/hol-school/' + x };
+  const ask = async (y, date, audience) => { SC.invalidateCalendarCache(y, 'hol-school'); const r = await SC.resolveDateStatus({ date, audience, schoolId: 'hol-school', year: y }); return [r.blockStudentAttendance, r.blockWorkerAttendance, r.countAsSchoolDayStudents, r.countAsSchoolDayWorkers]; };
+  const terms = {
+    2027: CC.preset('Tanzania', 2027).terms,
+    2026: [{ name: 'Term I', opens: '2026-01-12', breakCloses: '2026-03-27', breakOpens: '2026-04-13', closes: '2026-06-05' }, { name: 'Term II', opens: '2026-07-06', breakCloses: '2026-09-11', breakOpens: '2026-09-21', closes: '2026-12-04' }],
+  };
+  for (const y of [2026, 2027]) {
+    const recs = Object.fromEntries(CC.plan(y, terms[y]).map((r) => [r.id, r]));
+    for (const d of hol(y)) for (const a of ['students', 'workers']) {
+      world({}); const before = await ask(y, d, a);
+      world(recs); const after = await ask(y, d, a);
+      assert.deepEqual(after, before, `${d} ${a}`);
+      assert.deepEqual(after, [true, true, false, false], `${d} ${a}: off for everyone`);
+    }
+  }
+  // A school event or a reopening on a public holiday does not open it either.
+  world({ e1: { id: 'e1', title: 'Sports day', type: 'school_event', startDate: '2027-07-07', endDate: '2027-07-07' }, e2: { id: 'e2', title: 'Opens', type: 'reopening', startDate: '2027-01-12', endDate: '2027-01-12' } });
+  assert.deepEqual(await ask(2027, '2027-07-07', 'workers'), [true, true, false, false]);
+  assert.deepEqual(await ask(2027, '2027-01-12', 'students'), [true, true, false, false]);
+  // A Working Day Override opens it, for workers only when it says workers only.
+  world({ o1: { id: 'o1', title: 'Work on Maulid', type: 'working_day_override', startDate: '2027-08-15', endDate: '2027-08-15' },
+    o2: { id: 'o2', title: 'Staff day', type: 'working_day_override', startDate: '2027-12-09', endDate: '2027-12-09', scope: { workersOnly: true } } });
+  assert.deepEqual((await ask(2027, '2027-08-15', 'students')).slice(0, 1), [false], 'override opens it for students');
+  assert.deepEqual((await ask(2027, '2027-12-09', 'workers'))[1], false, 'workers-only override opens it for workers');
+  assert.deepEqual((await ask(2027, '2027-12-09', 'students'))[0], true, 'and keeps it off for students');
+});
