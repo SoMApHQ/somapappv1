@@ -593,3 +593,35 @@ test('failed SMS: listed with the reason; "Jaribu tena" sends only those, with a
   assert.equal(a.data.failed.length, 0);
   assert.equal((await admin(w, 'POST', '/kazi/retry', {})).data.queued, 0, 'nothing left to retry');
 });
+
+test('office: find a child by name (class, phones, link, SMS status); 2026 children with no phone by class; "Angalia kama zimefika" marks an undelivered SMS for retry', async () => {
+  const w = await world();
+  w.env.DB.sqlite.exec("UPDATE kazi_papers SET status = 'approved'");
+  w.env.DB.sqlite.prepare("INSERT INTO st_snapshots (school_id, year, student_id, data, made_at, brief) VALUES (?, 2026, 'S9', '{}', 1, ?)").run(SOC, JSON.stringify({ name: 'HAPANA SIMU', fullName: 'HAPANA SIMU', cls: 'Class 6', phones: [] }));
+  await admin(w, 'POST', '/kazi/send', { who: 'parents', confirm: true });
+  await pumpAll(w);
+  let r = await admin(w, 'POST', '/kazi/family', { action: 'name', name: 'neema two' });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.children.length, 1);
+  const c = r.data.children[0];
+  assert.equal(c.cls, 'Class 6'); assert.deepEqual(c.phones, ['255713000001']);
+  assert.equal(c.links.length, 1); assert.match(c.links[0].url, /\/kazi\/\?k=[A-Za-z0-9]{14}$/);
+  assert.equal(c.links[0].sms.state, 'sent');
+  r = await admin(w, 'POST', '/kazi/family', { action: 'nophone', year: 2026 });
+  assert.equal(r.data.total, 1); assert.equal(r.data.classes[0].cls, 'Class 6'); assert.equal(r.data.classes[0].children[0].name, 'HAPANA SIMU');
+  // SwalaSMS answers: one delivered, the Class 4 family's SMS failed.
+  const famUid = w.env.DB.one("SELECT gateway_uid FROM messages WHERE msisdn = '255713000004'").gateway_uid;
+  w.swala = async (url) => {
+    const m = url.match(/\/v1\/sms\/messages\/([^/?]+)$/);
+    if (m) return { status: 200, json: { success: true, data: { uid: m[1], status: decodeURIComponent(m[1]) === famUid ? 'failed' : 'delivered', failure_reason: 'Absent subscriber' } } };
+    return { status: 200, json: { success: true, data: [] } };
+  };
+  const before = Date.now() + 1000;
+  let left = 1; let rounds = 0;
+  while (left && rounds++ < 10) { r = await admin(w, 'POST', '/kazi/family', { action: 'status', before }); assert.equal(r.status, 200, JSON.stringify(r.data)); left = r.data.left; }
+  const a = await call(worker, w, 'GET', `/kazi/admin?school=${SOC}&round=${ROUND}`, { email: ADMIN });
+  assert.deepEqual(a.data.delivery, { delivered: 2, failed: 1, unknown: 0 });
+  assert.equal(a.data.failed.length, 1); assert.match(a.data.failed[0].why, /Haikufika: Absent subscriber/);
+  r = await admin(w, 'POST', '/kazi/family', { action: 'find', phone: '0713000004' });
+  assert.equal(r.data.links[0].sms.state, 'failed');
+});
