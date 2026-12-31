@@ -150,12 +150,12 @@
     };
     var chosen = Object.keys(S.pick).filter(function (k) { return S.pick[k]; });
     var html = '<section class="card lift"><button class="back" id="bk">‹ All homework</button><div class="eyebrow">Practice · ' + esc(c.name) + '</div><h2>' + esc(b.subject) + '</h2>' +
-      '<p class="lead">' + esc(b.cls) + (b.main ? '' : ' (revision)') + '. Choose what to do, then the topics. New questions come first, then the ones you got wrong.</p>' +
+      '<p class="lead">' + esc(b.cls) + (b.main ? '' : ' (revision)') + '. Choose what to do, then the topics. New questions come first, then the ones you got wrong.' + (b.upTo ? ' The topics your class has reached so far are here; new ones open as your teacher reaches them.' : '') + '</p>' +
       '<div class="kinds" role="group" aria-label="Kind">' + (b.lengths ? KINDS.map(function (k) {
         return '<button class="kind' + (S.kind === k[0] ? ' on' : '') + '" data-kind="' + k[0] + '"><b>' + k[1] + '</b><small>' + (L[k[0]] || '') + ' questions</small></button>';
       }).join('') : '') + '</div>' +
       (b.open ? '<button class="btn primary wide" id="pcont">Continue the ' + esc(((KINDS.filter(function (k) { return k[0] === (b.open.kind || 'quiz'); })[0]) || KINDS[0])[1]) + ' you started</button>' : '') +
-      '<button class="btn ' + (b.open ? '' : 'primary ') + 'wide" id="pall">📘 Whole book</button>' +
+      '<button class="btn ' + (b.open ? '' : 'primary ') + 'wide" id="pall">📘 ' + (b.upTo ? 'All topics so far' : 'Whole book') + '</button>' +
       '<button class="btn wide" id="psel"' + (chosen.length ? '' : ' disabled') + '>' + (chosen.length ? '✔ Start: ' + chosen.length + ' topic' + (chosen.length > 1 ? 's' : '') + ' chosen' : 'Tap topics below to choose them') + '</button>' +
       '<div id="pfew" hidden></div><p class="err" id="perr" hidden></p></section>';
     if (o.weak.length) html += '<section class="card"><div class="eyebrow">Practise these first</div>' + o.weak.map(row).join('') + '</section>';

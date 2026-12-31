@@ -787,3 +787,15 @@ ALTER TABLE kazi_bank_questions ADD COLUMN pending INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE kazi_practice ADD COLUMN kind TEXT NOT NULL DEFAULT 'quiz';
 ALTER TABLE kazi_books ADD COLUMN is_test INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE kazi_books ADD COLUMN first_fp TEXT;
+CREATE TABLE IF NOT EXISTS kazi_schemes (
+  school_id    TEXT NOT NULL,
+  year         TEXT NOT NULL,
+  bank_id      TEXT NOT NULL,
+  starts       TEXT NOT NULL,          -- {chapter: monday of its first week}
+  status       TEXT NOT NULL,          -- moved | confirmed
+  teacher_id   TEXT,
+  teacher_name TEXT,
+  decided_at   INTEGER,
+  updated_at   INTEGER NOT NULL,
+  PRIMARY KEY (school_id, year, bank_id)
+);

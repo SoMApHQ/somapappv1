@@ -99,6 +99,7 @@
         (p.status === 'returned' && p.returnReason ? '<p class="note red">Reason: ' + esc(p.returnReason) + '</p>' : '') +
         (p.checkers ? '<div class="muted">Checked by: ' + (p.checkers.length ? esc(p.checkers.join(', ')) : 'no teacher') + '</div>' : '') +
         (p.asAcademic ? '<p class="note gold">This class and subject has no teacher now, so it comes to you as the academic teacher. Please check and approve it.</p>' : '');
+      if (p.scheme && p.scheme.topics && p.scheme.topics.length) html += schemeHtml(p);
       if (r.waiting.length) {
         html += '<div class="box wait"><b>Written answers waiting for your marks (' + r.waiting.length + ')</b>' + r.waiting.map(function (w) {
           return '<div class="wrow"><span><b>' + esc(w.name) + '</b> · Question ' + w.n + ': “' + esc(w.given) + '”</span><span class="markin"><input type="number" min="0" max="' + w.marks + '" step="0.5" inputmode="decimal" value="0" data-p="' + esc(p.id) + '" data-s="' + esc(w.studentId) + '" data-n="' + w.n + '"> / ' + w.marks +
@@ -138,6 +139,30 @@
     });
     app.innerHTML = html;
     wire();
+  }
+
+  // The scheme: which topic is taught in which week. SoMAp made a draft from the book and the school calendar.
+  function weekName(d) { return new Date(d + 'T00:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' }); }
+  function schemeHtml(p) {
+    var sc = p.scheme;
+    var head = sc.status === 'confirmed' ? '<span class="chip ok">Confirmed' + (sc.confirmedBy ? ' by ' + esc(sc.confirmedBy) : '') + '</span>'
+      : '<span class="chip warn">' + (sc.status === 'moved' ? 'Changed by you, not confirmed' : 'Draft, not confirmed') + '</span>';
+    var teachWeeks = sc.weeks.filter(function (w) { return w.kind === 'teach' && !w.past && !w.now; });
+    var rows = sc.weeks.map(function (w) {
+      var what = w.kind === 'exam' ? '<b>Exams</b>' : w.kind === 'revision' ? '<b>Revision</b>' : (w.title ? esc(w.title) + (w.sub && w.sub !== w.title ? '<div class="muted">' + esc(w.sub) + '</div>' : '') : '<span class="muted">–</span>');
+      return '<tr class="' + (w.now ? 'nowrow' : w.past ? 'pastrow' : '') + '"><td>' + esc(weekName(w.week)) + (w.now ? ' <b>(this week)</b>' : '') + '</td><td>' + what + '</td></tr>';
+    }).join('');
+    var moves = p.canScheme ? sc.topics.filter(function (t) { return !t.started; }).map(function (t) {
+      return '<div class="mvrow"><span>' + esc(t.chapter) + ' · ' + esc(t.title) + ' (from ' + esc(weekName(t.start)) + ')</span><select data-mv="' + t.unit + '">' +
+        teachWeeks.map(function (w) { return '<option value="' + w.week + '"' + (w.week === t.start ? ' selected' : '') + '>' + esc(weekName(w.week)) + '</option>'; }).join('') + '</select></div>';
+    }).join('') : '';
+    return '<details class="box scheme" data-sch="' + esc(p.id) + '"' + (sc.status === 'confirmed' ? '' : ' open') + '><summary><b>Scheme: topic of each week</b> ' + head + '</summary>' +
+      '<p class="muted">SoMAp made this from the book and the school calendar: topics in the order of the book, more weeks for longer topics, holidays and exam weeks left out. Children practise only the topics reached. ' +
+      (p.canScheme ? 'Press <b>Confirm</b>, or move a topic to another week (the topics after it move too).' : '') + '</p>' +
+      (sc.clashes && sc.clashes.length ? '<p class="note red">These topics now start in a week with no lessons (the calendar changed): ' + sc.clashes.map(esc).join(', ') + '. Please move them.</p>' : '') +
+      '<table class="sch"><tbody>' + rows + '</tbody></table>' +
+      (p.canScheme ? '<div class="btns"><button class="btn primary" data-scheme="confirm">Confirm this scheme</button><button class="btn" data-scheme="still">We are still on this topic</button></div>' +
+        (moves ? '<details><summary>Move a topic to another week</summary>' + moves + '</details>' : '') : '') + '</details>';
   }
 
   function after(r, ok) {
@@ -256,6 +281,22 @@
           var why = box.querySelector('textarea').value.trim();
           if (why.length < 3) return toast('Write the reason first.', true);
           busy = true; api('POST', '/kazi/t/decide', { k: K, paperId: p, decision: 'return', reason: why }).then(function (r) { after(r, 'Returned with your reason.'); });
+        };
+      });
+    });
+    app.querySelectorAll('details.scheme').forEach(function (box) {
+      var p = box.dataset.sch;
+      box.querySelectorAll('button[data-scheme]').forEach(function (b) {
+        b.onclick = function () {
+          var a = b.dataset.scheme; if (busy) return;
+          if (a === 'still' && !confirm('Move the next topic one week later? The topics after it move too.')) return;
+          busy = true; api('POST', '/kazi/t/scheme', { k: K, paperId: p, action: a }).then(function (r) { after(r, a === 'confirm' ? 'Scheme confirmed. Thank you!' : 'Moved one week.'); });
+        };
+      });
+      box.querySelectorAll('select[data-mv]').forEach(function (s) {
+        s.onchange = function () {
+          if (busy) return; busy = true;
+          api('POST', '/kazi/t/scheme', { k: K, paperId: p, action: 'move', unit: +s.dataset.mv, week: s.value }).then(function (r) { after(r, 'Topic moved.'); });
         };
       });
     });
