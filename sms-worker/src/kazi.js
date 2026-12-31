@@ -30,6 +30,7 @@ import { FAIL_WINDOW_MS, KEY_RE, MAX_FAILS_PER_WINDOW, ipHash, newKey } from './
 import { normalizeRole, sha256Hex } from './util.js';
 import { BANK_ROUND, bankPictureAllowed, bankTeacherView, decideBank, editBank, mergePractice, practiceForFamily, runBanks } from './practice.js';
 import { teacherPupils } from './maendeleo.js';
+import { pressesOf } from './academic.js';
 
 const PUBLIC_HEADERS = { 'x-robots-tag': 'noindex, nofollow', 'referrer-policy': 'no-referrer', 'cache-control': 'no-store' };
 const EAT = 3 * 3600 * 1000;
@@ -191,7 +192,8 @@ const answersVisible = (st, now) => st.showAnswers === 'at_once' || Boolean(st.c
 
 // ------------------------------------------------------------------ guards
 function assertAdmin(staff) {
-  if (staff.isHq) return;
+  // HQ, the school admin, or the school's academic teacher (academic link, checked by academicStaff on every call).
+  if (staff.isHq || (staff.isAcademic && staff.belongs)) return;
   if (!staff.belongs || normalizeRole(staff.role) !== 'admin') {
     throw new HttpError(403, 'ADMIN_ONLY', 'Kazi ya likizo inaendeshwa na admin wa shule pekee.', 'School admin or HQ only.');
   }
@@ -413,7 +415,7 @@ export async function kaziAdmin(env, staff, url, fb) {
   const { results: rr } = await db.prepare('SELECT round, kind, MAX(created_at) AS t FROM kazi_papers WHERE school_id = ?1 AND source_id IS NULL GROUP BY round, kind ORDER BY t DESC').bind(schoolId).all();
   const rounds = (rr || []).map((r) => ({ round: r.round, kind: r.kind }));
   let round = s(url.searchParams.get('round'), 60);
-  if (!round) { if (!rounds.length) return { ok: true, rounds, round: null, papers: [] }; round = rounds[0].round; }
+  if (!round) { if (!rounds.length) return { ok: true, rounds, round: null, papers: [], viewer: staff.isAcademic ? { academic: true, name: staff.name } : { academic: false }, presses: await pressesOf(db, schoolId) }; round = rounds[0].round; }
   if (!ROUND_RE.test(round)) throw new HttpError(400, 'BAD_ROUND', 'Kundi la kazi halijulikani.', 'round required.');
   const papers = await papersOf(db, schoolId, round);
   await refreshTeachers(env, fb, schoolId, papers).catch(() => null); // Firebase slow or down: the last known teachers stay
@@ -456,6 +458,8 @@ export async function kaziAdmin(env, staff, url, fb) {
   const exT = ex && JSON.parse(ex.teacher_ids || '[]')[0];
   return {
     ok: true, rounds, round, year, now, night: isNight(now), settings: st, balance,
+    // Who is looking (the academic teacher sees the same card) and who pressed the send buttons, when.
+    viewer: staff.isAcademic ? { academic: true, name: staff.name } : { academic: false }, presses: await pressesOf(db, schoolId),
     families: { total: fam.size, sent: smsFamilies.size, toSendNow: familiesNew },
     delivery, // family SMS: delivered / failed / not known yet (from SwalaSMS reports or "Angalia kama zimefika")
     teachersToSendNow: teachersReady.size,

@@ -71,7 +71,7 @@
 
   function render() {
     const el = document.getElementById('kaziCard'); if (!el) return;
-    if (!data || !data.round) { el.innerHTML = '<h2><i class="fas fa-book-open" style="color:#1d4291"></i> Kazi ya likizo</h2><div class="muted">Hakuna kazi zilizopakiwa bado.</div><div id="kzBanks"></div><div class="kz-bad" id="kzErr" hidden></div>'; paintBanks(); return; }
+    if (!data || !data.round) { el.innerHTML = '<h2><i class="fas fa-book-open" style="color:#1d4291"></i> Kazi ya likizo</h2><div class="muted">Hakuna kazi zilizopakiwa bado.</div><div id="kzBanks"></div><div id="kzAcad"></div><div class="kz-bad" id="kzErr" hidden></div>'; paintBanks(); paintAcademic(); return; }
     const d = data; const st = d.settings;
     const real = d.papers.filter((p) => !p.test);
     const ready = real.filter((p) => p.status === 'approved' || p.released || p.noAnswer || p.noTeacher).length;
@@ -109,10 +109,11 @@ ${d.papers.map((p) => { const s = p.noAnswer && p.status === 'waiting' ? ['Mwali
 ${(d.failed || []).length ? `<div class="kz-bad"><b>SMS ${d.failed.length} zimeshindwa kutumwa.</b> <button class="kz-btn sm" data-act="retry" type="button">Jaribu tena hizi tu</button>
   <details data-keep="failed"${keepOpen.has('failed') ? ' open' : ''}><summary>Onyesha namba</summary><div class="kz-wrap"><table class="kz-tbl"><thead><tr><th>Simu</th><th>Kwa</th><th>Sababu</th></tr></thead><tbody>${d.failed.map((f) => `<tr><td>${esc(f.phone)}</td><td>${f.kind === 'family' ? 'Mzazi' : 'Mwalimu'}</td><td>${esc(f.why || 'haijulikani')}${f.retry ? ` <span class="muted">(jaribio ${f.retry + 1})</span>` : ''}</td></tr>`).join('')}</tbody></table></div></details></div>` : ''}
 <div id="kzBanks"></div>
-<details><summary>Kiungo cha familia (tafuta mtoto au namba)</summary><div class="muted">Kiungo cha familia kinadumu mwaka mzima, kwa kazi zote. Tafuta kwa jina la mtoto au namba ya simu. Mzazi akibadilisha namba: hamishia kiungo kwenye namba mpya; kiungo cha zamani kinafungwa, historia ya mtoto inabaki.</div>
+<div id="kzAcad"></div>
+${d.viewer && d.viewer.academic ? '' : `<details><summary>Kiungo cha familia (tafuta mtoto au namba)</summary><div class="muted">Kiungo cha familia kinadumu mwaka mzima, kwa kazi zote. Tafuta kwa jina la mtoto au namba ya simu. Mzazi akibadilisha namba: hamishia kiungo kwenye namba mpya; kiungo cha zamani kinafungwa, historia ya mtoto inabaki.</div>
   <div class="kz-btns"><input id="kzFamOld" placeholder="Jina la mtoto au namba ya simu" style="max-width:260px"><button class="kz-btn" data-act="famfind" type="button">Tafuta</button>
   <button class="kz-btn" data-act="famnophone" type="button">Watoto wasio na namba</button></div>
-  <div id="kzFam"></div></details>
+  <div id="kzFam"></div></details>`}
 <details><summary>Mipangilio</summary><div class="kz-set">
   <label>Siku ya kufungua<input type="date" id="kzOpen" value="${toDate(st.opensAt)}"></label>
   <label>Siku ya kufunga<input type="date" id="kzClose" value="${toDate(st.closesAt)}"></label>
@@ -126,7 +127,43 @@ ${(d.failed || []).length ? `<div class="kz-bad"><b>SMS ${d.failed.length} zimes
 <div class="kz-bad" id="kzErr" hidden></div>`;
     el.querySelectorAll('details[data-keep]').forEach((x) => x.addEventListener('toggle', () => { if (x.open) keepOpen.add(x.dataset.keep); else keepOpen.delete(x.dataset.keep); }));
     paintBanks();
+    paintAcademic();
     paintProgress();
+  }
+
+  // ---------------------------------------------------------------- the academic teacher (A6) and who pressed send
+  let acad = null; let acadAsked = false;
+  const when = (ms) => new Date(Number(ms)).toLocaleString('sw-TZ', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  function paintAcademic() {
+    const box = document.getElementById('kzAcad'); if (!box) return;
+    const v = (data && data.viewer) || {};
+    const presses = (data && data.presses) || [];
+    let html = v.academic ? `<div class="kz-warn">Unaona kadi hii kama <b>mwalimu wa taaluma</b>${v.name ? ' (' + esc(v.name) + ')' : ''}. Kila kitufe unachobonyeza kinaandikwa kwa jina lako.</div>` : '';
+    html += `<details data-keep="presses"${keepOpen.has('presses') ? ' open' : ''}><summary>Waliobonyeza vitufe vya kutuma (${presses.length})</summary>${presses.length ? '<div class="kz-wrap"><table class="kz-tbl"><thead><tr><th>Lini</th><th>Nani</th><th>Nini</th></tr></thead><tbody>' + presses.map((p) => `<tr><td>${esc(when(p.at))}</td><td>${esc(p.by)}</td><td>${esc(p.what)}</td></tr>`).join('') + '</tbody></table></div>' : '<div class="muted">Hakuna bado.</div>'}</details>`;
+    if (!v.academic) {
+      if (!acadAsked && typeof ctx.svc.kaziAcademic === 'function') { acadAsked = true; ctx.svc.kaziAcademic(ctx.schoolId).then((r) => { acad = r; paintAcademic(); }).catch(() => { acad = { error: true }; paintAcademic(); }); }
+      const people = (acad && acad.people) || [];
+      html += `<details data-keep="acad"${keepOpen.has('acad') ? ' open' : ''}><summary>Mwalimu wa taaluma (ukurasa wa academic.html)</summary>
+  <div class="muted">Mwalimu wa taaluma (teacherType "Academic Teacher" kwenye orodha ya walimu ya mwaka huu) anapata kiungo chake binafsi: anaona kadi hii na "Maendeleo ya watoto" kwenye academic.html, na anaweza kutuma SMS. SoMAp inakagua kila mara kama bado ni mwalimu wa taaluma.</div>
+  ${!acad ? '<div class="muted">Inapakia…</div>' : acad.error ? '<div class="kz-bad">Imeshindwa kupakia.</div>' : people.length ? '<div class="kz-wrap"><table class="kz-tbl"><thead><tr><th>Mwalimu</th><th>Simu</th><th>Kiungo</th></tr></thead><tbody>' + people.map((p) => `<tr><td>${esc(p.name)}</td><td>${p.hasPhone ? esc(p.phone) : '<span class="kz-flag">hana namba</span>'}</td><td>${p.sentAt ? 'kimetumwa ' + esc(when(p.sentAt)) + (p.views ? ' · amefungua mara ' + p.views : ' · hajafungua') : 'hakijatumwa'}</td></tr>`).join('') + '</tbody></table></div>' : '<div class="kz-warn">Hakuna mwalimu wa taaluma kwenye orodha ya walimu.</div>'}
+  ${acad && acad.example ? `<div class="kz-ex">${esc(acad.example)}</div>` : ''}
+  <div class="kz-btns"><button class="kz-btn" data-act="acadtest" type="button" ${people.length ? '' : 'disabled'}>Tuma jaribio (namba ya majaribio)</button><button class="kz-btn main" data-act="acadsend" type="button" ${people.some((p) => p.hasPhone && !p.sentAt) ? '' : 'disabled'}>Tuma kiungo kwa mwalimu wa taaluma</button></div></details>`;
+    }
+    box.innerHTML = html;
+    box.querySelectorAll('details[data-keep]').forEach((x) => x.addEventListener('toggle', () => { if (x.open) keepOpen.add(x.dataset.keep); else keepOpen.delete(x.dataset.keep); }));
+  }
+  async function acadAct(act, b) {
+    const test = act === 'acadtest';
+    const people = (acad && acad.people) || [];
+    const html = test ? '<p>SMS 1 kwa namba ya majaribio tu (JARIBIO). Kiungo chake kinaisha baada ya siku 7.</p>'
+      : `<p>SMS kwa: <b>${people.filter((p) => p.hasPhone && !p.sentAt).map((p) => esc(p.name)).join(', ')}</b>.</p><p>Mfano:</p><div class="kz-ex">${esc(acad.example)}</div>${data && data.night ? '<p class="kz-flag">Sasa ni usiku. Ni bora kusubiri asubuhi.</p>' : ''}`;
+    if (!(await confirmBox(test ? 'Tuma jaribio' : 'Tuma kiungo kwa mwalimu wa taaluma', html, 'Tuma sasa'))) return;
+    busy = true; b.disabled = true;
+    try {
+      const r = await ctx.svc.kaziAcademicSend(ctx.schoolId, test);
+      const e = document.getElementById('kzErr'); if (e) { e.hidden = false; e.className = 'kz-warn'; e.textContent = `Imetumwa: SMS ${r.sent ? r.sent.sent : 0}${r.sent && r.sent.failed ? ', zimeshindwa ' + r.sent.failed : ''}.`; }
+    } catch (err) { showErr(err && err.message || String(err)); }
+    finally { busy = false; b.disabled = false; acadAsked = false; acad = null; load(); }
   }
 
   // ---------------------------------------------------------------- Maswali ya mazoezi (practice question banks)
@@ -418,6 +455,7 @@ ${books.missing && books.missing.length ? `<div class="kz-set"><b>Masomo yasiyo 
     if (act === 'sample') return openOffice(b.dataset.id, 'pdf');
     if (act === 'review') return reviewLink(b);
     if (/^fam/.test(act)) return famAct(act, b);
+    if (act === 'acadtest' || act === 'acadsend') return acadAct(act, b);
     if (/^(b(send|pump|reload|look|open|close|save)|ron|roff)$/.test(act)) return bankAct(act, b);
     busy = true; b.disabled = true;
     try {

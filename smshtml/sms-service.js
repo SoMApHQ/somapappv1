@@ -82,7 +82,8 @@
     // Writes (POST) are never repeated here; sendAll has its own careful retry per chunk.
     const GET_TRIES = [{ timeout: 15000, pause: 0 }, { timeout: 20000, pause: 600 }, { timeout: 30000, pause: 1500 }];
     async function api(method, path, body) {
-      const headers = { 'content-type': 'application/json', authorization: 'Bearer ' + (await idToken()) };
+      // The academic teacher's private link (academic.html?ak=...) instead of a Google sign-in: the Worker checks it on every call.
+      const headers = opts.academicKey ? { 'content-type': 'application/json', 'x-kazi-academic': String(opts.academicKey) } : { 'content-type': 'application/json', authorization: 'Bearer ' + (await idToken()) };
       const tries = method === 'GET' ? GET_TRIES : [{ timeout: REQUEST_TIMEOUT_MS, pause: 0 }];
       let res;
       for (let i = 0; i < tries.length; i++) {
@@ -288,6 +289,9 @@
       kaziBanksOpen: (schoolId, bankId, open) => api('POST', '/kazi/banks/open', { schoolId, bankId, open: open !== false, confirm: true }),
       kaziBanksSettings: (schoolId, questions, more) => api('POST', '/kazi/banks/settings', { schoolId, questions, ...(more || {}) }),
       kaziBooks: (schoolId) => api('GET', '/kazi/books?' + q(schoolId)),
+      // The academic teacher's link (A6): who it is, and the director's press to send it (or a test copy).
+      kaziAcademic: (schoolId) => api('GET', '/kazi/academic?' + q(schoolId)),
+      kaziAcademicSend: (schoolId, test) => api('POST', '/kazi/academic/send', { schoolId, confirm: true, test: test === true }),
       // Maendeleo ya watoto (follow-up, school only): lists, one child, the limits.
       maendeleo: (schoolId) => api('GET', '/kazi/maendeleo?' + q(schoolId)),
       maendeleoChild: (schoolId, studentId) => api('GET', '/kazi/maendeleo/child?' + q(schoolId) + '&s=' + encodeURIComponent(studentId)),
