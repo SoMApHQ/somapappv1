@@ -67,7 +67,7 @@ export function createFirebaseReader(env, fetchImpl = fetch) {
     async get(path, opts = {}) {
       const cacheKey = `${opts.shallow ? 's:' : ''}${path}`;
       const hit = readCache.get(cacheKey);
-      if (hit && Date.now() - hit.at < READ_TTL_MS) return hit.value;
+      if (hit && !opts.fresh && Date.now() - hit.at < READ_TTL_MS) return hit.value;
       const token = await getAccessToken(env, fetchImpl);
       const url = `${base}/${encodePath(path)}.json${opts.shallow ? '?shallow=true' : ''}`;
       const res = await fetchImpl(url, { headers: { authorization: `Bearer ${token}` } });

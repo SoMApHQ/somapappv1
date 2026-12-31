@@ -15,7 +15,10 @@ import { _k } from './kazi.js';
 import { HttpError, json } from './http.js';
 import { sha256Hex } from './util.js';
 import marker from '../../shared/homework_marker.js';
+import { copyMap, copyState } from './bookfiles.js';
 
+/** A copy kept on the director's computer (VITABU) may be used only for a book listed at the first watch, while its file is unchanged. */
+export const legacyOk = (r, firstWatch) => !Number(r.is_test) && Number(r.first_seen) === firstWatch && Boolean(r.first_fp) && r.first_fp === r.file_fp;
 export const WORDS = { new: 'Kipya', changed: 'Kimebadilika', reading: 'Kinasomwa', ready: 'Tayari', removed: 'Kimeondolewa' };
 const WATCH_EVERY = 60 * 60 * 1000;      // the book list is read once an hour
 const CLAIM_MS = 12 * 60 * 60 * 1000;     // a book "being read" with no news for 12 hours goes back to the list
@@ -25,7 +28,9 @@ const slug = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').re
 export function fileFp(b) {
   return [b.driveFileId, b.asset_id, b.public_id, b.version, b.fileSize, b.replacedAt, b.word_drive_file_id, b.url].map((x) => String(x == null ? '' : x)).join('|');
 }
-const isGone = (b) => /^(archived|deleted)$/i.test(String((b && b.status) || 'active'));
+// A test book (upload page "majaribio"): archived in the book list so that no page shows it, but the reader reads it. Gone only when deleted.
+const isTestBook = (b) => Boolean(b && b.kaziTest === true);
+const isGone = (b) => (isTestBook(b) ? /^deleted$/i : /^(archived|deleted)$/i).test(String((b && b.status) || 'active'));
 const fileTypeOf = (b) => (b.primary_file_type || (/\.docx?(\?|$)/i.test(String(b.fileName || b.url || '')) ? 'docx' : 'pdf'));
 
 /** One pass of the book watch: compare the book list with what the Worker knows. Returns the changes. */
@@ -44,13 +49,13 @@ export async function watchBooks(env, fb, now, force) {
     const k = known.get(id);
     if (isGone(b)) {
       if (k && k.word !== 'removed') { stmts.push(db.prepare("UPDATE kazi_books SET word = 'removed', word_at = ?2, changed_at = ?2 WHERE book_id = ?1").bind(id, now)); out.removed++; }
-      else if (!k) stmts.push(db.prepare(`INSERT INTO kazi_books (book_id, title, cls, cls_raw, subject, subject_key, year, file_type, file_name, file_fp, word, word_at, first_seen)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'removed', ?11, ?11)`).bind(id, b.title || '', cls, b.class || '', subject, _k.subjectKey(subject), String(b.year || ''), fileTypeOf(b), b.fileName || '', fp, now));
+      else if (!k) stmts.push(db.prepare(`INSERT INTO kazi_books (book_id, title, cls, cls_raw, subject, subject_key, year, file_type, file_name, file_fp, word, word_at, first_seen, is_test, first_fp)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'removed', ?11, ?11, ?12, ?10)`).bind(id, b.title || '', cls, b.class || '', subject, _k.subjectKey(subject), String(b.year || ''), fileTypeOf(b), b.fileName || '', fp, now, isTestBook(b) ? 1 : 0));
       continue;
     }
     if (!k) {
-      stmts.push(db.prepare(`INSERT INTO kazi_books (book_id, title, cls, cls_raw, subject, subject_key, year, file_type, file_name, file_fp, word, word_at, first_seen)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'new', ?11, ?11)`).bind(id, b.title || '', cls, b.class || '', subject, _k.subjectKey(subject), String(b.year || ''), fileTypeOf(b), b.fileName || '', fp, now));
+      stmts.push(db.prepare(`INSERT INTO kazi_books (book_id, title, cls, cls_raw, subject, subject_key, year, file_type, file_name, file_fp, word, word_at, first_seen, is_test, first_fp)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'new', ?11, ?11, ?12, ?10)`).bind(id, b.title || '', cls, b.class || '', subject, _k.subjectKey(subject), String(b.year || ''), fileTypeOf(b), b.fileName || '', fp, now, isTestBook(b) ? 1 : 0));
       out.new++; continue;
     }
     const moved = k.cls !== cls || k.subject_key !== _k.subjectKey(subject);
@@ -82,7 +87,7 @@ export async function watchBooks(env, fb, now, force) {
 }
 
 // ------------------------------------------------------------------ the reader
-async function readerAuth(request, env) {
+export async function readerAuth(request, env) {
   const want = String(env.KAZI_READER_TOKEN || '');
   const got = String(request.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
   if (want.length < 24 || got.length !== want.length) throw new HttpError(401, 'READER_ONLY', 'Hapana.', 'Reader token required.');
@@ -141,7 +146,10 @@ export async function readerNext(request, env, fb) {
   // The file's address is read now (never kept in D1); the reader downloads it to the private folder only.
   let file = {};
   if (fb) { const f = (await fb.get(`books/${b.book_id}`).catch(() => null)) || {}; file = { url: f.driveDownloadLink || f.url || '', viewUrl: f.driveWebViewLink || '', fileName: f.fileName || '', fileSize: f.fileSize || null }; }
-  return json({ ok: true, book: { bookId: b.book_id, title: b.title, cls: b.cls, classOnBook: b.cls_raw, subject: b.subject, year: b.year, fileType: b.file_type, word: b.word === 'reading' ? 'reading' : b.word,
+  const all = results || [];
+  const firstWatch = Math.min(...all.map((r) => Number(r.first_seen)));
+  const copy = await copyState(env, b.book_id, b.file_fp);
+  return json({ ok: true, book: { bookId: b.book_id, test: Number(b.is_test) === 1, privateCopy: copy === 'private', legacyCopy: legacyOk(b, firstWatch), title: b.title, cls: b.cls, classOnBook: b.cls_raw, subject: b.subject, year: b.year, fileType: b.file_type, word: b.word === 'reading' ? 'reading' : b.word,
     changed: Boolean(b.bank_id), bankId: b.bank_id || null, place: b.place || null, file,
     // Changes whenever the file is replaced (the reader then downloads it again).
     fileKey: (await sha256Hex(String(b.file_fp))).slice(0, 16) } });
@@ -255,7 +263,8 @@ export async function readerLoad(request, env, body) {
   let bankId = book.bank_id;
   if (!bankId && hash) { const twin = await db.prepare('SELECT bank_id FROM kazi_books WHERE content_hash = ?1 AND bank_id IS NOT NULL AND book_id != ?2 LIMIT 1').bind(hash, id).first(); if (twin) bankId = twin.bank_id; }
   if (!bankId) {
-    const base = `bank-${slug(book.cls)}-${slug(book.subject)}`;
+    // A test book's bank never reaches a teacher or a child (bank-test-...).
+    const base = `bank-${Number(book.is_test) ? 'test-' : ''}${slug(book.cls)}-${slug(book.subject)}`;
     const taken = await db.prepare('SELECT bank_id FROM kazi_books WHERE bank_id LIKE ?1').bind(`${base}%`).all();
     const used = new Set((taken.results || []).map((r) => r.bank_id));
     const exist = await db.prepare('SELECT id FROM kazi_banks WHERE id LIKE ?1 AND (book_id IS NULL OR book_id != ?2)').bind(`${base}%`, id).all();
@@ -288,8 +297,12 @@ export async function booksList(env, staff, fb) {
   _k.assertAdmin(staff);
   const db = env.DB; const now = _k.nowOf(env);
   if (fb) await watchBooks(env, fb, now, false).catch(() => null);
-  const { results } = await db.prepare('SELECT book_id, title, cls, cls_raw, subject, subject_key, year, file_type, word, word_at, bank_id, place, note FROM kazi_books ORDER BY cls, subject').all();
-  const books = (results || []).map((r) => ({ bookId: r.book_id, title: r.title, cls: r.cls, classOnBook: r.cls_raw, subject: r.subject, year: r.year, fileType: r.file_type,
+  const { results } = await db.prepare('SELECT book_id, title, cls, cls_raw, subject, subject_key, year, file_type, word, word_at, bank_id, place, note, is_test, file_fp, first_fp, first_seen FROM kazi_books ORDER BY cls, subject').all();
+  const firstWatch = Math.min(...(results || []).map((r) => Number(r.first_seen)));
+  const cm = await copyMap(env);
+  const copies = (results || []).map((r) => (cm.get(r.book_id) === r.file_fp ? 'private' : 'none'));
+  const books = (results || []).map((r, i) => ({ bookId: r.book_id, title: r.title, cls: r.cls, classOnBook: r.cls_raw, subject: r.subject, year: r.year, fileType: r.file_type,
+    test: Number(r.is_test) === 1, copy: copies[i] === 'private' ? 'private' : legacyOk(r, firstWatch) ? 'legacy' : 'none',
     word: r.word, label: WORDS[r.word] || r.word, at: Number(r.word_at), bankId: r.bank_id, place: r.place || null, note: r.note || null }))
     .sort((a, b) => _k.classRank(a.cls) - _k.classRank(b.cls) || String(a.subject).localeCompare(String(b.subject)));
   // Subjects each class is taught this year (from the teachers' class and subject lists) with no active book.
@@ -310,7 +323,7 @@ export async function booksList(env, staff, fb) {
           for (const sub of subs) { const k = `${cls}|${_k.subjectKey(sub)}`; if (!taught.has(k)) taught.set(k, { cls, subject: String(sub) }); }
         }
       }
-      const have = new Set(books.filter((b) => b.word !== 'removed').map((b) => `${b.cls}|${_k.subjectKey(b.subject)}`));
+      const have = new Set(books.filter((b) => b.word !== 'removed' && !b.test).map((b) => `${b.cls}|${_k.subjectKey(b.subject)}`));
       missing = [...taught.entries()].filter(([k]) => !have.has(k)).map(([, v]) => v).sort((a, b) => _k.classRank(a.cls) - _k.classRank(b.cls) || a.subject.localeCompare(b.subject));
     } catch (_) { missing = []; }
   }
@@ -321,8 +334,13 @@ export async function booksList(env, staff, fb) {
 
 /** The upload page: one word and its date per book (no names, no links). */
 export async function bookWords(env) {
-  const { results } = await env.DB.prepare('SELECT book_id, word, word_at FROM kazi_books').all();
+  const { results } = await env.DB.prepare('SELECT book_id, word, word_at, file_fp, first_fp, first_seen, is_test FROM kazi_books').all();
+  const firstWatch = Math.min(...(results || []).map((r) => Number(r.first_seen)));
+  const copies = await copyMap(env);
   const words = {};
-  for (const r of results || []) words[r.book_id] = { word: r.word, label: WORDS[r.word] || r.word, at: Number(r.word_at) };
+  for (const r of results || []) {
+    const copy = copies.get(r.book_id) === r.file_fp ? 'private' : legacyOk(r, firstWatch) ? 'legacy' : 'none';
+    words[r.book_id] = { word: r.word, label: WORDS[r.word] || r.word, at: Number(r.word_at), copy };
+  }
   return json({ ok: true, words }, 200, { 'cache-control': 'public, max-age=120' });
 }

@@ -785,3 +785,5 @@ ALTER TABLE kazi_bank_questions ADD COLUMN gone INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE kazi_bank_questions ADD COLUMN pending INTEGER NOT NULL DEFAULT 0;
 -- Practice: the kind (quiz | test | cat | exam) and the topics chosen.
 ALTER TABLE kazi_practice ADD COLUMN kind TEXT NOT NULL DEFAULT 'quiz';
+ALTER TABLE kazi_books ADD COLUMN is_test INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE kazi_books ADD COLUMN first_fp TEXT;

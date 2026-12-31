@@ -26,6 +26,8 @@ const DEFAULT_QUESTIONS = 10;
 const OPENING_TTL = 6 * 3600 * 1000;
 const RESUME_MS = 24 * 3600 * 1000;
 const BANK_RE = /^bank-[a-z0-9-]{3,70}$/;
+// A bank made from a test book (upload page "majaribio"): never sent to a teacher, never opened; only the director's test link sees it.
+export const isTestBank = (id) => /^bank-test-/.test(String(id || ''));
 const TOPIC_RE = /^(mix|t\d{2,3})$/;
 // Kinds of paper a child may choose. Lengths are settings (the quiz length is the old "questions per test" setting).
 export const KINDS = ['quiz', 'test', 'cat', 'exam'];
@@ -173,7 +175,7 @@ async function banksOf(db, schoolId, link, withArchived) {
   // A test family link (the director's test number) may try banks before the teacher's approval; real families only approved ones.
   const test = Number(link && link.is_test) === 1;
   const { results } = await db.prepare(`SELECT * FROM kazi_banks WHERE school_id = ?1 AND status != 'returned' AND (released_at IS NOT NULL OR ?2 = 1) AND (archived = 0 OR ?3 = 1)`).bind(schoolId, test ? 1 : 0, withArchived ? 1 : 0).all();
-  return results || [];
+  return (results || []).filter((b) => test || !isTestBank(b.id));
 }
 async function questionRows(db, schoolId, bankIds) {
   if (!bankIds.length) return [];
@@ -508,7 +510,7 @@ export async function banksAdmin(env, staff, url, fb) {
   ]);
   const rows = banks.length ? await questionRows(db, schoolId, banks.map((b) => b.id)) : [];
   const teachersReady = new Map();
-  for (const b of banks) if (b.status === 'draft') for (const t of JSON.parse(b.teacher_ids || '[]')) if (t.phone) teachersReady.set(t.id, t);
+  for (const b of banks) if (b.status === 'draft' && !isTestBank(b.id)) for (const t of JSON.parse(b.teacher_ids || '[]')) if (t.phone) teachersReady.set(t.id, t);
   const y = eatYear(now);
   return {
     ok: true, now, night: _k.isNight(now), settings: { questions: questionsOf(st), lengths: { test: lengthOf(st, 'test'), cat: lengthOf(st, 'cat') }, exam: Object.fromEntries(['Baby Class', 'Middle Class', 'Pre Unit Class', 'Class 1', 'Class 2', 'Class 3', 'Class 4', 'Class 5', 'Class 6', 'Class 7'].map((c) => [c, lengthOf(st, 'exam', c)])), autoBooks: Boolean(st.autoBooks), opening: (st.openings[y] && st.openings[y].day) || null, year: y },
@@ -539,7 +541,7 @@ export async function banksSend(env, staff, body, fb) {
 /** Every bank waiting for its teacher: one SMS per teacher for all of them (the director's press, or the switch "Vitabu vipya vijiendeshe"). */
 async function sendBanksFor(env, schoolId, fb, now) {
   const db = env.DB;
-  const banks = (await allBanks(db, schoolId)).filter((b) => !Number(b.archived));
+  const banks = (await allBanks(db, schoolId)).filter((b) => !Number(b.archived) && !isTestBank(b.id));
   await refreshBankTeachers(env, fb, schoolId, banks, now).catch(() => null);
   const ready = banks.filter((b) => b.status === 'draft');
   const teachers = new Map();
@@ -570,6 +572,7 @@ export async function banksOpen(env, staff, body) {
   const db = env.DB; const schoolId = staff.schoolId; const now = _k.nowOf(env);
   const b = (await allBanks(db, schoolId)).find((x) => x.id === _k.s(body.bankId, 80));
   if (!b) throw new HttpError(404, 'NO_BANK', 'Maswali hayo hayapo.', 'Bank not found.');
+  if (isTestBank(b.id) && body.open !== false) throw new HttpError(409, 'TEST_BANK', 'Haya ni maswali ya majaribio: hayafunguliwi kwa watoto.', 'A test bank never opens to children.');
   if (body.open === false) {
     await db.prepare('UPDATE kazi_banks SET released_at = NULL, released_by = NULL, updated_at = ?3 WHERE school_id = ?1 AND id = ?2').bind(schoolId, b.id, now).run();
     return { ok: true, open: false };
@@ -648,12 +651,12 @@ export async function runBanks(env, now) {
       const bst = await _k.settingsOf(db, sid, BANK_ROUND);
       if (bst.stopped) continue;
       if (!_k.isNight(now)) {
-        const waiting = await db.prepare("SELECT COUNT(*) AS n FROM kazi_banks WHERE school_id = ?1 AND status = 'draft' AND archived = 0").bind(sid).first();
+        const waiting = await db.prepare("SELECT COUNT(*) AS n FROM kazi_banks WHERE school_id = ?1 AND status = 'draft' AND archived = 0 AND id NOT LIKE 'bank-test-%'").bind(sid).first();
         // At most once an hour (a bank with no teacher stays for the director).
         if (Number(waiting.n) && now - Number(st.autoTried || 0) >= _k.HOUR) {
           st.autoTried = now; await saveSettingsRow(db, sid, st, 'auto:books', now); const r = await sendBanksFor(env, sid, env.FIREBASE_SERVICE_ACCOUNT ? createFirebaseReader(env) : null, now); out.autoSent = (out.autoSent || 0) + r.banks; }
       }
-      const r = await db.prepare("UPDATE kazi_banks SET released_at = ?2, released_by = 'auto:no_answer', updated_at = ?2 WHERE school_id = ?1 AND status = 'waiting' AND no_answer = 1 AND released_at IS NULL AND archived = 0").bind(sid, now).run();
+      const r = await db.prepare("UPDATE kazi_banks SET released_at = ?2, released_by = 'auto:no_answer', updated_at = ?2 WHERE school_id = ?1 AND status = 'waiting' AND no_answer = 1 AND released_at IS NULL AND archived = 0 AND id NOT LIKE 'bank-test-%'").bind(sid, now).run();
       out.autoOpened = (out.autoOpened || 0) + Number((r.meta && r.meta.changes) || 0);
     } catch (_) { /* next time */ }
   }

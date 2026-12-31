@@ -253,3 +253,74 @@ test('the reader: its run log and switch in the card; a book it cannot open wait
   card = await admin(w, 'GET', `/kazi/books?school=${SOC}`);
   assert.equal(card.data.books.find((b) => b.bookId === first).note, null);
 });
+
+// ------------------------------------------------------------ private copies and test books
+import { createHash } from 'node:crypto';
+import { PART } from '../src/bookfiles.js';
+async function sendCopy(w, bookId, bytes) {
+  const sha = createHash('sha256').update(bytes).digest('hex');
+  const s = await admin(w, 'POST', '/kazi/bookfile/start', { bookId, sha256: sha, size: bytes.length, name: 'made-up.pdf', mime: 'application/pdf' });
+  if (s.status !== 200) return s;
+  for (let i = 0; i < s.data.parts; i++) {
+    const res = await worker.fetch(new Request(`https://w.test/kazi/bookfile/part?bookId=${bookId}&sha=${sha}&i=${i}&school=${SOC}`, { method: 'POST', headers: { authorization: `Bearer ${await w.token(ADMIN)}` }, body: bytes.subarray(i * PART, (i + 1) * PART) }), w.env);
+    if (res.status !== 200) return { status: res.status, data: await res.json() };
+  }
+  return admin(w, 'POST', '/kazi/bookfile/done', { bookId, sha256: sha });
+}
+
+test('the reader gets the right file: a private copy for a new book; an old copy or another file is never used', async () => {
+  const { w, setBook } = await world();
+  setBook('OLD1', BOOK({ subject: 'English', driveFileId: 'F9' }));
+  await watch(w); // the first watch: OLD1 is a book listed today
+  w.env.KAZI_NOW = at('2027-01-06T10:00:00');
+  const big = new Uint8Array(PART * 2 + 1234).map((_, i) => (i * 7) % 251);
+  setBook('NEW1', BOOK({ fileSize: big.length, driveFileId: 'N1' }));
+  await watch(w);
+  let card = await admin(w, 'GET', `/kazi/books?school=${SOC}`);
+  const word = (id) => card.data.books.find((b) => b.bookId === id);
+  assert.equal(word('OLD1').copy, 'legacy', 'a book listed at the first watch may use the VITABU copy');
+  assert.equal(word('NEW1').copy, 'none');
+  // A wrong file (other size) is refused.
+  const wrong = await sendCopy(w, 'NEW1', big.subarray(0, 1000)); assert.equal(wrong.status, 409, JSON.stringify(wrong.data));
+  // The right file: the reader gets exactly it, and only with its token.
+  assert.equal((await sendCopy(w, 'NEW1', big)).status, 200);
+  card = await admin(w, 'GET', `/kazi/books?school=${SOC}`);
+  assert.equal(word('NEW1').copy, 'private');
+  assert.equal((await pub(w, 'GET', '/kazi/reader/file?bookId=NEW1')).status, 401);
+  let f = await worker.fetch(new Request('https://w.test/kazi/reader/file?bookId=NEW1', { headers: { authorization: `Bearer ${TOKEN}` } }), w.env);
+  assert.equal(f.status, 200);
+  assert.deepEqual(new Uint8Array(await f.arrayBuffer()), big);
+  // The book gets a new file: the old copy is never given; the reader is told there is no copy.
+  setBook('NEW1', BOOK({ fileSize: big.length, driveFileId: 'N2', version: 2 }));
+  setBook('OLD1', BOOK({ subject: 'English', driveFileId: 'F9b' }));
+  await watch(w);
+  f = await worker.fetch(new Request('https://w.test/kazi/reader/file?bookId=NEW1', { headers: { authorization: `Bearer ${TOKEN}` } }), w.env);
+  assert.equal(f.status, 409);
+  card = await admin(w, 'GET', `/kazi/books?school=${SOC}`);
+  assert.equal(word('NEW1').copy, 'none');
+  assert.equal(word('OLD1').copy, 'none', 'a changed old book may no longer use the VITABU copy');
+  const n = await reader(w, 'GET', '/kazi/reader/next');
+  assert.equal(n.data.book.privateCopy, false); assert.equal(n.data.book.legacyCopy, false);
+});
+
+test('a test book (majaribio): hidden from every page, read by the reader, never sent to a teacher or opened to a child', async () => {
+  const { w, setBook } = await world();
+  setBook('TST1', BOOK({ status: 'archived', kaziTest: true }));
+  await watch(w);
+  const n = await reader(w, 'GET', '/kazi/reader/next');
+  assert.equal(n.data.book.bookId, 'TST1'); assert.equal(n.data.book.test, true);
+  const r = await reader(w, 'POST', '/kazi/reader/load', { bookId: 'TST1', contentHash: 'T', bank: V1() });
+  assert.equal(r.data.bankId, 'bank-test-class-3-science');
+  const card = await admin(w, 'GET', `/kazi/books?school=${SOC}`);
+  assert.deepEqual(card.data.missing.map((m) => m.subject).sort(), ['Kiswahili', 'Science'], 'a test book does not count as the class book');
+  const banks = await admin(w, 'GET', `/kazi/banks?school=${SOC}`);
+  assert.equal(banks.data.teachersToSendNow, 0);
+  assert.equal((await admin(w, 'POST', '/kazi/banks/send', { confirm: true })).data.queued, 0);
+  assert.equal((await admin(w, 'POST', '/kazi/banks/open', { confirm: true, bankId: 'bank-test-class-3-science' })).status, 409);
+  w.env.DB.sqlite.prepare("UPDATE kazi_banks SET released_at = 1, status = 'approved'").run();
+  assert.equal((await fam(w)).data.children.length, 0, 'no child sees it, even if it were opened by mistake');
+  // Deleted: removed.
+  setBook('TST1', BOOK({ status: 'deleted', kaziTest: true }));
+  await watch(w);
+  assert.equal((await pub(w, 'GET', '/kazi/bookwords')).data.words.TST1.label, 'Kimeondolewa');
+});

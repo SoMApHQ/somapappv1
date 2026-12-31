@@ -51,6 +51,7 @@ import { decideJob, listJobs, runRatiba, saveSettings as saveRatibaSettings } fr
 import { auditRefs, listSnapshots, assignReceipt, cleanupStatement, createStatementLinks, getReceipt, getStatement, noteStatement, pendingSubmissions, refStatus, reserveRef, runStatement, saveSnapshots, submissionDecided, submissionsQueued, submitPayment } from './statement.js';
 import { decideTeacher, editTeacher, getFamily, getPicture, getTeacher, kaziAdmin, kaziOfficeLink, kaziPumpStaff, kaziSend, kaziRetry, kaziFamilyLink, kaziSettings, kaziStudent, kaziTest, markTeacher, runKazi, saveFamily, sendFamily } from './kazi.js';
 import { banksAdmin, banksOpen, banksSend, banksSettings, getPractice, sendPractice, startPractice } from './practice.js';
+import { fileDone, filePart, fileStart, readerFile } from './bookfiles.js';
 import { booksList, bookWords, readerFail, readerLoad, readerNext, readerPlace, readerRun, readerSwitch, readerTwin, watchBooks } from './books.js';
 import { choosePlan, cleanupPlan, createPlanLinks, getPlan, notePlan, planAdmin, planDecided, planQueued, runPlan } from './plan.js';
 
@@ -153,6 +154,7 @@ export async function handle(request, env, ctx) {
   if (method === 'POST' && path === '/kazi/c/practice/start') return startPractice(request, env, ctx, await readJson(request));
   if (method === 'POST' && path === '/kazi/c/practice/send') return sendPractice(request, env, ctx, await readJson(request));
   // The book reader (a scheduled run on the director's computer, its own token; it cannot send SMS or change Firebase).
+  if (method === 'GET' && path === '/kazi/reader/file') return readerFile(request, env);
   if (method === 'GET' && path === '/kazi/reader/next') return readerNext(request, env, createFirebaseReader(env));
   if (method === 'POST' && path === '/kazi/reader/place') return readerPlace(request, env, await readJson(request));
   if (method === 'POST' && path === '/kazi/reader/fail') return readerFail(request, env, await readJson(request));
@@ -165,7 +167,7 @@ export async function handle(request, env, ctx) {
 
   const claims = await verifyIdToken(bearerToken(request), env);
   const fb = createFirebaseReader(env);
-  const rawUpload = path === '/reports/create' || path === '/certs/create';
+  const rawUpload = path === '/reports/create' || path === '/certs/create' || path === '/kazi/bookfile/part';
   const body = method === 'POST' && !rawUpload ? await readJson(request) : {}; // uploads carry raw PDF bytes
   const schoolId = String(body.schoolId || url.searchParams.get('school') || '').trim();
 
@@ -230,6 +232,10 @@ export async function handle(request, env, ctx) {
   if (method === 'POST' && path === '/kazi/office-link') return json(await kaziOfficeLink(env, staff, body));
   if (method === 'GET' && path === '/kazi/banks') return json(await banksAdmin(env, staff, url, fb));
   if (method === 'GET' && path === '/kazi/books') return json(await booksList(env, staff, fb));
+  // The private copy of a book for the reader (upload page, right after it saved the book).
+  if (method === 'POST' && path === '/kazi/bookfile/start') return json(await fileStart(env, staff, body, fb));
+  if (method === 'POST' && path === '/kazi/bookfile/part') { const bytes = new Uint8Array(await request.arrayBuffer()); return json(await filePart(env, staff, url, bytes)); }
+  if (method === 'POST' && path === '/kazi/bookfile/done') return json(await fileDone(env, staff, body, fb));
   if (method === 'POST' && path === '/kazi/books/reader') return json(await readerSwitch(env, staff, body));
   if (method === 'POST' && path === '/kazi/banks/send') return json(await banksSend(env, staff, body, fb));
   if (method === 'POST' && path === '/kazi/banks/open') return json(await banksOpen(env, staff, body));

@@ -183,13 +183,13 @@ ${b.banks.map((x) => { const s = x.noAnswer && x.status === 'waiting' ? ['Mwalim
     const n = (w) => live.filter((x) => x.word === w).length;
     const when = (t) => new Date(t).toLocaleDateString('sw-TZ', { day: 'numeric', month: 'short', year: 'numeric' });
     return `<details class="kz-box" data-keep="books"${keepOpen.has('books') ? ' open' : ''}><summary>Vitabu: <b>${live.length}</b> · Tayari <b>${n('ready')}</b> · Kipya <b>${n('new')}</b> · Kinasomwa <b>${n('reading')}</b> · Kimebadilika <b>${n('changed')}</b></summary>
-<div class="muted">Kila kitabu kinachopakiwa kinasomwa na kupata maswali yenyewe (usiku na mchana). Neno moja na tarehe yake.</div>
+<div class="muted">Kila kitabu kinachopakiwa kinasomwa na kupata maswali yenyewe: kompyuta ya msomaji ikiwa imewashwa, inaangalia kila saa (na dakika chache baada ya kuwashwa). Neno moja na tarehe yake.</div>
 ${(() => { const rd = books.reader || {}; const last = (rd.runs || [])[0];
   return `<div class="kz-facts"><span class="kz-fact">Msomaji wa vitabu: <b>${rd.off ? 'AMEZIMWA' : 'ANAFANYA KAZI'}</b></span><span class="kz-fact">Mara ya mwisho: <b>${last ? esc(when(last.at) + ' ' + new Date(last.at).toLocaleTimeString('sw-TZ', { hour: '2-digit', minute: '2-digit' })) : 'bado'}</b>${last ? ' · ' + esc(last.result) + (last.book ? ' (' + esc(last.book) + ')' : '') : ''}</span></div>
 ${rd.canSwitch ? `<div class="kz-btns"><button class="kz-btn" data-act="${rd.off ? 'ron' : 'roff'}" type="button">${rd.off ? 'Washa msomaji' : 'Zima msomaji'}</button></div>` : ''}`; })()}
 <div class="kz-wrap"><table class="kz-tbl"><thead><tr><th>Darasa · Somo</th><th>Kitabu</th><th>Hali</th></tr></thead><tbody>
-${books.books.map((x) => `<tr><td><b>${esc(x.cls || x.classOnBook || '?')}</b> · ${esc(x.subject)}</td><td>${esc(x.title)}<div class="muted">${esc(String(x.fileType || '').toUpperCase())} ${esc(x.year || '')}</div></td>
-<td><span class="kz-chip ${WORD_CHIP[x.word] || ''}">${esc(x.label)}</span><div class="muted">${esc(when(x.at))}${x.word === 'reading' && x.place ? ' · ' + esc(x.place) : ''}</div>${x.note ? `<div class="kz-flag">${esc(x.note)}</div>` : ''}</td></tr>`).join('')}
+${books.books.map((x) => `<tr><td><b>${esc(x.cls || x.classOnBook || '?')}</b> · ${esc(x.subject)}${x.test ? ' <span class="kz-chip warn">Majaribio</span>' : ''}</td><td>${esc(x.title)}<div class="muted">${esc(String(x.fileType || '').toUpperCase())} ${esc(x.year || '')}</div></td>
+<td><span class="kz-chip ${WORD_CHIP[x.word] || ''}">${esc(x.label)}</span><div class="muted">${esc(when(x.at))}${x.word === 'reading' && x.place ? ' · ' + esc(x.place) : ''}</div>${x.note ? `<div class="kz-flag">${esc(x.note)}</div>` : (x.copy === 'none' && x.word !== 'ready' && x.word !== 'removed' ? '<div class="muted">Nakala ya msomaji haipo bado</div>' : '')}</td></tr>`).join('')}
 </tbody></table></div>
 ${books.missing && books.missing.length ? `<div class="kz-set"><b>Masomo yasiyo na kitabu</b><div class="muted">${books.missing.map((m) => esc(m.cls + ': ' + m.subject)).join(' · ')}</div><a class="kz-btn" href="${esc(books.uploadUrl)}" target="_blank" rel="noopener">Pakia kitabu</a></div>` : ''}
 </details>`;
