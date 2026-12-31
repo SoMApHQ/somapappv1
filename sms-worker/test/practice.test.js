@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker from '../src/index.js';
 import { _resetSenderCacheForTests } from '../src/send.js';
-import { pickQuestions, practiceClasses, sameQuestion } from '../src/practice.js';
+import { pickQuestions, placesOf, practiceClasses, sameQuestion } from '../src/practice.js';
 import { runKazi } from '../src/kazi.js';
 import { bankSql } from '../tools/kazi_bank_load.mjs';
 import { call, makeWorld } from './helpers.js';
@@ -264,4 +264,13 @@ test('no answer from the teacher: second SMS (never at night), then the office m
   w.rtdb.users['teacher_socrates@example_com'] = { role: 'teacher', schoolId: '' };
   const t = await call(worker, w, 'GET', '/kazi/banks?school=' + SOC, { email: 'teacher.socrates@example.com' });
   assert.equal(t.status, 403);
+});
+
+test('the same place in the book is the same question, even when worded differently', () => {
+  assert.deepEqual(placesOf('Book.docx, Chapter 1 End of Chapter Exercise Section C, page 15'), [{ at: 'ch1-c', q: null }]);
+  assert.deepEqual(placesOf('Book.docx, Annex Exam Paper 4, Section E (Diagram 4), page 76'), [{ at: 'ax4-e', q: 4 }]);
+  const s = (src) => ({ fp: Math.random() + '', tok: new Set(), ans: '', places: placesOf(src) });
+  assert.equal(sameQuestion(s('Chapter 1 End of Chapter Exercise Section C, page 15'), s('Chapter 1 End of Chapter Exercise Section C, Q22')), true, 'a whole section');
+  assert.equal(sameQuestion(s('Chapter 5 End of Chapter Exercise Section F, Q41'), s('Chapter 5 End of Chapter Exercise Section F, Q43')), false, 'another question number');
+  assert.equal(sameQuestion(s('Chapter 2 End of Chapter Exercise Section C'), s('Chapter 4 End of Chapter Exercise Section C')), false, 'another chapter');
 });

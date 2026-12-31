@@ -90,13 +90,31 @@ function rightText(i) {
   if (i.type === 'parts') return (i.parts || []).map(rightText).join('|');
   return norm((i.accept || [])[0]);
 }
+/**
+ * Where in the book a question comes from, read from its source: "Chapter 1 End of Chapter Exercise Section C, Q4" -> ch1-c (q 4);
+ * "Annex Exam Paper 4, Section E (Diagram 4)" -> ax4-e (q 4). A paper question and a bank question from the same place are the same
+ * question even when worded differently (a matching list cut another way, a diagram, a passage).
+ */
+export function placesOf(source) {
+  const t = String(source || '').toLowerCase();
+  const out = [];
+  for (const m of t.matchAll(/chapter\s+(\d+)\s+end of chapter exercise,?\s+section\s+([a-g])\b([^;]*)/g)) {
+    const q = /\bq\s*(\d+)/.exec(m[3] || ''); out.push({ at: `ch${m[1]}-${m[2]}`, q: q ? Number(q[1]) : null });
+  }
+  for (const m of t.matchAll(/annex exam paper\s+(\d+),?\s+section\s+([a-e])\b([^;]*)/g)) {
+    const q = /diagram\s+(\d+)|\bq\s*(\d+)/.exec(m[3] || ''); out.push({ at: `ax${m[1]}-${m[2]}`, q: q ? Number(q[1] || q[2]) : null });
+  }
+  return out;
+}
 function sigOf(q) {
   const opts = ((q.input && q.input.options) || []).map((o) => norm(o.text)).sort().join('|');
-  return { fp: `${norm(q.text)}#${opts}`, tok: tokens(`${q.text} ${q.passage || ''}`), ans: rightText(q.input) };
+  return { fp: `${norm(q.text)}#${opts}`, tok: tokens(`${q.text} ${q.passage || ''}`), ans: rightText(q.input), places: placesOf(q.source) };
 }
 /** The same question, or nearly (a few words changed, same right answer): a bank question must not show while it is homework. */
 export function sameQuestion(a, b) {
   if (a.fp === b.fp) return true;
+  // The same place in the book (a whole section when one side names no question number).
+  if ((a.places || []).some((x) => (b.places || []).some((y) => x.at === y.at && (x.q == null || y.q == null || x.q === y.q)))) return true;
   // Other numbers make another question (Add 23 + 45 is not Add 34 + 12).
   const nums = (x) => [...x.tok].filter((w) => /^\d+$/.test(w)).sort().join(',');
   if (nums(a) !== nums(b)) return false;
