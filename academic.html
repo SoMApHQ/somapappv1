@@ -252,6 +252,15 @@
       display: flex;
       align-items: center;
     }
+    /* Kazi + Maendeleo cards (A6): the look of the Mawasiliano cards */
+    #kaziDesk{--card:#fff;--line:#e3e7ef;--muted:#667085;margin-bottom:24px;display:grid;gap:16px}
+    #kaziDesk[hidden]{display:none}
+    #kaziDesk .card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px;box-shadow:0 8px 24px rgba(15,23,42,.06);overflow-x:auto}
+    #kaziDesk h2{font-size:1.15rem;font-weight:700}
+    #kaziDesk .muted{color:var(--muted)}
+    #kaziDesk .btn{border:1px solid var(--line);border-radius:10px;padding:6px 12px;background:#fff}
+    #kaziDesk .alert.warn{background:#fff7e6;border-radius:10px;padding:8px 10px}
+    #kaziDesk input,#kaziDesk select{border:1px solid var(--line);border-radius:8px;padding:4px 8px}
   </style>
 </head>
 <body class="text-slate-800">
@@ -280,6 +289,11 @@
   </header>
 
   <main class="max-w-7xl mx-auto px-4 py-6">
+    <!-- Kazi ya likizo + Maendeleo ya watoto (A6): the academic teacher (private link) or the school admin. js/academic-kazi.js -->
+    <section id="kaziDesk" hidden>
+      <div class="card" id="kaziCard" hidden></div>
+      <div class="card" id="mdCard" hidden></div>
+    </section>
     <section class="hero-shell rounded-[30px] px-6 py-8 lg:px-8 mb-6">
       <div class="relative z-10 grid gap-6 lg:grid-cols-[1.25fr_.95fr]">
         <div class="text-white">
@@ -530,6 +544,11 @@
     </div>
   </div>
 
+  <script src="shared/sms_core.js"></script>
+  <script src="smshtml/sms-service.js?v=20270101e"></script>
+  <script src="smshtml/kazi-card.js?v=20270101f"></script>
+  <script src="smshtml/maendeleo-card.js?v=20270101a"></script>
+  <script src="js/academic-kazi.js?v=20270101a"></script>
   <script src="js/academic-transfer.js?v=20260218b"></script>
   <script>
     /* ---------- CONFIG ---------- */
@@ -1834,8 +1853,15 @@
     }
 
     /* ---------- Authentication and class lock ---------- */
+    // The academic teacher's private link (A6): the Kazi cards work without the Google sign-in.
+    if (window.SomapAcademicKazi && SomapAcademicKazi.hasKey()) SomapAcademicKazi.mountWithKey();
     firebase.auth().onAuthStateChanged(user => {
       if (!user) {
+        if (window.SomapAcademicKazi && SomapAcademicKazi.hasKey()) {
+          // Only the cards: the rest of this page needs the school sign-in.
+          document.querySelectorAll('main > section:not(#kaziDesk)').forEach((s) => { s.hidden = true; s.style.display = 'none'; });
+          return;
+        }
         window.location.href = 'index.html';
         return;
       }
@@ -1852,6 +1878,8 @@
         }
         // Parse class from email or use Firebase user data (teachers get locked to class; admin/head can pick any)
         const role = String(ud.role || '').toLowerCase();
+        // A school admin signed in with Google also sees the Kazi cards here (the Worker checks the role).
+        if (role === 'admin' && window.SomapAcademicKazi && !SomapAcademicKazi.hasKey()) SomapAcademicKazi.mountForAdmin();
         const isTeacherOnly = role === 'teacher';
         const derivedClass = parseClassFromEmail(user.email) || ud.class || ud.classLevel || '';
         state.assignedClass = SomapSub().canonClass ? SomapSub().canonClass(derivedClass) : derivedClass;

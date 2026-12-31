@@ -50,6 +50,7 @@ import { handleFomu, runFomu } from './fomu.js';
 import { decideJob, listJobs, runRatiba, saveSettings as saveRatibaSettings } from './ratiba.js';
 import { auditRefs, listSnapshots, assignReceipt, cleanupStatement, createStatementLinks, getReceipt, getStatement, noteStatement, pendingSubmissions, refStatus, reserveRef, runStatement, saveSnapshots, submissionDecided, submissionsQueued, submitPayment } from './statement.js';
 import { decideTeacher, editTeacher, getFamily, getPicture, getTeacher, kaziAdmin, kaziOfficeLink, kaziPumpStaff, kaziSend, kaziRetry, kaziFamilyLink, kaziSettings, kaziStudent, kaziTest, markTeacher, runKazi, saveFamily, sendFamily } from './kazi.js';
+import { academicLinks, academicPath, academicSend, academicStaff, logPress } from './academic.js';
 import { maendeleoAdmin, maendeleoChild, maendeleoSettings, teacherPupil } from './maendeleo.js';
 import { banksAdmin, banksOpen, banksSend, banksSettings, getPractice, schemeTeacher, sendPractice, startPractice } from './practice.js';
 import { fileDone, filePart, fileStart, readerFile } from './bookfiles.js';
@@ -168,7 +169,10 @@ export async function handle(request, env, ctx) {
   if (method === 'GET' && path === '/kazi/bookwords') return bookWords(env);
   if (method === 'GET' && path === '/r') return getReport(request, env, (key, t) => findCertForView(env, key, t)); // public: one PDF per key, no login
 
-  const claims = await verifyIdToken(bearerToken(request), env);
+  // The academic teacher's private link (academic.html?ak=...): checked on every call, Kazi routes only.
+  const ak = String(request.headers.get('x-kazi-academic') || '');
+  if (ak && (path.startsWith('/hq/') || !academicPath(method, path))) throw new HttpError(403, 'NOT_ALLOWED', 'Huna ruhusa ya hili.', 'Not allowed with an academic link.');
+  const claims = ak ? null : await verifyIdToken(bearerToken(request), env);
   const fb = createFirebaseReader(env);
   const rawUpload = path === '/reports/create' || path === '/certs/create' || path === '/kazi/bookfile/part';
   const body = method === 'POST' && !rawUpload ? await readJson(request) : {}; // uploads carry raw PDF bytes
@@ -193,7 +197,9 @@ export async function handle(request, env, ctx) {
     throw new HttpError(404, 'NOT_FOUND', 'Haipo.', 'Not found.');
   }
 
-  const staff = await resolveStaff(claims, schoolId, env, fb);
+  const staff = ak ? await academicStaff(request, env, ctx, ak) : await resolveStaff(claims, schoolId, env, fb);
+  // Who pressed a send button, and when: written after the press worked, shown in the Kazi card.
+  const pressed = async (who, what, result) => { await logPress(env.DB, who.schoolId, who, what, Date.now()).catch(() => null); return json(result); };
   if (method === 'GET' && path === '/me') return json(await me(env, staff));
   if (!schoolId) throw new HttpError(400, 'NO_SCHOOL', 'Chagua shule kwanza.', 'schoolId is required.');
   if (method === 'POST' && path === '/campaigns/start') return json(await startCampaign(env, staff, body));
@@ -219,9 +225,9 @@ export async function handle(request, env, ctx) {
   // Kazi ya likizo card (school admin or HQ; checked inside).
   if (method === 'GET' && path === '/kazi/admin') return json(await kaziAdmin(env, staff, url, fb));
   if (method === 'POST' && path === '/kazi/settings') return json(await kaziSettings(env, staff, body));
-  if (method === 'POST' && path === '/kazi/send') return json(await kaziSend(env, staff, body, fb));
+  if (method === 'POST' && path === '/kazi/send') return pressed(staff, (body.who === 'teachers' ? 'Tuma kwa walimu' : 'Tuma kwa wazazi') + ' · ' + String(body.round || ''), await kaziSend(env, staff, body, fb));
   if (method === 'POST' && path === '/kazi/pump') return json(await kaziPumpStaff(env, staff, body));
-  if (method === 'POST' && path === '/kazi/retry') return json(await kaziRetry(env, staff, body));
+  if (method === 'POST' && path === '/kazi/retry') return pressed(staff, 'Jaribu tena · ' + String(body.round || ''), await kaziRetry(env, staff, body));
   if (method === 'POST' && path === '/sms/delivery/check') return json(await checkDelivery(env, staff, body));
   if (method === 'GET' && path === '/sms/unreached') return json(await unreached(env, staff, url));
   if (method === 'POST' && path === '/sms/resend') return json(await resend(env, staff, body));
@@ -230,10 +236,12 @@ export async function handle(request, env, ctx) {
   if (method === 'POST' && path === '/phone/change') return json(await changePhone(env, staff, body));
   if (method === 'GET' && path === '/phone/history') return json(await phoneHistory(env, staff, url));
   if (method === 'POST' && path === '/kazi/family') return json(await kaziFamilyLink(env, staff, body));
-  if (method === 'POST' && path === '/kazi/test') return json(await kaziTest(env, staff, body));
+  if (method === 'POST' && path === '/kazi/test') return pressed(staff, 'Jaribio (namba ya majaribio)', await kaziTest(env, staff, body));
   if (method === 'GET' && path === '/kazi/student') return json(await kaziStudent(env, staff, url));
   if (method === 'POST' && path === '/kazi/office-link') return json(await kaziOfficeLink(env, staff, body));
   if (method === 'GET' && path === '/kazi/banks') return json(await banksAdmin(env, staff, url, fb));
+  if (method === 'GET' && path === '/kazi/academic') return json(await academicLinks(env, staff, fb));
+  if (method === 'POST' && path === '/kazi/academic/send') return json(await academicSend(env, staff, body, fb));
   if (method === 'GET' && path === '/kazi/maendeleo') return json(await maendeleoAdmin(env, staff));
   if (method === 'GET' && path === '/kazi/maendeleo/child') return json(await maendeleoChild(env, staff, url));
   if (method === 'POST' && path === '/kazi/maendeleo/settings') return json(await maendeleoSettings(env, staff, body));
@@ -244,8 +252,8 @@ export async function handle(request, env, ctx) {
   if (method === 'POST' && path === '/kazi/bookfile/done') return json(await fileDone(env, staff, body, fb));
   if (method === 'POST' && path === '/kazi/books/reader') return json(await readerSwitch(env, staff, body));
   if (method === 'POST' && path === '/kazi/books/kind') return json(await bookKind(env, staff, body));
-  if (method === 'POST' && path === '/kazi/banks/send') return json(await banksSend(env, staff, body, fb));
-  if (method === 'POST' && path === '/kazi/banks/open') return json(await banksOpen(env, staff, body));
+  if (method === 'POST' && path === '/kazi/banks/send') return pressed(staff, 'Maswali ya mazoezi: Tuma kwa walimu', await banksSend(env, staff, body, fb));
+  if (method === 'POST' && path === '/kazi/banks/open') return pressed(staff, (body.open === false ? 'Funga' : 'Fungua kwa watoto') + ' · ' + String(body.bankId || ''), await banksOpen(env, staff, body));
   if (method === 'POST' && path === '/kazi/banks/settings') return json(await banksSettings(env, staff, body));
   if (method === 'POST' && path === '/s/snapshots') return json(await saveSnapshots(env, staff, body));
   if (method === 'GET' && path === '/s/snapshots') return json(await listSnapshots(env, staff, url));

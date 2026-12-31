@@ -360,7 +360,7 @@ export async function booksList(env, staff, fb) {
   }
   const rs = await readerState(db);
   return { ok: true, words: WORDS, books, missing, uploadUrl: 'https://somapv2i.com/Bookshtml/upload.html',
-    reader: { off: Boolean(rs.off), runs: rs.runs || [], canSwitch: Boolean(staff.isHq || staff.schoolId === SCHOOL) } };
+    reader: { off: Boolean(rs.off), runs: rs.runs || [], canSwitch: Boolean(!staff.isAcademic && (staff.isHq || staff.schoolId === SCHOOL)) } };
 }
 
 /** The upload page: one word and its date per book (no names, no links). */
