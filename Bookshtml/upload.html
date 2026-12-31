@@ -94,6 +94,7 @@
             <div style="width:220px">
               <label class="small">Subject</label>
               <select id="subjectSelect" class="w-full px-3 py-2 rounded-md border mt-1"></select>
+              <input id="subjectOther" class="w-full px-3 py-2 rounded-md border mt-1" placeholder="Write the subject" hidden>
             </div>
           </div>
 
@@ -304,6 +305,59 @@
       'Class 7': ['Math','English','Kiswahili','Science','Social Studies','Civics & Morals']
     };
 
+    // Subjects a class is taught that the list above lacks (Civics & Morals is taught in Class 3 to 5; Geography and History in Class 6 and 7).
+    const SUBJECTS_ALSO = {
+      'Class 3': ['Civics & Morals'], 'Class 4': ['Civics & Morals'], 'Class 5': ['Civics & Morals'],
+      'Class 6': ['Geography', 'History'], 'Class 7': ['Geography', 'History']
+    };
+    // From SoMAp's own data: subjects in the teachers' class lists (this year and last) and subjects of books already uploaded.
+    const SUBJECTS_FOUND = {};
+    const OTHER_SUBJECT = '__other__';
+    const subjectKeyOf = (s) => String(s || '').toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]+/g, '');
+    const classKeyOf = (c) => String(c || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+    function addFound(cls, subject) {
+      const c = String(cls || '').trim(), s = String(subject || '').trim();
+      if (!c || !s || s.length > 60) return;
+      const k = Object.keys(SUBJECTS_BY_CLASS).find((x) => classKeyOf(x) === classKeyOf(c)) || c;
+      (SUBJECTS_FOUND[k] = SUBJECTS_FOUND[k] || []).push(s);
+    }
+    function subjectsOf(cls) {
+      const out = [], seen = new Set();
+      [].concat(SUBJECTS_BY_CLASS[cls] || [], SUBJECTS_ALSO[cls] || [], SUBJECTS_FOUND[cls] || []).forEach((s) => {
+        const k = subjectKeyOf(s); if (!k || seen.has(k)) return; seen.add(k); out.push(s);
+      });
+      return out.length ? out : ['Other'];
+    }
+    async function loadTaughtSubjects() {
+      try {
+        const y = new Date().getFullYear();
+        const [now, last, books] = await Promise.all([
+          firebase.database().ref('years/' + y + '/teachers_config').once('value'),
+          firebase.database().ref('years/' + (y - 1) + '/teachers_config').once('value'),
+          firebase.database().ref('books').once('value')
+        ]);
+        [now.val() || {}, last.val() || {}].forEach((cfg) => Object.values(cfg).forEach((tch) => {
+          if (!tch || tch.active === false) return;
+          Object.values(tch.classSubjectMappings || {}).forEach((r) => {
+            if (!r) return;
+            Object.values(r.subjects || {}).forEach((s) => addFound(r.class, s));
+            Object.values(r.streams || {}).forEach((st) => Object.values((st && st.subjects) || {}).forEach((s) => addFound(r.class, s)));
+          });
+        }));
+        Object.values(books.val() || {}).forEach((b) => { if (b && b.kaziTest !== true) addFound(b.class, b.subject); });
+        const keep = subjectSelect.value, typed = subjectOther.value;
+        populateSubjects();
+        if (keep) chooseSubject(keep === OTHER_SUBJECT ? typed : keep);
+      } catch (e) { /* the list above still works */ }
+    }
+    function chooseSubject(s) {
+      if (!s) return;
+      const hit = Array.from(subjectSelect.options).find((o) => subjectKeyOf(o.value) === subjectKeyOf(s) && o.value !== OTHER_SUBJECT);
+      if (hit) { subjectSelect.value = hit.value; subjectOther.hidden = true; return; }
+      subjectSelect.value = OTHER_SUBJECT; subjectOther.hidden = false; subjectOther.value = s;
+    }
+    function chosenSubject() { return subjectSelect.value === OTHER_SUBJECT ? subjectOther.value.trim() : subjectSelect.value; }
+
     /* ---------- DOM ---------- */
     const fileDrop = document.getElementById('fileDrop');
     const fileInput = document.getElementById('fileInput');
@@ -343,6 +397,7 @@
 
     const classSelect = document.getElementById('classSelect');
     const subjectSelect = document.getElementById('subjectSelect');
+    const subjectOther = document.getElementById('subjectOther');
     const titleInput = document.getElementById('title');
     const editionInput = document.getElementById('edition');
     const descriptionInput = document.getElementById('description');
@@ -523,10 +578,13 @@
     }
     function populateSubjects(){
       const cls = classSelect.value;
-      const subs = SUBJECTS_BY_CLASS[cls] || ['Other'];
+      const subs = subjectsOf(cls);
       subjectSelect.innerHTML = '';
       subs.forEach(s=>{ const o=document.createElement('option'); o.value=s; o.textContent=s; subjectSelect.appendChild(o); });
+      const other = document.createElement('option'); other.value = OTHER_SUBJECT; other.textContent = 'Another subject…'; subjectSelect.appendChild(other);
+      subjectOther.hidden = true;
     }
+    subjectSelect.addEventListener('change', () => { subjectOther.hidden = subjectSelect.value !== OTHER_SUBJECT; if (!subjectOther.hidden) subjectOther.focus(); });
     classSelect.addEventListener('change', populateSubjects);
 
     /* ---------- drag & drop ---------- */
@@ -1014,6 +1072,7 @@
       if(err){ showError(err.message); disableAll(); return; }
       // UI setup
       populateClasses();
+      loadTaughtSubjects();
       populateAcademicYears();
       // read saved cloud settings
       const cN = localStorage.getItem('cloudName') || DEFAULT_CLOUD_NAME;
@@ -1084,7 +1143,8 @@
 
       const title = titleInput.value.trim();
       const cls = classSelect.value;
-      const subject = subjectSelect.value;
+      const subject = chosenSubject();
+      if (!subject) { showError('Please write the subject.'); return; }
       const edition = editionInput.value.trim();
       const description = descriptionInput.value.trim();
       const academicYearSelect = document.getElementById('academicYear');
@@ -1602,7 +1662,7 @@
       titleInput.value = b.title || '';
       classSelect.value = b.class || classSelect.value;
       populateSubjects();
-      subjectSelect.value = b.subject || subjectSelect.value;
+      chooseSubject(b.subject);
       const academicYearSelect = document.getElementById('academicYear');
       if (academicYearSelect) academicYearSelect.value = getBookYear(b);
       editionInput.value = b.edition || '';
