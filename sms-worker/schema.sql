@@ -799,3 +799,7 @@ CREATE TABLE IF NOT EXISTS kazi_schemes (
   updated_at   INTEGER NOT NULL,
   PRIMARY KEY (school_id, year, bank_id)
 );
+
+ALTER TABLE kazi_books ADD COLUMN kind TEXT;
+ALTER TABLE kazi_books ADD COLUMN kind_at INTEGER;
+ALTER TABLE kazi_books ADD COLUMN kind_by TEXT;

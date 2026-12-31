@@ -98,6 +98,13 @@
             </div>
           </div>
 
+          <fieldset id="bookKindBox" class="mt-2" style="border:1px solid #e5e7eb;border-radius:10px;padding:8px 12px">
+            <legend class="small" style="padding:0 4px"><b>Kind of book</b> (choose one)</legend>
+            <label class="small" style="display:flex;gap:8px;align-items:center;margin:4px 0"><input type="radio" name="bookKind" value="syllabus"> Syllabus book: questions, tests, exams, notes and scheme</label>
+            <label class="small" style="display:flex;gap:8px;align-items:center;margin:4px 0"><input type="radio" name="bookKind" value="story"> Story book: reading only</label>
+            <div id="bookKindNote" class="small muted" hidden></div>
+          </fieldset>
+
           <div class="flex gap-3">
             <div style="flex:1">
               <label class="small">Academic Year</label>
@@ -356,6 +363,16 @@
       if (hit) { subjectSelect.value = hit.value; subjectOther.hidden = true; return; }
       subjectSelect.value = OTHER_SUBJECT; subjectOther.hidden = false; subjectOther.value = s;
     }
+    // The kind of a book: a syllabus book gets questions, tests, exams, notes and a scheme; a story book is for reading only.
+    const BOOK_KINDS = { syllabus: 'Syllabus book', story: 'Story book' };
+    function bookKindRadios() { return Array.from(document.querySelectorAll('input[name="bookKind"]')); }
+    function chosenBookKind() { const r = bookKindRadios().find((x) => x.checked); return r ? r.value : ''; }
+    function setBookKindChoice(kind, locked) {
+      bookKindRadios().forEach((r) => { r.checked = Boolean(kind) && r.value === kind; r.disabled = Boolean(locked); });
+      const note = document.getElementById('bookKindNote');
+      if (note) { note.hidden = !locked; note.textContent = locked ? 'Replacing the file keeps the kind of the book. To change it, use "Change kind" in the list below.' : ''; }
+    }
+    function kindOfBook(id, book) { return (book && BOOK_KINDS[book.bookKind] ? book.bookKind : '') || (questionWords && questionWords[id] && questionWords[id].kind) || ''; }
     function chosenSubject() { return subjectSelect.value === OTHER_SUBJECT ? subjectOther.value.trim() : subjectSelect.value; }
 
     /* ---------- DOM ---------- */
@@ -1153,6 +1170,9 @@
       if(!cls){ showError('Please select class.'); return; }
       if(!subject){ showError('Please select subject.'); return; }
       if(!academicYear){ showError('Please select academic year.'); return; }
+      const replacingKind = replaceTarget && replaceTarget.id ? kindOfBook(replaceTarget.id, replaceTarget.book) : '';
+      const bookKind = replacingKind || chosenBookKind();
+      if(!bookKind){ showError('Please choose the kind of book: Syllabus book or Story book.'); return; }
       // Test upload ("majaribio"): hidden from every page (archived), no teacher or pupil is told; only the book reader reads it.
       if (TEST_MODE && replaceTarget && replaceTarget.id && !(replaceTarget.book && replaceTarget.book.kaziTest === true)) { showError('Majaribio: huwezi kubadilisha kitabu halisi hapa. Fungua ukurasa bila ?majaribio=1.'); return; }
       const testSave = replaceTarget && replaceTarget.id ? Boolean(replaceTarget.book && replaceTarget.book.kaziTest === true) : TEST_MODE;
@@ -1253,6 +1273,8 @@
           updatedByEmail: currentUser.email,
           status: testSave ? 'archived' : 'active',
           ...(testSave ? { kaziTest: true } : {}),
+          // A replaced file keeps the book's kind (written only when the book had none).
+          ...(replacingKind && replaceTarget.book && replaceTarget.book.bookKind ? {} : { bookKind, bookKindAt: Date.now(), bookKindBy: currentUser.email }),
           paid: 0,
           required: 0
         };
@@ -1423,8 +1445,11 @@
           });
         }
 
+        // The reader and the card learn the kind at once.
+        try { await workerCall('/kazi/books/kind', { method: 'POST', json: { bookId, kind: bookKind } }); } catch (e) { /* the hourly watch reads it from the book */ }
         // Reset form (keep cloud settings)
         replaceTarget = null;
+        setBookKindChoice('', false);
         updateReplaceBanner();
         selectedFile=null; originalSelectedFile=null; selectedFileNeedsCompression=false; selectedMeta.style.display='none';
         selectedWordFile=null; selectedWordText=''; wordExtractionPromise = Promise.resolve(); if (wordFileMeta) wordFileMeta.style.display='none'; if (wordFileInput) wordFileInput.value='';
@@ -1463,7 +1488,7 @@
       replaceModeBanner.innerHTML = `Replace mode: uploading will update <strong>${escapeHtml(b.title || replaceTarget.id)}</strong> and keep book ID <code>${escapeHtml(replaceTarget.id)}</code>. <button id="cancelReplaceBtn" class="chip" type="button">Cancel replace</button>`;
       uploadBtn.innerHTML = '<i class="fas fa-arrows-rotate mr-2"></i> Upload & Replace Book';
       const cancelBtn = document.getElementById('cancelReplaceBtn');
-      if (cancelBtn) cancelBtn.addEventListener('click', ()=>{ replaceTarget=null; updateReplaceBanner(); });
+      if (cancelBtn) cancelBtn.addEventListener('click', ()=>{ replaceTarget=null; setBookKindChoice('', false); updateReplaceBanner(); });
     }
 
     async function loadBookManager(){
@@ -1609,6 +1634,7 @@
               ${statusPill(status)}
               <span class="chip">${escapeHtml(fileType)}</span>
               ${replacedText ? `<span class="chip">${replacedText}</span>` : ''}
+              ${(() => { const k = kindOfBook(id, book); return '<span class="chip"' + (k ? '' : ' style="background:#fde2e1;color:#a61b1b"') + '>' + escapeHtml(k ? BOOK_KINDS[k] : 'Kind not chosen') + '</span>'; })()}
               ${questionWordChip(id)}
             </div>
             <div class="small muted">${escapeHtml(book.class || '')} &bull; ${escapeHtml(book.subject || '')} &bull; ${escapeHtml(getBookYear(book))}</div>
@@ -1620,6 +1646,7 @@
              ${isWordBookRecord(book) && !isGoogleDocumentUrl(bookUrl(book)) ? `<button class="chip" data-action="migrateWord" data-id="${escapeHtml(id)}">Make Browser Reading Copy</button>` : ''}
              ${isWordBookRecord(book) ? `<button class="chip" data-action="protectWord" data-id="${escapeHtml(id)}">Disable Word Download</button>` : ''}
              <button class="chip" data-action="replace" data-id="${escapeHtml(id)}">Replace</button>
+             <button class="chip" data-action="kind" data-id="${escapeHtml(id)}" title="Syllabus book or Story book">Change kind</button>
              <button class="chip" data-action="readerCopy" data-id="${escapeHtml(id)}" title="Send this book's own file privately to the question reader">Nakala ya msomaji</button>
             ${isArchived ? `<span class="chip">Hidden from SoMAp</span>` : `<button class="chip" data-action="archive" data-id="${escapeHtml(id)}">Archive / Hide</button>`}
             <button class="chip danger-btn" data-action="delete" data-id="${escapeHtml(id)}" ${isArchived ? '' : 'disabled'} title="${escapeHtml(deleteHelp)}">${escapeHtml(deleteHelp)}</button>
@@ -1643,6 +1670,7 @@
         const action = btn.dataset.action;
         try {
           if (action === 'replace') startReplaceFlow(entry);
+          if (action === 'kind') await changeBookKind(entry);
           if (action === 'readerCopy') pickReaderCopy(entry.id);
           if (action === 'archive') await archiveBook(entry);
           if (action === 'delete') await deleteWholeBook(entry);
@@ -1667,6 +1695,7 @@
       if (academicYearSelect) academicYearSelect.value = getBookYear(b);
       editionInput.value = b.edition || '';
       descriptionInput.value = b.description || '';
+      const k = kindOfBook(entry.id, b); setBookKindChoice(k, Boolean(k));
       updateReplaceBanner();
       window.scrollTo({ top: 0, behavior: 'smooth' });
       showMessage(el('<div class="warn-box">Choose the new clean PDF, then click <strong>Upload & Replace Book</strong>. The same Firebase book ID will be kept.</div>'));
@@ -1749,6 +1778,24 @@
       await writeClassBookIndexes(entry.id, migratedBook, book);
       showSuccess(`Browser reading copy created for <strong>${escapeHtml(book.title || entry.id)}</strong>.`);
       await loadBookManager();
+    }
+
+    async function changeBookKind(entry){
+      const b = entry.book || {};
+      const cur = kindOfBook(entry.id, b);
+      const next = cur === 'story' ? 'syllabus' : 'story';
+      const ok = await confirmDanger({
+        title: 'Change the kind of book',
+        body: `<strong>${escapeHtml(b.title || entry.id)}</strong> (${escapeHtml(b.class || '')}, ${escapeHtml(b.subject || '')})<br>Now: <b>${escapeHtml(cur ? BOOK_KINDS[cur] : 'Kind not chosen')}</b><br>Change to: <b>${escapeHtml(BOOK_KINDS[next])}</b><br><br>${next === 'story' ? 'A story book is for reading only: no questions, tests, CATs, exams, notes or scheme are made from it, and practice from it stops (history stays).' : 'A syllabus book goes to the question reader: questions, tests, exams, notes and scheme are made from it.'}`,
+        requiredText: '',
+        buttonText: 'Make it a ' + BOOK_KINDS[next]
+      });
+      if (!ok) return;
+      await firebase.database().ref(`books/${entry.id}`).update({ bookKind: next, bookKindAt: Date.now(), bookKindBy: currentUser.email });
+      entry.book = { ...b, bookKind: next };
+      try { await workerCall('/kazi/books/kind', { method: 'POST', json: { bookId: entry.id, kind: next } }); } catch (e) { /* the hourly watch reads it from the book */ }
+      questionWordsAsked = false; renderBookManager();
+      showSuccess(`<strong>${escapeHtml(b.title || entry.id)}</strong> is now a ${escapeHtml(BOOK_KINDS[next])}.`);
     }
 
     async function archiveBook(entry){

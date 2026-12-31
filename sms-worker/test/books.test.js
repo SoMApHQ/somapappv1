@@ -23,7 +23,7 @@ const Q = (i, topic, extra = {}) => ({
 const BANK = (qs) => ({ className: 'Class 3', subject: 'Science', language: 'en', book: 'made-up.docx',
   topics: [{ id: 't01', chapter: 'Chapter 1', title: 'Plants' }, { id: 't02', chapter: 'Chapter 2', title: 'Water' }], questions: qs });
 const V1 = () => BANK(Array.from({ length: 14 }, (_, i) => Q(i + 1, i < 7 ? 't01' : 't02')));
-const BOOK = (extra = {}) => ({ class: 'Class 3', subject: 'Science', title: 'Made-up Science', status: 'active', year: 2027, driveFileId: 'F1', version: 1, fileSize: 100, primary_file_type: 'docx', fileName: 'made-up.docx', ...extra });
+const BOOK = (extra = {}) => ({ class: 'Class 3', subject: 'Science', title: 'Made-up Science', status: 'active', bookKind: 'syllabus', year: 2027, driveFileId: 'F1', version: 1, fileSize: 100, primary_file_type: 'docx', fileName: 'made-up.docx', ...extra });
 
 async function world() {
   const w = await makeWorld();
@@ -161,15 +161,19 @@ test('an AB twin with the same file uses the same bank; the order of reading', a
   assert.equal(w.env.DB.one('SELECT COUNT(*) AS n FROM kazi_banks').n, 1);
   // Order: a half-read book first; then classes with no bank; Word before PDF.
   const now = 1e12;
+  const S = 'syllabus';
   const rows = [
-    { book_id: 'a', cls: 'Class 5', word: 'new', file_type: 'pdf', subject: 'English' },
-    { book_id: 'b', cls: 'Class 3', word: 'new', file_type: 'pdf', subject: 'English' },
-    { book_id: 'c', cls: 'Class 3', word: 'ready', bank_id: 'x', file_type: 'docx', subject: 'Science' },
-    { book_id: 'd', cls: 'Class 6', word: 'new', file_type: 'docx', subject: 'Math' },
+    { book_id: 'a', cls: 'Class 5', word: 'new', file_type: 'pdf', subject: 'English', kind: S },
+    { book_id: 'b', cls: 'Class 3', word: 'new', file_type: 'pdf', subject: 'English', kind: S },
+    { book_id: 'c', cls: 'Class 3', word: 'ready', bank_id: 'x', file_type: 'docx', subject: 'Science', kind: S },
+    { book_id: 'd', cls: 'Class 6', word: 'new', file_type: 'docx', subject: 'Math', kind: S },
   ];
+  // A story book, or a book whose kind is not chosen, is never read (even a class with no bank, even a Word file).
+  assert.equal(nextBook([{ book_id: 's', cls: 'Class 1', word: 'new', file_type: 'docx', subject: 'Listening', kind: 'story' }, { book_id: 'n', cls: 'Class 1', word: 'new', file_type: 'docx', subject: 'English', kind: null }], now), null);
+  assert.equal(nextBook([...rows, { book_id: 's', cls: 'Baby Class', word: 'new', file_type: 'docx', subject: 'Communication', kind: 'story' }], now).book_id, 'a');
   assert.equal(nextBook(rows, now).book_id, 'a');
-  assert.equal(nextBook([...rows, { book_id: 'e', cls: 'Class 7', word: 'reading', claimed_at: now - 1000 }], now).book_id, 'e');
-  assert.equal(nextBook([...rows, { book_id: 'e', cls: 'Class 7', word: 'reading', claimed_at: now - 13 * 3600e3 }], now).book_id, 'a', 'a book left 12 hours goes back to the list');
+  assert.equal(nextBook([...rows, { book_id: 'e', cls: 'Class 7', word: 'reading', claimed_at: now - 1000, kind: S }], now).book_id, 'e');
+  assert.equal(nextBook([...rows, { book_id: 'e', cls: 'Class 7', word: 'reading', claimed_at: now - 13 * 3600e3, kind: S }], now).book_id, 'a', 'a book left 12 hours goes back to the list');
 });
 
 test('kinds: quiz, test, CAT, exam; coverage; too few questions; never a question twice', async () => {
@@ -387,4 +391,38 @@ test('the teacher confirms or moves the scheme; weeks already taught never chang
   const off = await admin(w, 'POST', '/kazi/office-link', { round: 'bank' });
   const key = new URL(off.data.url).searchParams.get('k');
   assert.equal((await pub(w, 'POST', '/kazi/t/scheme', { k: key, paperId: BID, action: 'confirm' })).status, 404);
+});
+
+test('a story book is for reading only: never read, never questions; the kind can change later and the bank follows', async () => {
+  const { w, setBook } = await world();
+  const db = w.env.DB;
+  setBook('ST1', BOOK({ title: 'Made-up Story', subject: 'Listening', class: 'Class 1', bookKind: 'story' }));
+  setBook('NK1', BOOK({ title: 'Made-up No Kind', subject: 'English', class: 'Class 2', bookKind: undefined }));
+  // Neither the story book nor the book with no kind goes to the reader.
+  assert.equal((await reader(w, 'GET', '/kazi/reader/next')).data.none, true);
+  const words = (await pub(w, 'GET', '/kazi/bookwords')).data.words;
+  assert.equal(words.ST1.label, 'Hadithi'); assert.equal(words.ST1.kind, 'story');
+  assert.equal(words.NK1.label, 'Aina haijachaguliwa');
+  const list = await admin(w, 'GET', '/kazi/books?school=' + SOC);
+  assert.equal(list.data.books.find((b) => b.bookId === 'ST1').label, 'Hadithi');
+  // Questions can never be loaded for a story book.
+  assert.equal((await reader(w, 'POST', '/kazi/reader/load', { bookId: 'ST1', contentHash: 'HS', bank: V1() })).status, 409);
+  // A syllabus book is read and gets its bank; changed to a story book, its bank is archived (no new tests); back, it opens again.
+  setBook('BK1', BOOK());
+  await watch(w);
+  assert.equal((await reader(w, 'GET', '/kazi/reader/next')).data.book.bookId, 'BK1');
+  assert.equal((await reader(w, 'POST', '/kazi/reader/load', { bookId: 'BK1', contentHash: 'H1', bank: V1() })).status, 200);
+  assert.equal((await admin(w, 'POST', '/kazi/books/kind', { bookId: 'BK1', kind: 'nonsense' })).status, 400);
+  assert.equal((await admin(w, 'POST', '/kazi/books/kind', { bookId: 'BK1', kind: 'story' })).status, 200);
+  assert.equal(db.one('SELECT archived FROM kazi_banks WHERE id = ?', BID).archived, 1);
+  assert.equal((await pub(w, 'GET', '/kazi/bookwords')).data.words.BK1.label, 'Hadithi');
+  assert.equal((await admin(w, 'POST', '/kazi/books/kind', { bookId: 'BK1', kind: 'syllabus' })).status, 200);
+  assert.equal(db.one('SELECT archived FROM kazi_banks WHERE id = ?', BID).archived, 0);
+  // The kind written on the book (upload page) is copied by the watch; a file replaced keeps its kind.
+  setBook('NK1', BOOK({ title: 'Made-up No Kind', subject: 'English', class: 'Class 2', bookKind: 'story' }));
+  await watch(w);
+  assert.equal(db.one('SELECT kind FROM kazi_books WHERE book_id = ?', 'NK1').kind, 'story');
+  setBook('NK1', BOOK({ title: 'Made-up No Kind', subject: 'English', class: 'Class 2', driveFileId: 'F2', version: 2, bookKind: undefined }));
+  await watch(w);
+  assert.equal(db.one('SELECT kind FROM kazi_books WHERE book_id = ?', 'NK1').kind, 'story');
 });
