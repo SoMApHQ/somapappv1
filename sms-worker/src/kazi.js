@@ -25,6 +25,7 @@ import marker from '../../shared/homework_marker.js';
 import { bucketForMode, getBalance, getConfig } from './db.js';
 import { HttpError, json } from './http.js';
 import { sendOneSms } from './one_sms.js';
+import { alreadyGot, freshText, targetOf } from './follow.js';
 import { FAIL_WINDOW_MS, KEY_RE, MAX_FAILS_PER_WINDOW, ipHash, newKey } from './reports.js';
 import { normalizeRole, sha256Hex } from './util.js';
 
@@ -730,10 +731,23 @@ export async function kaziRetry(env, staff, body) {
   const round = s(body.round, 60);
   if (!ROUND_RE.test(round)) throw new HttpError(400, 'BAD_ROUND', 'Kundi la kazi halijulikani.', 'round required.');
   const ids = Array.isArray(body.ids) ? body.ids.map((x) => s(x, 64)).filter(Boolean).slice(0, 500) : null;
-  const r = await env.DB.prepare(`UPDATE kazi_outbox SET status = 'pending', retry = retry + 1, tries = 0, result = NULL, sent_at = NULL
-    WHERE school_id = ?1 AND round = ?2 AND status = 'failed' AND (?3 IS NULL OR id IN (SELECT value FROM json_each(?3)))`)
-    .bind(staff.schoolId, round, ids ? JSON.stringify(ids) : null).run();
-  return { ok: true, queued: Number(r.meta && r.meta.changes || 0) };
+  // Each failed SMS follows a number change (new number, the family's link that works now), like "Jaribu tena"
+  // in Hawajapata SMS; one whose family link no longer works, or whose phone already has it, is left out.
+  const db = env.DB; const schoolId = staff.schoolId;
+  const { results } = await db.prepare(`SELECT id, msisdn, text, created_at FROM kazi_outbox WHERE school_id = ?1 AND round = ?2 AND status = 'failed'
+    AND (?3 IS NULL OR id IN (SELECT value FROM json_each(?3)))`).bind(schoolId, round, ids ? JSON.stringify(ids) : null).all();
+  let queued = 0; let noLink = 0; let already = 0; let moved = 0;
+  for (const o of results || []) {
+    const to = await targetOf(db, schoolId, o.msisdn, o.created_at);
+    const fresh = await freshText(db, schoolId, o.text, to);
+    if (fresh.dead) { noLink++; continue; }
+    const last = await db.prepare("SELECT id, campaign_id, created_at, text_hash, text FROM messages WHERE school_id = ?1 AND msisdn = ?2 AND ref LIKE 'kazi:%' ORDER BY created_at DESC LIMIT 1").bind(schoolId, o.msisdn).first();
+    if (await alreadyGot(db, schoolId, to, last || { id: '', campaign_id: '', created_at: o.created_at, text_hash: await sha256Hex(o.text), text: o.text }, fresh.text)) { already++; continue; }
+    const r = await db.prepare(`UPDATE kazi_outbox SET status = 'pending', retry = retry + 1, tries = 0, result = NULL, sent_at = NULL, msisdn = ?3, text = ?4
+      WHERE id = ?1 AND school_id = ?2 AND status = 'failed'`).bind(o.id, schoolId, to, fresh.text).run();
+    if (Number(r.meta && r.meta.changes || 0)) { queued++; if (to !== o.msisdn) moved++; }
+  }
+  return { ok: true, queued, moved, noLink, already };
 }
 
 /** Sends a few queued SMS. Safe to call again and again, also from two places at once (the card and the cron):

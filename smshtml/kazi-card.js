@@ -322,8 +322,11 @@ ${(d.failed || []).length ? `<div class="kz-bad"><b>SMS ${d.failed.length} zimes
         await checkDelivery();
       } else if (act === 'retry') {
         if (!(await confirmBox('Jaribu tena?', `<p>SMS ${data.failed.length} zilizoshindwa tu zitatumwa tena. Nyingine hazitumwi tena.</p>`, 'Jaribu tena'))) return;
-        await ctx.svc.kaziRetry(ctx.schoolId, round, data.failed.map((f) => f.id));
+        const rr = await ctx.svc.kaziRetry(ctx.schoolId, round, data.failed.map((f) => f.id));
         await pumpAll();
+        const note = [rr.moved ? `${rr.moved} zimeenda kwa namba mpya` : '', rr.already ? `${rr.already} hazikutumwa: namba ilishapata ujumbe huu` : '',
+          rr.noLink ? `${rr.noLink} hazikutumwa: kiungo cha familia hakifanyi kazi tena (tumia "Kiungo cha familia")` : ''].filter(Boolean).join(' · ');
+        if (note) { const e = document.getElementById('kzErr'); if (e) { e.hidden = false; e.className = 'kz-warn'; e.textContent = note; } }
       } else if (act === 'pump') {
         await pumpAll(); await load();
       } else if (act === 'save') {

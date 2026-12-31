@@ -65,7 +65,12 @@
     back.innerHTML = '<div id="spc" role="dialog" aria-modal="true" aria-label="Badilisha namba ya mzazi"><h3>Badilisha namba ya mzazi</h3>' +
       '<div class="muted">Inabadilisha rekodi ya mtoto, namba za SMS, na viungo vya kazi, ada na mpango. Mzazi ataingia kwa namba mpya tu.</div>' +
       '<div class="row"><input type="tel" id="spcOld" placeholder="Namba ya zamani" value="' + esc(opts.old || '') + '"><input type="tel" id="spcNew" placeholder="Namba mpya" value="' + esc(opts.new || '') + '"><button id="spcFind">Tafuta watoto</button></div>' +
-      '<div id="spcList"></div><div class="row" style="justify-content:flex-end"><button id="spcClose">Funga</button><button class="main" id="spcGo" disabled>Badilisha</button></div></div>';
+      '<div id="spcList"></div>' +
+      '<fieldset id="spcOwner" hidden style="border:1px solid #e7e0cf;border-radius:12px;padding:8px 10px;margin:8px 0"><legend style="font-weight:700">Namba ya zamani ni ya nani?</legend>' +
+      '<label style="display:block;margin:4px 0"><input type="radio" name="spcOwn" value="same"> Ni mzazi yule yule, amepata namba mpya <span class="muted">(viungo vya familia vinabaki vile vile)</span></label>' +
+      '<label style="display:block;margin:4px 0"><input type="radio" name="spcOwn" value="other"> Namba ilikuwa si sahihi, au ni ya mtu mwingine <span class="muted">(viungo vya zamani vinafungwa, familia inapata viungo vipya; historia inabaki)</span></label>' +
+      '<div class="muted">Hakuna SMS inayotumwa.</div></fieldset>' +
+      '<div class="row" style="justify-content:flex-end"><button id="spcClose">Funga</button><button class="main" id="spcGo" disabled>Badilisha</button></div></div>';
     document.body.appendChild(back);
     var $ = function (id) { return document.getElementById(id); };
     var found = [];
@@ -100,25 +105,29 @@
         };
         add('students', studentsPath, snaps[0].val());
         if (pf) { add('prefone', pf(year), snaps[1].val()); add('prefone', pf(year + 1), snaps[2].val()); }
-        if (!found.length) { list.innerHTML = '<div class="warn">Hakuna mtoto mwenye namba ' + esc(local(oldM)) + ' kwenye rekodi.</div>'; $('spcGo').disabled = true; return; }
+        if (!found.length) { $('spcOwner').hidden = true; list.innerHTML = '<div class="warn">Hakuna mtoto mwenye namba ' + esc(local(oldM)) + ' kwenye rekodi.</div>'; $('spcGo').disabled = true; return; }
         list.innerHTML = '<div class="muted">Watoto wenye namba ' + esc(local(oldM)) + '. Weka alama kwa wanaobadilika:</div>' + found.map(function (k, i) {
           return '<label class="kid"><input type="checkbox" data-i="' + i + '" checked><span><b>' + esc(k.name) + '</b> · ' + esc(k.cls) + (k.where === 'prefone' ? ' · <b>Preform One</b>' : '') +
             '<div class="muted">' + k.fields.map(function (f) { return esc(f.path) + ': ' + esc(f.from) + ' → ' + esc(f.to); }).join('<br>') + '</div></span></label>';
         }).join('');
-        $('spcGo').disabled = false;
+        $('spcOwner').hidden = false;
+        $('spcGo').disabled = !owner();
       }).catch(function (e) { list.innerHTML = '<div class="bad">Imeshindwa kusoma rekodi: ' + esc(e && e.message || e) + '</div>'; });
     };
 
+    var owner = function () { var r = document.querySelector('#spcOwner input[name=spcOwn]:checked'); return r ? r.value : ''; };
+    $('spcOwner').addEventListener('change', function () { if (found.length) $('spcGo').disabled = !owner(); });
     $('spcGo').onclick = function () {
       var oldM = norm($('spcOld').value), newM = norm($('spcNew').value);
       var picked = [].slice.call(document.querySelectorAll('#spcList input[data-i]:checked')).map(function (x) { return found[+x.dataset.i]; });
       var list = $('spcList');
       if (!picked.length) { list.insertAdjacentHTML('afterbegin', '<div class="bad">Chagua angalau mtoto mmoja.</div>'); return; }
+      if (!owner()) { list.insertAdjacentHTML('afterbegin', '<div class="bad">Jibu kwanza: namba ya zamani ni ya nani?</div>'); return; }
       if (!svc) { list.insertAdjacentHTML('afterbegin', '<div class="bad">Huduma ya SMS haijapakiwa.</div>'); return; }
       $('spcGo').disabled = true;
       var studentIds = picked.filter(function (k) { return k.where === 'students'; }).map(function (k) { return k.id; });
       var prefoneIds = picked.filter(function (k) { return k.where === 'prefone'; }).map(function (k) { return k.id; });
-      var body = { old: oldM, new: newM, studentIds: studentIds, prefoneIds: prefoneIds, fields: picked.map(function (k) { return { id: k.id, where: k.where, fields: k.fields.map(function (f) { return f.path; }) }; }) };
+      var body = { old: oldM, new: newM, oldOwner: owner(), studentIds: studentIds, prefoneIds: prefoneIds, fields: picked.map(function (k) { return { id: k.id, where: k.where, fields: k.fields.map(function (f) { return f.path; }) }; }) };
       // The Worker says first whether this person may change students; only then is the record written.
       var stage = 'check';
       var finish = function () { stage = 'worker'; return svc.phoneChange(schoolId, body); };
@@ -136,7 +145,7 @@
         return new Promise(function (ok) { setTimeout(ok, 2500); }).then(finish);
       }).then(function (r) {
         list.innerHTML = '<div class="ok"><b>Imebadilishwa.</b> Watoto ' + picked.length + ' sasa wana namba ' + esc(local(newM)) + '. Namba za SMS ' + r.snapshots + ', viungo: kazi ' + r.links.kazi + ', taarifa ' + r.links.statement + ', mpango ' + r.links.plan + ', ada ' + r.links.ada + '.' +
-          '<br>Mzazi ataingia kwa ' + esc(local(newM)) + '; ' + esc(local(oldM)) + ' haitakubaliwa tena kwa watoto hawa.</div>';
+          (r.owner === 'other' ? '<br>Viungo vya zamani vimefungwa: aliye na SMS ya zamani hawezi kuvifungua tena. Familia ina viungo vipya; hakuna SMS iliyotumwa.' : '') + '<br>Mzazi ataingia kwa ' + esc(local(newM)) + '; ' + esc(local(oldM)) + ' haitakubaliwa tena kwa watoto hawa.</div>';
         if (typeof opts.onDone === 'function') opts.onDone({ old: oldM, new: newM, children: picked });
       }).catch(function (e) {
         if (stage === 'worker') {

@@ -714,7 +714,7 @@ test('one phone change: the Worker\'s numbers for 2026 and 2027, homework and st
   let r = await call(worker, w, 'POST', '/phone/change', { email: 'teacher.x@example.com', body: { schoolId: SOC, old: '0713000001', new: '0713555555', studentIds: ['S1'] } });
   assert.equal(r.status, 403);
   // Only S1 changes: S1 leaves the old links, gets the new phone's link; S2 stays.
-  r = await admin(w, 'POST', '/phone/change', { old: '0713000001', new: '0713555555', studentIds: ['S1'], fields: [{ id: 'S1', where: 'students', fields: ['parentPhone'] }] });
+  r = await admin(w, 'POST', '/phone/change', { oldOwner: 'same', old: '0713000001', new: '0713555555', studentIds: ['S1'], fields: [{ id: 'S1', where: 'students', fields: ['parentPhone'] }] });
   assert.equal(r.status, 200, JSON.stringify(r.data));
   assert.equal(r.data.snapshots, 2, '2026 and 2027');
   for (const y of [2026, 2027]) assert.deepEqual(JSON.parse(w.env.DB.one('SELECT brief FROM st_snapshots WHERE student_id = ? AND year = ?', 'S1', y).brief).phones, ['255713555555']);
@@ -725,7 +725,7 @@ test('one phone change: the Worker\'s numbers for 2026 and 2027, homework and st
   assert.deepEqual(JSON.parse(nk.children).map((c) => c.studentId), ['S1']);
   assert.equal(w.env.DB.one('SELECT COUNT(*) AS n FROM kazi_family_rounds WHERE link_key = ?', nk.key).n, 1, 'the new link counts as told: no SMS by itself');
   // Then S2 too: the old link moves whole, same key.
-  r = await admin(w, 'POST', '/phone/change', { old: '0713000001', new: '0713555555', studentIds: ['S2'] });
+  r = await admin(w, 'POST', '/phone/change', { oldOwner: 'same', old: '0713000001', new: '0713555555', studentIds: ['S2'] });
   assert.equal(r.status, 200);
   const st = w.env.DB.one("SELECT key, phone, ref_hash FROM st_links WHERE key = 'StLinkAAAAAAAA'");
   assert.equal(st.phone, '255713000001', 'S1 had moved to a new statement link first');
@@ -757,7 +757,7 @@ test('after a number change: the old number leaves "Hawajapata SMS" and "Jaribu 
   const row = r.data.rows.find((x) => x.phone === '0713000004');
   assert.ok(row, 'listed before the change');
   const ids = w.env.DB.rows("SELECT student_id FROM st_snapshots WHERE brief LIKE '%255713000004%'").map((x) => x.student_id);
-  r = await admin(w, 'POST', '/phone/change', { old: '0713000004', new: '0713444444', studentIds: ids });
+  r = await admin(w, 'POST', '/phone/change', { oldOwner: 'same', old: '0713000004', new: '0713444444', studentIds: ids });
   assert.equal(r.status, 200, JSON.stringify(r.data));
   r = await call(worker, w, 'GET', `/sms/unreached?school=${SOC}&year=2026`, { email: ADMIN });
   assert.equal(r.data.rows.some((x) => x.phone === '0713000004'), false, 'the old number left the list');
@@ -772,4 +772,127 @@ test('after a number change: the old number leaves "Hawajapata SMS" and "Jaribu 
   assert.deepEqual(w.sent.map((x) => String(x.to).replace(/^\+/, '')), ['255713444444'], 'sent to the new number only');
   r = await admin(w, 'POST', '/sms/resend', { messageId: row.messageId });
   assert.equal(r.status, 409, 'never twice');
+});
+
+// ---- Four fixes (1 Jan 2027) -------------------------------------------------------------------------------------
+async function liveWorld() {
+  const w = await world();
+  w.env.DB.sqlite.exec("UPDATE kazi_papers SET status = 'approved'");
+  await admin(w, 'POST', '/kazi/send', { who: 'parents', confirm: true });
+  await pumpAll(w);
+  w.env.DB.sqlite.exec("UPDATE messages SET bucket = 'live'");
+  w.env.LIVE_ENABLED = 'true'; w.env.SWALASMS_LIVE_KEY = 'swl_live_TESTONLY';
+  await call(worker, w, 'POST', '/hq/wallet/adjust', { email: HQ, body: { schoolId: SOC, bucket: 'live', units: 100, note: 'test' } });
+  w.sent = [];
+  return w;
+}
+const sh = async (t) => (await import('../src/util.js')).sha256Hex(t);
+async function stLink(w, key, phone, kids) {
+  const h = (await sh(`stmt|${SOC}|2026|${phone}`)).slice(0, 32);
+  w.env.DB.sqlite.prepare("INSERT INTO st_links (key, school_id, year, ref_hash, phone, children, created_at, updated_at, expires_at) VALUES (?, ?, 2026, ?, ?, ?, 1, 1, 9999999999999)").run(key, SOC, h, phone, JSON.stringify(kids));
+}
+
+test('fix a: "Namba ya zamani ni ya nani?" must be answered; "wrong number" ends the old homework and statement links and makes new ones, history kept, nothing sent', async () => {
+  const w = await liveWorld();
+  const oldKey = linkOf(w, 'family', '255713000004');
+  await stLink(w, 'StOldAAAAAAAAA', '255713000004', [{ studentId: 'S4', name: 'Zawadi' }]);
+  w.env.DB.sqlite.prepare("INSERT INTO kazi_attempts (school_id, paper_id, student_id, link_key, name, score, total, started_at, saved_at, sent_at) VALUES (?, 'p-c4-sci', 'S4', ?, 'Zawadi', 8, 10, 1, 1, 1)").run(SOC, oldKey);
+  let r = await admin(w, 'POST', '/phone/change', { old: '0713000004', new: '0713777777', studentIds: ['S4'] });
+  assert.equal(r.status, 400); assert.equal(r.data.code || r.data.error, 'OWNER_REQUIRED', JSON.stringify(r.data));
+  const sentBefore = w.sent.length;
+  r = await admin(w, 'POST', '/phone/change', { oldOwner: 'other', old: '0713000004', new: '0713777777', studentIds: ['S4'] });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.owner, 'other');
+  // Old homework link: ended. New key for the new phone, same child.
+  assert.ok(w.env.DB.one('SELECT ended_at FROM kazi_links WHERE key = ?', oldKey).ended_at);
+  const nk = linkOf(w, 'family', '255713777777');
+  assert.ok(nk && nk !== oldKey);
+  assert.deepEqual(JSON.parse(w.env.DB.one('SELECT children FROM kazi_links WHERE key = ?', nk).children).map((c) => c.studentId), ['S4']);
+  r = await pub(w, 'GET', `/kazi/c?k=${oldKey}`);
+  assert.notEqual(r.status, 200, 'the person with the old SMS cannot open it');
+  r = await pub(w, 'GET', `/kazi/c?k=${nk}`);
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  // Old statement link: ended; a new one for the new phone.
+  assert.ok(w.env.DB.one("SELECT expires_at FROM st_links WHERE key = 'StOldAAAAAAAAA'").expires_at <= Date.now());
+  assert.ok(w.env.DB.one("SELECT key FROM st_links WHERE phone = '255713777777' AND expires_at > ?", Date.now()));
+  // History stays (it belongs to the child); nothing was sent.
+  assert.equal(w.env.DB.one("SELECT COUNT(*) AS n FROM kazi_attempts WHERE student_id = 'S4'").n, 1);
+  assert.equal(w.sent.length, sentBefore);
+  // "Same parent" keeps the key (S1/S2 family).
+  const k1 = linkOf(w, 'family', '255713000001');
+  r = await admin(w, 'POST', '/phone/change', { oldOwner: 'same', old: '0713000001', new: '0713888888', studentIds: ['S1', 'S2'] });
+  assert.equal(r.status, 200);
+  assert.equal(linkOf(w, 'family', '255713888888'), k1);
+});
+
+test('fix b: never twice = same sending, a later copy, or one from the 24 hours before; an older copy (weekly fee SMS) does not block', async () => {
+  const w = await liveWorld();
+  const db = w.env.DB.sqlite; const now = Date.now(); const DAY = 864e5;
+  db.prepare("INSERT INTO campaigns (id, school_id, bucket, mode, purpose, name, created_by, status, created_at) VALUES ('cw1', ?, 'live', 'live', 'fee_reminder', 'Ada', 'x', 'closed', ?), ('cw2', ?, 'live', 'live', 'fee_reminder', 'Ada', 'x', 'closed', ?)").run(SOC, now - 21 * DAY, SOC, now);
+  const text = 'Socrates School: Mzazi wa Zawadi, deni ni 100,000. Asante.';
+  const h = await sh(text);
+  const msg = (id, c, st, t) => db.prepare("INSERT INTO messages (id, campaign_id, chunk_index, item_index, school_id, bucket, msisdn, text, text_hash, ref, status, gateway_uid, failure_reason, created_at, updated_at) VALUES (?, ?, 0, 0, ?, 'live', '255713000004', ?, ?, NULL, ?, 'g', 'failed', ?, ?)").run(id, c, SOC, text, h, st, t, t);
+  msg('old-ok', 'cw1', 'delivered', now - 21 * DAY);
+  msg('today-bad', 'cw2', 'failed', now - 3600e3);
+  let r = await admin(w, 'POST', '/sms/resend', { messageId: 'today-bad' });
+  assert.equal(r.status, 200, 'a copy from 3 weeks ago does not block today\'s: ' + JSON.stringify(r.data));
+  assert.equal(w.sent.length, 1);
+  // A copy from the 24 hours before the failed one blocks.
+  msg('yday-ok', 'cw1', 'delivered', now - 3600e3 - 20 * 3600e3);
+  msg('today-bad2', 'cw2', 'failed', now - 1800e3);
+  r = await admin(w, 'POST', '/sms/resend', { messageId: 'today-bad2' });
+  assert.equal(r.status, 409);
+});
+
+test('fix c: "Jaribu tena" puts the family link that works NOW into the SMS (homework and statement), never a dead link', async () => {
+  const w = await liveWorld();
+  const oldKey = linkOf(w, 'family', '255713000004');
+  await stLink(w, 'StOldBBBBBBBBB', '255713000004', [{ studentId: 'S4', name: 'Zawadi' }]);
+  const db = w.env.DB.sqlite;
+  // A failed statement SMS with the old statement link, and the failed homework SMS.
+  db.prepare("INSERT INTO campaigns (id, school_id, bucket, mode, purpose, name, created_by, status, created_at) VALUES ('cs', ?, 'live', 'live', 'fee_reminder', 'Taarifa ya malipo', 'x', 'closed', ?)").run(SOC, Date.now());
+  const st = 'Socrates School: taarifa ya malipo ya Zawadi: somapv2i.com/s/?k=StOldBBBBBBBBB';
+  db.prepare("INSERT INTO messages (id, campaign_id, chunk_index, item_index, school_id, bucket, msisdn, text, text_hash, ref, status, gateway_uid, failure_reason, created_at, updated_at) VALUES ('st-bad', 'cs', 0, 0, ?, 'live', '255713000004', ?, ?, NULL, 'failed', 'g', 'failed', ?, ?)").run(SOC, st, await sh(st), Date.now() - 1000, Date.now() - 1000);
+  db.exec("UPDATE messages SET status = 'failed', failure_reason = 'failed' WHERE msisdn = '255713000004' AND ref LIKE 'kazi:%'");
+  db.exec("UPDATE kazi_outbox SET status = 'failed' WHERE msisdn = '255713000004'");
+  const kaziMsg = w.env.DB.one("SELECT id, text FROM messages WHERE msisdn = '255713000004' AND ref LIKE 'kazi:%'");
+  assert.ok(kaziMsg.text.includes(oldKey));
+  let r = await admin(w, 'POST', '/phone/change', { oldOwner: 'other', old: '0713000004', new: '0713777777', studentIds: ['S4'] });
+  assert.equal(r.status, 200);
+  const nk = linkOf(w, 'family', '255713777777');
+  const nst = w.env.DB.one("SELECT key FROM st_links WHERE phone = '255713777777'").key;
+  r = await admin(w, 'POST', '/sms/resend', { messageId: 'st-bad' });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(w.sent.length, 1);
+  assert.ok(w.sent[0].text.includes('/s/?k=' + nst) && !w.sent[0].text.includes('StOldBBBBBBBBB'), w.sent[0].text);
+  r = await admin(w, 'POST', '/sms/resend', { messageId: kaziMsg.id });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  await pumpAll(w);
+  const last = w.sent[w.sent.length - 1];
+  assert.equal(String(last.to).replace(/^\+/, ''), '255713777777');
+  assert.ok(last.text.includes(nk) && !last.text.includes(oldKey), last.text);
+  // A link that no longer works anywhere: refused, nothing sent.
+  db.exec("UPDATE st_links SET expires_at = 1 WHERE phone = '255713777777'");
+  db.prepare("UPDATE messages SET status = 'failed' WHERE id = 'st-bad'").run();
+  db.exec("DELETE FROM messages WHERE id != 'st-bad' AND text LIKE '%/s/?k=%'");
+  const n = w.sent.length;
+  r = await admin(w, 'POST', '/sms/resend', { messageId: 'st-bad' });
+  assert.equal(r.status, 409); assert.equal(w.sent.length, n);
+});
+
+test('fix d: "Jaribu tena hizi tu" on the homework card follows the number change (new number, working link)', async () => {
+  const w = await liveWorld();
+  const oldKey = linkOf(w, 'family', '255713000004');
+  w.env.DB.sqlite.exec("UPDATE messages SET status = 'failed', failure_reason = 'failed' WHERE msisdn = '255713000004' AND ref LIKE 'kazi:%'");
+  w.env.DB.sqlite.exec("UPDATE kazi_outbox SET status = 'failed' WHERE msisdn = '255713000004'");
+  let r = await admin(w, 'POST', '/phone/change', { oldOwner: 'other', old: '0713000004', new: '0713777777', studentIds: ['S4'] });
+  assert.equal(r.status, 200);
+  const nk = linkOf(w, 'family', '255713777777');
+  r = await admin(w, 'POST', '/kazi/retry', {});
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.queued, 1); assert.equal(r.data.moved, 1);
+  await pumpAll(w);
+  assert.equal(w.sent.length, 1);
+  assert.equal(String(w.sent[0].to).replace(/^\+/, ''), '255713777777');
+  assert.ok(w.sent[0].text.includes(nk) && !w.sent[0].text.includes(oldKey));
 });
