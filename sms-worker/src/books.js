@@ -142,7 +142,9 @@ export async function readerNext(request, env, fb) {
   let file = {};
   if (fb) { const f = (await fb.get(`books/${b.book_id}`).catch(() => null)) || {}; file = { url: f.driveDownloadLink || f.url || '', viewUrl: f.driveWebViewLink || '', fileName: f.fileName || '', fileSize: f.fileSize || null }; }
   return json({ ok: true, book: { bookId: b.book_id, title: b.title, cls: b.cls, classOnBook: b.cls_raw, subject: b.subject, year: b.year, fileType: b.file_type, word: b.word === 'reading' ? 'reading' : b.word,
-    changed: Boolean(b.bank_id), bankId: b.bank_id || null, place: b.place || null, file } });
+    changed: Boolean(b.bank_id), bankId: b.bank_id || null, place: b.place || null, file,
+    // Changes whenever the file is replaced (the reader then downloads it again).
+    fileKey: (await sha256Hex(String(b.file_fp))).slice(0, 16) } });
 }
 export async function readerPlace(request, env, body) {
   await readerAuth(request, env);
