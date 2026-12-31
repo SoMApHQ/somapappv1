@@ -360,6 +360,10 @@
     const learners = state.groups.reduce((s, g) => s + g.rows.length, 0);
     $('recipientCount').textContent = (state.source === 'staff' ? `${families} namba • ${learners} wafanyakazi` : `${families} namba (familia) • ${learners} wanafunzi`)
       + (q ? ` • utafutaji: ${visible.length} ${state.source === 'picked' || state.source === 'all' ? '(madarasa yote)' : ''}` : '');
+    // The list stays closed (short page) until opened; it opens by itself for a search or "Chagua mwenyewe". Ticks never change here.
+    $('recipientsSummary').innerHTML = `Orodha ya wapokeaji: <b>${families}</b> ${state.source === 'staff' ? 'namba' : 'familia'} zimechaguliwa · fungua kuona au kubadilisha`;
+    const autoKey = state.source + '|' + (q ? 'q' : '');
+    if (autoKey !== state.listAutoKey) { state.listAutoKey = autoKey; if (q || state.source === 'picked') $('recipientsBox').open = true; }
     if (state.unreachable.length) {
       $('unreachableBox').hidden = false;
       $('unreachableSummary').textContent = `Wanafunzi ${state.unreachable.length} hawatapata SMS (hakuna namba / namba si sahihi)`;

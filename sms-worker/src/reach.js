@@ -81,6 +81,21 @@ async function childrenByPhone(db, schoolId, year) {
   return { byPhone, noPhone };
 }
 const yearNow = () => new Date(Date.now() + 3 * 3600 * 1000).getUTCFullYear();
+/** Where a number went: the newest phone change of this number made after 'after' (followed a few steps), or null. */
+async function movedTo(db, schoolId, msisdn, after) {
+  let cur = msisdn; let t = Number(after) || 0; let moved = null;
+  for (let i = 0; i < 5; i++) {
+    const r = await db.prepare('SELECT new_msisdn, at FROM phone_changes WHERE school_id = ?1 AND old_msisdn = ?2 AND at > ?3 ORDER BY at DESC LIMIT 1').bind(schoolId, cur, t).first();
+    if (!r || r.new_msisdn === msisdn) break;
+    moved = r.new_msisdn; cur = r.new_msisdn; t = r.at;
+  }
+  return moved;
+}
+/** Does any child (this year or last) still have this number? */
+async function stillUsed(db, schoolId, msisdn) {
+  const r = await db.prepare('SELECT 1 FROM st_snapshots WHERE school_id = ?1 AND year >= ?2 AND brief LIKE ?3 LIMIT 1').bind(schoolId, yearNow() - 1, '%"' + msisdn + '"%').first();
+  return Boolean(r);
+}
 
 /**
  * "Hawajapata SMS": for each phone and kind of message, its LATEST SMS; listed when that one is not known to have arrived.
@@ -92,7 +107,7 @@ export async function unreached(env, staff, url) {
   const days = Math.max(1, Math.min(120, Number(url.searchParams.get('days')) || 30));
   const year = Number(url.searchParams.get('year')) || yearNow();
   const since = Date.now() - days * DAY;
-  const [{ results }, kids, called] = await Promise.all([
+  const [{ results }, kids, called, changes] = await Promise.all([
     db.prepare(`SELECT m.id, m.msisdn, m.text, m.ref, m.status, m.failure_reason, m.gateway_uid, m.created_at, c.purpose, c.name
       FROM messages m JOIN campaigns c ON c.id = m.campaign_id
       WHERE m.school_id = ?1 AND m.bucket = 'live' AND m.created_at >= ?2 AND m.msisdn IS NOT NULL
@@ -100,9 +115,20 @@ export async function unreached(env, staff, url) {
       ORDER BY m.created_at`).bind(schoolId, since).all(),
     childrenByPhone(db, schoolId, year),
     db.prepare('SELECT msisdn, message_id, called_by, called_at FROM sms_followup WHERE school_id = ?1 AND called_at >= ?2').bind(schoolId, since).all(),
+    db.prepare('SELECT old_msisdn, new_msisdn, at FROM phone_changes WHERE school_id = ?1 ORDER BY at').bind(schoolId).all(),
   ]);
+  // A number changed after its SMS, that no child has any more, leaves the list: the family's line moves to the NEW number
+  // (and "Jaribu tena" sends there). A later SMS to the new number replaces it.
+  const change = new Map(); for (const c of changes.results || []) change.set(c.old_msisdn, c);
+  const whereNow = (m) => {
+    let cur = m.msisdn; let t = m.created_at;
+    for (let i = 0; i < 5; i++) { const c = change.get(cur); if (!c || c.at <= t || kids.byPhone.has(cur)) break; cur = c.new_msisdn; t = c.at; }
+    return cur;
+  };
   const latest = new Map(); const fails = new Map(); const totals = new Map();
-  for (const m of results || []) {
+  for (const raw of results || []) {
+    const now = whereNow(raw);
+    const m = now === raw.msisdn ? raw : { ...raw, msisdn: now, movedFrom: raw.msisdn };
     const kind = kindOf(m.purpose, m.ref, m.name);
     const k = `${m.msisdn}|${kind}`;
     latest.set(k, { ...m, kind });
@@ -119,7 +145,7 @@ export async function unreached(env, staff, url) {
     totals.set(m.kind, t);
     const who = kids.byPhone.get(m.msisdn) || [];
     const c = calledOf.get(m.msisdn);
-    rows.push({ messageId: m.id, phone: local(m.msisdn), msisdn: m.msisdn, kind: m.kind, at: m.created_at, status: m.status, reason: r.sw, code: r.code,
+    rows.push({ messageId: m.id, phone: local(m.msisdn), msisdn: m.msisdn, movedFrom: m.movedFrom ? local(m.movedFrom) : null, kind: m.kind, at: m.created_at, status: m.status, reason: r.sw, code: r.code,
       children: who.map((x) => ({ name: x.name, cls: x.cls, studentId: x.studentId })), text: m.text || '',
       canResend: r.code !== 'haijulikani', called: c ? { by: c.called_by, at: c.called_at } : null });
   }
@@ -139,23 +165,27 @@ export async function resend(env, staff, body) {
   const m = await db.prepare('SELECT m.*, c.purpose, c.name FROM messages m JOIN campaigns c ON c.id = m.campaign_id WHERE m.id = ?1 AND m.school_id = ?2').bind(s(body.messageId, 64), schoolId).first();
   if (!m) throw new HttpError(404, 'NO_MESSAGE', 'SMS hii haipo.', 'No such message.');
   if (!(m.status === 'failed' || (m.status === 'rejected' && m.failure_reason !== 'DUPLICATE_24H'))) throw new HttpError(409, 'NOT_FAILED', 'SMS hii haijashindwa: haitumwi tena.', 'Only a failed SMS is sent again.');
+  // The number was changed after this SMS and no child keeps the old one: send to the NEW number.
+  let to = m.msisdn;
+  const nw = await movedTo(db, schoolId, m.msisdn, m.created_at);
+  if (nw && !(await stillUsed(db, schoolId, m.msisdn))) to = nw;
   // The same words already reached this phone (or are on their way): never twice.
   const got = await db.prepare(`SELECT 1 FROM messages WHERE school_id = ?1 AND msisdn = ?2 AND text_hash = ?3 AND id != ?4
-    AND status IN ('delivered', 'queued', 'sent', 'pending', 'accepted') LIMIT 1`).bind(schoolId, m.msisdn, m.text_hash, m.id).first();
+    AND status IN ('delivered', 'queued', 'sent', 'pending', 'accepted') LIMIT 1`).bind(schoolId, to, m.text_hash, m.id).first();
   if (got) throw new HttpError(409, 'ALREADY_GOT', 'Namba hii imeshapata ujumbe huu (au uko njiani). Haitumwi tena.', 'This phone already has this message.');
   const n = Number((await db.prepare('SELECT COUNT(*) AS n FROM sms_resends WHERE message_id = ?1').bind(m.id).first())?.n || 0) + 1;
   // A homework SMS goes back through its own queue, so the homework card stays right.
   if (/^kazi:/.test(String(m.ref || ''))) {
     const [, kind, linkKey] = String(m.ref).split(':');
-    const r = await db.prepare(`UPDATE kazi_outbox SET status = 'pending', retry = retry + 1, tries = 0, result = NULL, sent_at = NULL
+    const r = await db.prepare(`UPDATE kazi_outbox SET status = 'pending', retry = retry + 1, tries = 0, result = NULL, sent_at = NULL, msisdn = ?5
       WHERE school_id = ?1 AND kind = ?2 AND link_key = ?3 AND msisdn = ?4 AND status IN ('failed', 'sent') AND id = (SELECT id FROM kazi_outbox WHERE school_id = ?1 AND kind = ?2 AND link_key = ?3 AND msisdn = ?4 ORDER BY created_at DESC LIMIT 1)`)
-      .bind(schoolId, kind, linkKey, m.msisdn).run();
+      .bind(schoolId, kind, linkKey, m.msisdn, to).run();
     await db.prepare('INSERT INTO sms_resends (message_id, n, school_id, by_email, at) VALUES (?1, ?2, ?3, ?4, ?5)').bind(m.id, n, schoolId, s(staff.email, 120), Date.now()).run();
-    return { ok: true, queued: Number(r.meta?.changes || 0), via: 'kazi' };
+    return { ok: true, queued: Number(r.meta?.changes || 0), via: 'kazi', to: local(to) };
   }
-  const r = await sendOneSms(env, { schoolId, msisdn: m.msisdn, text: m.text, ref: m.ref || 'resend', seed: `resend|${m.id}|${n}`, actor: staff.email, purpose: m.purpose || 'other', name: `${m.name || m.purpose} • tena`, refPrefix: 'resend' });
+  const r = await sendOneSms(env, { schoolId, msisdn: to, text: m.text, ref: m.ref || 'resend', seed: `resend|${m.id}|${n}`, actor: staff.email, purpose: m.purpose || 'other', name: `${m.name || m.purpose} • tena`, refPrefix: 'resend' });
   await db.prepare('INSERT INTO sms_resends (message_id, n, school_id, by_email, at) VALUES (?1, ?2, ?3, ?4, ?5)').bind(m.id, n, schoolId, s(staff.email, 120), Date.now()).run();
-  return { ok: true, status: r.held ? 'held' : r.status, held: r.held || null };
+  return { ok: true, status: r.held ? 'held' : r.status, held: r.held || null, to: local(to) };
 }
 
 export async function markCalled(env, staff, body) {
