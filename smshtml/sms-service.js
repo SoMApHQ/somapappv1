@@ -282,6 +282,11 @@
       kaziFamily: (schoolId, body) => api('POST', '/kazi/family', { schoolId, ...body }),
       kaziOfficeLink: (schoolId, round, mode) => api('POST', '/kazi/office-link', { schoolId, round, mode }),
       kaziTest: (schoolId, body) => api('POST', '/kazi/test', { schoolId, ...body }),
+      // Maswali ya mazoezi (practice question banks from the books): list, "Tuma kwa walimu", open/close one bank, questions per test.
+      kaziBanks: (schoolId) => api('GET', '/kazi/banks?' + q(schoolId)),
+      kaziBanksSend: (schoolId) => api('POST', '/kazi/banks/send', { schoolId, confirm: true }),
+      kaziBanksOpen: (schoolId, bankId, open) => api('POST', '/kazi/banks/open', { schoolId, bankId, open: open !== false, confirm: true }),
+      kaziBanksSettings: (schoolId, questions) => api('POST', '/kazi/banks/settings', { schoolId, questions }),
       ratibaList: (schoolId) => api('GET', '/ratiba?' + q(schoolId)),
       ratibaSettings: (schoolId, body) => api('POST', '/ratiba/settings', { schoolId, ...body }),
       ratibaDecide: (schoolId, body) => api('POST', '/ratiba/decide', { schoolId, ...body }),

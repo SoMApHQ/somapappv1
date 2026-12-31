@@ -100,19 +100,89 @@
     if (!d.children.length) html += '<section class="card center"><p class="lead">There is no homework for this link yet. Open it again later.</p></section>';
     d.children.forEach(function (c, ci) {
       html += '<section class="card"><div class="kid"><span class="avatar">' + esc((c.name || '?')[0]) + '</span><div><h3>' + esc(c.name) + '</h3><div class="muted">' + esc(c.cls) + '</div></div></div>';
-      if (!c.papers.length) html += '<div class="paper wait"><span><b>Not ready yet</b><small>The teacher is still checking this homework. Open this link again later.</small></span><span class="chip soft">Soon</span></div>';
+      if (!c.papers.length && !(c.practice || []).length) html += '<div class="paper wait"><span><b>Not ready yet</b><small>The teacher is still checking this homework. Open this link again later.</small></span><span class="chip soft">Soon</span></div>';
       c.papers.forEach(function (p, pi) {
         html += '<button class="paper" data-c="' + ci + '" data-p="' + pi + '"><span><b>' + esc(p.subject) + '</b><small>' + p.questions.length + ' questions · ' + (p.scale ? 'marks out of ' + p.scale.to : p.totalMarks + ' marks') + '</small></span>' + paperStatus(c, p) + '</button>';
       });
-      html += '</section>';
+      html += practiceBlock(c, ci) + '</section>';
     });
     app.innerHTML = html;
-    app.querySelectorAll('.paper').forEach(function (b) {
+    app.querySelectorAll('.paper[data-p]').forEach(function (b) {
       b.onclick = function () { open(d.children[+b.dataset.c], d.children[+b.dataset.c].papers[+b.dataset.p]); };
+    });
+    app.querySelectorAll('[data-bank]').forEach(function (b) {
+      b.onclick = function () { var c = d.children[+b.dataset.c]; practiceHome(c, c.practice[+b.dataset.bank]); };
     });
     app.querySelectorAll('[data-pk]').forEach(function (b) { b.onclick = function (e) { e.stopPropagation(); pickChild(+b.dataset.pk); home(); }; });
     var pg = document.getElementById('prog'); if (pg) pg.onclick = function () { progressView(); };
     scrollTop();
+  }
+
+  // ---------------------------------------------------------------- practice from the question bank (no SMS, any time)
+  function practiceBlock(c, ci) {
+    var list = c.practice || [];
+    if (!list.length) return '';
+    return '<div class="pbox"><div class="eyebrow">Practice</div><p class="muted">Short tests to learn more, as many as you want. Marked at once, with the right answers.</p>' +
+      list.map(function (b, bi) {
+        return '<button class="paper prac" data-c="' + ci + '" data-bank="' + bi + '"><span><b>' + esc(b.subject) + '</b><small>' + esc(b.cls) + (b.main ? '' : ' · revision') + ' · ' + b.count + ' questions' +
+          (b.test ? ' · TEST' : '') + '</small></span>' + (b.done ? '<span class="chip ok">' + b.done + ' done · ' + b.average + '%</span>' : '<span class="chip go">Practise</span>') + '</button>';
+      }).join('') + '</div>';
+  }
+  function topicOrder(b) {
+    // First the topics where the child is weak (lowest mark first), then the ones not tried yet, then the rest.
+    var weak = b.topics.filter(function (t) { return t.percent != null && t.percent < 60; }).sort(function (x, y) { return x.percent - y.percent; });
+    var fresh = b.topics.filter(function (t) { return t.percent == null; });
+    var good = b.topics.filter(function (t) { return t.percent != null && t.percent >= 60; });
+    return { weak: weak, rest: fresh.concat(good) };
+  }
+  function practiceHome(c, b) {
+    S.child = c; S.bank = b; S.paper = null;
+    setYoung(c.cls);
+    var o = topicOrder(b);
+    var row = function (t) {
+      return '<button class="paper" data-t="' + esc(t.id) + '"><span><b>' + esc(t.title) + '</b><small>' + (t.chapter ? esc(t.chapter) + ' · ' : '') + t.count + ' questions</small></span>' +
+        (t.percent == null ? '<span class="chip soft">New</span>' : '<span class="chip ' + (t.percent >= 60 ? 'ok' : 'warn') + '">' + t.percent + '%</span>') + '</button>';
+    };
+    var html = '<section class="card lift"><button class="back" id="bk">‹ All homework</button><div class="eyebrow">Practice · ' + esc(c.name) + '</div><h2>' + esc(b.subject) + '</h2>' +
+      '<p class="lead">' + esc(b.cls) + (b.main ? '' : ' (revision)') + ' · a test has up to ' + esc(b.perTest || 10) + ' questions. New questions come first, then the ones you got wrong.</p>' +
+      (b.open ? '<button class="btn primary wide" data-t="' + esc(b.open.topic) + '">Continue the test you started</button>' : '') +
+      '<button class="btn ' + (b.open ? '' : 'primary ') + 'wide" data-t="mix">🎲 Mix: all topics</button><p class="err" id="perr" hidden></p></section>';
+    if (o.weak.length) html += '<section class="card"><div class="eyebrow">Practise these first</div>' + o.weak.map(row).join('') + '</section>';
+    html += '<section class="card"><div class="eyebrow">' + (o.weak.length ? 'Other topics' : 'Topics') + '</div>' + o.rest.map(row).join('') + '</section>';
+    app.innerHTML = html;
+    document.getElementById('bk').onclick = function () { refresh().then(home); };
+    app.querySelectorAll('[data-t]').forEach(function (x) { x.onclick = function () { startPractice(c, b, x.dataset.t, x); }; });
+    scrollTop();
+  }
+  function startPractice(c, b, topic, btn) {
+    if (S.starting) return; S.starting = true;
+    var label = btn.innerHTML; btn.disabled = true; btn.textContent = 'Getting the questions…';
+    api('POST', '/kazi/c/practice/start', { k: K, studentId: c.studentId, bankId: b.bankId, topic: topic }, 3).then(function (r) {
+      S.starting = false; btn.disabled = false; btn.innerHTML = label;
+      if (!r || !r.ok) {
+        var e = document.getElementById('perr'); e.hidden = false;
+        e.textContent = r && r.__offline ? 'No internet. Turn on data, then tap again.' : (r && (r.messageEn || r.message)) || 'It did not work. Please try again.';
+        return;
+      }
+      b.open = { id: r.practice.id, topic: topic };
+      S.child = c; S.bank = b; S.paper = r.practice; S.i = 0;
+      var local = loadLocal();
+      S.answers = (local && local.answers) || {};
+      S.i = local && typeof local.pos === 'number' ? Math.max(0, Math.min(S.paper.questions.length - 1, local.pos)) : 0;
+      question();
+    });
+  }
+  function openPractice(c, id, then) {
+    return api('GET', '/kazi/c/practice?k=' + encodeURIComponent(K) + '&s=' + encodeURIComponent(c.studentId) + '&id=' + encodeURIComponent(id), null, 2).then(function (r) {
+      if (!r || !r.ok) return null;
+      var p = r.practice; p.result = r.result; S.child = c; S.paper = p;
+      return then ? then(p) : p;
+    });
+  }
+  function goBack() {
+    flush();
+    if (S.paper && S.paper.practice && S.bank) return practiceHome(S.child, S.bank);
+    home();
   }
 
   // ---------------------------------------------------------------- "My progress": this child's own work only
@@ -149,6 +219,18 @@
       [50, 80].map(function (g) { return '<line x1="0" x2="' + w + '" y1="' + y(g) + '" y2="' + y(g) + '" stroke="#e7e0cf" stroke-dasharray="4 4"/><text x="' + (w - 2) + '" y="' + (y(g) - 3) + '" text-anchor="end" font-size="10" fill="#5d6680">' + g + '%</text>'; }).join('') +
       line + points.map(function (p, i) { return '<circle cx="' + x(p, i).toFixed(1) + '" cy="' + y(p.percent).toFixed(1) + '" r="4.5" fill="' + (p.practice ? '#e9c46a' : '#13306b') + '"/>'; }).join('') + '</svg>';
   }
+  /** "Practise more" from My progress: the subject where the child is weakest (by practice and homework), else the first one. */
+  function weakestBank(c, p) {
+    var list = c.practice || [];
+    var score = function (b) { var s = (p.subjects || []).filter(function (x) { return String(x.subject).toLowerCase() === String(b.subject).toLowerCase(); })[0]; var v = s ? (s.average != null ? s.average : s.practiceAverage) : null; return v == null ? 101 : v; };
+    return list.slice().sort(function (a, b) { return (b.main - a.main) || (score(a) - score(b)); })[0];
+  }
+  function bankOf(c, subject) {
+    var list = c.practice || [];
+    for (var i = 0; i < list.length; i++) if (String(list[i].subject).toLowerCase() === String(subject).toLowerCase() && list[i].main) return i;
+    for (var j = 0; j < list.length; j++) if (String(list[j].subject).toLowerCase() === String(subject).toLowerCase()) return j;
+    return -1;
+  }
   function progressView() {
     var d = S.data, ci = pickedIndex(); if (ci < 0) return;
     var c = d.children[ci], p = c.progress || { work: [], subjects: [] };
@@ -157,15 +239,18 @@
     var html = '<section class="card lift"><button class="back" id="bk">‹ All homework</button><div class="eyebrow">My progress</div><h2>' + esc(c.name) + '</h2>' +
       '<div class="stats"><div><b>' + (p.done || 0) + '</b><span>homework done</span></div><div><b>' + (p.average == null ? '–' : p.average + '%') + '</b><span>homework average</span></div>' +
       (p.practiceDone ? '<div><b>' + p.practiceDone + '</b><span>practice tests · ' + p.practiceAverage + '%</span></div>' : '') + '</div>' +
-      (p.done ? '' : '<p class="lead">When ' + esc(c.name) + ' finishes homework, the marks and a graph show here.</p>') + '</section>';
+      (p.done || p.practiceDone ? '' : '<p class="lead">When ' + esc(c.name) + ' finishes homework, the marks and a graph show here.</p>') +
+      ((c.practice || []).length ? '<button class="btn wide" id="pmore">✏️ Practise more</button>' : '') + '</section>';
     (p.subjects || []).forEach(function (s) {
-      html += '<section class="card"><div class="subj"><h3>' + esc(s.subject) + '</h3>' + (s.average == null ? '' : '<span class="chip' + (s.average >= 50 ? ' ok' : '') + '">' + s.average + '%</span>') + '</div>' + chart(s.points) +
+      var bi = bankOf(c, s.subject);
+      html += '<section class="card"><div class="subj"><h3>' + esc(s.subject) + '</h3>' + (s.average == null ? (s.practiceAverage == null ? '' : '<span class="chip go">practice ' + s.practiceAverage + '%</span>') : '<span class="chip' + (s.average >= 50 ? ' ok' : '') + '">' + s.average + '%</span>') + '</div>' + chart(s.points) +
         (s.praise.length ? '<p class="note green">⭐ Well done: <b>' + s.praise.map(esc).join(', ') + '</b></p>' : '') +
-        (s.practise.length ? '<p class="note gold">✏️ Practise: <b>' + s.practise.map(esc).join(', ') + '</b></p>' : '') + '</section>';
+        (s.practise.length ? '<p class="note gold">✏️ Practise: <b>' + s.practise.map(esc).join(', ') + '</b></p>' : '') +
+        (bi >= 0 ? '<button class="btn wide" data-more="' + bi + '">✏️ Practise more</button>' : '') + '</section>';
     });
     if ((p.work || []).length) {
       html += '<section class="card"><div class="eyebrow">All work</div>' + p.work.map(function (w, wi) {
-        var has = c.papers.some(function (x) { return x.id === w.paperId && x.result; });
+        var has = w.practiceId || c.papers.some(function (x) { return x.id === w.paperId && x.result; });
         return '<div class="wk"><div><b>' + esc(w.subject) + '</b><small>' + esc(w.practice ? 'Practice' : (w.kind === 'likizo' ? 'Holiday homework' : 'Homework')) + ' · ' + date(w.at) + '</small></div>' +
           '<span class="chip ' + (w.percent >= 50 ? 'ok' : '') + '">' + w.percent + '%</span>' +
           (has ? '<span class="wb"><button class="btn sm" data-open="' + wi + '">Open</button><button class="btn sm" data-wpdf="' + wi + '">PDF</button></span>' : '') + '</div>';
@@ -174,8 +259,23 @@
     app.innerHTML = html;
     var paperOf = function (wi) { var w = p.work[wi]; return c.papers.filter(function (x) { return x.id === w.paperId; })[0]; };
     document.getElementById('bk').onclick = home;
-    app.querySelectorAll('[data-open]').forEach(function (b) { b.onclick = function () { open(c, paperOf(+b.dataset.open)); }; });
-    app.querySelectorAll('[data-wpdf]').forEach(function (b) { b.onclick = function () { var x = paperOf(+b.dataset.wpdf); S.child = c; S.paper = x; pdf(x.result, b); }; });
+    var pm = document.getElementById('pmore'); if (pm) pm.onclick = function () { practiceHome(c, weakestBank(c, p)); };
+    app.querySelectorAll('[data-more]').forEach(function (b) { b.onclick = function () { practiceHome(c, c.practice[+b.dataset.more]); }; });
+    app.querySelectorAll('[data-open]').forEach(function (b) {
+      b.onclick = function () {
+        var w = p.work[+b.dataset.open];
+        if (!w.practiceId) return open(c, paperOf(+b.dataset.open));
+        S.bank = (c.practice || []).filter(function (x) { return x.subject === w.subject; })[0] || null;
+        openPractice(c, w.practiceId, function (x) { setYoung(c.cls); return x.result ? result(x.result) : null; });
+      };
+    });
+    app.querySelectorAll('[data-wpdf]').forEach(function (b) {
+      b.onclick = function () {
+        var w = p.work[+b.dataset.wpdf];
+        if (w.practiceId) return openPractice(c, w.practiceId, function (x) { pdf(x.result, b); });
+        var x = paperOf(+b.dataset.wpdf); S.child = c; S.paper = x; pdf(x.result, b);
+      };
+    });
     scrollTop();
   }
 
@@ -205,7 +305,7 @@
       html += '</section>';
     }
     app.innerHTML = html;
-    document.getElementById('bk').onclick = function () { flush(); home(); };
+    document.getElementById('bk').onclick = goBack;
     document.getElementById('go').onclick = function () { question(); };
     document.getElementById('qp').onclick = function () { pdf(null, this); };
     scrollTop();
@@ -310,7 +410,7 @@
     var pct = Math.round(((S.i + 1) / total) * 100);
     var prevPassage = S.i > 0 && p.questions[S.i - 1].passage === q.passage;
     app.innerHTML = '<section class="card lift q">' +
-      '<div class="qtop"><button class="back" id="bk">‹ All homework</button><span class="save" id="sv">' + esc(S.saveState) + '</span></div>' +
+      '<div class="qtop"><button class="back" id="bk">' + (p.practice ? '‹ Practice' : '‹ All homework') + '</button><span class="save" id="sv">' + esc(S.saveState) + '</span></div>' +
       '<div class="bar"><span style="width:' + pct + '%"></span></div>' +
       '<div class="qmeta"><span>Question <b>' + (S.i + 1) + '</b> of ' + total + '</span><span>' + q.marks + (q.marks === 1 ? ' mark' : ' marks') + '</span></div>' +
       (q.section ? '<div class="eyebrow">' + esc(q.section) + '</div>' : '') +
@@ -335,7 +435,7 @@
       box.appendChild(widget(q.input, S.answers[q.n], function (v) { setAnswer(q.n, v); markDot(); }));
     }
     function markDot() { var d = app.querySelector('.dot.cur'); if (d) d.classList.toggle('done', filled(S.answers[q.n])); }
-    document.getElementById('bk').onclick = function () { flush(); home(); };
+    document.getElementById('bk').onclick = goBack;
     document.getElementById('pv').onclick = function () { if (S.i) { goTo(S.i - 1); flush(); question(); } };
     document.getElementById('nx').onclick = function () { if (S.i < total - 1) { goTo(S.i + 1); flush(); question(); } else { flush(); review(); } };
     app.querySelectorAll('.dot').forEach(function (b) { b.onclick = function () { goTo(+b.dataset.i); flush(); question(); }; });
@@ -351,6 +451,7 @@
   function flush() {
     clearTimeout(timer);
     if (!S.dirty || !S.paper || S.paper.result) return Promise.resolve();
+    if (S.paper.practice) { S.dirty = false; showSave('Saved on this phone'); return Promise.resolve(); } // a practice test is kept on the phone until it is sent
     S.dirty = false;
     var body = { k: K, studentId: S.child.studentId, paperId: S.paper.id, answers: S.answers, pos: S.i };
     return api('POST', '/kazi/c/save', body).then(function (r) {
@@ -379,9 +480,11 @@
       if (empty.length && !confirm(empty.length + (empty.length === 1 ? ' question has' : ' questions have') + ' no answer. Send anyway?')) return;
       S.sending = true; btn.disabled = true; btn.textContent = 'Sending…';
       clearTimeout(timer);
-      api('POST', '/kazi/c/send', { k: K, studentId: S.child.studentId, paperId: p.id, answers: S.answers }, 3).then(function (r) {
+      var call = p.practice ? api('POST', '/kazi/c/practice/send', { k: K, studentId: S.child.studentId, practiceId: p.id, answers: S.answers }, 3)
+        : api('POST', '/kazi/c/send', { k: K, studentId: S.child.studentId, paperId: p.id, answers: S.answers }, 3);
+      call.then(function (r) {
         S.sending = false;
-        if (r && r.ok && r.result) { p.result = r.result; p.draft = null; clearLocal(); return result(r.result); }
+        if (r && r.ok && r.result) { p.result = r.result; p.draft = null; clearLocal(); if (p.practice && S.bank) S.bank.open = null; return result(r.result); }
         btn.disabled = false; btn.textContent = 'Try sending again';
         var e = document.getElementById('err'); e.hidden = false;
         e.textContent = r && r.__offline ? 'No internet. Your answers are kept on this phone. Turn on data, then tap again.' : (r && (r.messageEn || r.message)) || 'It did not work. Please try again.';
@@ -420,7 +523,7 @@
         var cls = it.waiting ? 'wait' : it.correct ? 'right' : it.got > 0 ? 'half' : 'wrong';
         return '<div class="mk ' + cls + '"><span class="n">' + q.n + '</span><span class="g">' + (it.waiting ? 'Teacher' : it.got + '/' + it.marks) + '</span></div>';
       }).join('') + '</div>' +
-      (showAns ? '' : '<p class="muted">The correct answers will show here after the homework closes.</p>') + '</section>' +
+      (showAns || p.practice ? '' : '<p class="muted">The correct answers will show here after the homework closes.</p>') + '<p class="err" id="perr2" hidden></p></section>' +
       (fix.length ? '<section class="card"><div class="eyebrow">Learn from your mistakes</div>' + fix.map(function (q) {
         var it = byN[q.n];
         return '<div class="fix"><div class="fq"><span class="fn">' + q.n + '</span>' + fmt(q.text) + '</div>' +
@@ -428,8 +531,17 @@
           (it.learn ? '<div class="learn">💡 ' + fmt(it.learn) + '</div>' : '') +
           (it.answer ? '<div class="right">Correct answer: <b>' + fmt(it.answer) + '</b></div>' : '') + '</div>';
       }).join('') + '</section>' : '') +
-      '<section class="card"><div class="nav"><button class="btn" id="bk">‹ All homework</button><button class="btn primary" id="pdf2">⬇ Download PDF</button></div></section>';
-    document.getElementById('bk').onclick = function () { refresh().then(home); };
+      (p.practice && S.bank ? '<section class="card"><button class="btn primary wide" id="again">✏️ Another test</button></section>' : '') +
+      '<section class="card"><div class="nav"><button class="btn" id="bk">' + (p.practice ? '‹ Practice' : '‹ All homework') + '</button><button class="btn primary" id="pdf2">⬇ Download PDF</button></div></section>';
+    document.getElementById('bk').onclick = function () {
+      refresh().then(function () {
+        if (!p.practice || !S.bank) return home();
+        var c = S.data.children.filter(function (x) { return x.studentId === S.child.studentId; })[0];
+        var b = c && (c.practice || []).filter(function (x) { return x.bankId === S.bank.bankId; })[0];
+        return c && b ? practiceHome(c, b) : home();
+      });
+    };
+    var ag = document.getElementById('again'); if (ag) ag.onclick = function () { startPractice(S.child, S.bank, p.topic || 'mix', ag); };
     document.getElementById('pdf').onclick = function () { pdf(r, this); };
     document.getElementById('pdf2').onclick = function () { pdf(r, this); };
     scrollTop();
@@ -443,7 +555,7 @@
     var err = document.getElementById('perr'); if (err) err.hidden = true;
     pdfTool = pdfTool || new Promise(function (ok, bad) {
       if (window.KaziPdf) return ok();
-      var s = document.createElement('script'); s.src = 'kazi-pdf.js?v=3'; s.onload = function () { ok(); }; s.onerror = function () { pdfTool = null; bad(new Error('load')); };
+      var s = document.createElement('script'); s.src = 'kazi-pdf.js?v=4'; s.onload = function () { ok(); }; s.onerror = function () { pdfTool = null; bad(new Error('load')); };
       document.head.appendChild(s);
     });
     var d = S.data;

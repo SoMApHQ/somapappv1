@@ -28,6 +28,7 @@ import { sendOneSms } from './one_sms.js';
 import { alreadyGot, freshText, targetOf } from './follow.js';
 import { FAIL_WINDOW_MS, KEY_RE, MAX_FAILS_PER_WINDOW, ipHash, newKey } from './reports.js';
 import { normalizeRole, sha256Hex } from './util.js';
+import { BANK_ROUND, bankPictureAllowed, bankTeacherView, decideBank, editBank, mergePractice, practiceForFamily, runBanks } from './practice.js';
 
 const PUBLIC_HEADERS = { 'x-robots-tag': 'noindex, nofollow', 'referrer-policy': 'no-referrer', 'cache-control': 'no-store' };
 const EAT = 3 * 3600 * 1000;
@@ -864,6 +865,7 @@ export async function runKazi(env, now = nowOf(env)) {
       out.noAnswer++;
     }
   }
+  out.banks = await runBanks(env, now).catch(() => null);
   // Automatic SMS (second SMS, leftovers of a pressed button) never at night.
   if (!isNight(now)) out.pumped = await kaziPump(env, '', '', 'auto:kazi', 20).catch(() => null);
   return out;
@@ -926,6 +928,7 @@ export async function getTeacher(request, env, ctx) {
   const link = await guardedLink(request, env, ctx, key, ['teacher', ...STAFF_KINDS]);
   const now = nowOf(env);
   countView(env, ctx, key, now);
+  if (link.round === BANK_ROUND) return json(await bankTeacherView(env, link, now), 200, PUBLIC_HEADERS);
   return json(await teacherView(env, link, now), 200, PUBLIC_HEADERS);
 }
 
@@ -945,14 +948,8 @@ async function remarkAll(db, schoolId, paperId, paper) {
   if (stmts.length) await db.batch(stmts);
 }
 
-export async function editTeacher(request, env, ctx, body) {
-  const key = s(body.k, 20);
-  const link = await guardedLink(request, env, ctx, key, ['teacher', 'office']);
-  const db = env.DB; const now = nowOf(env);
-  const p = await ownPaper(db, link, body.paperId);
-  const paper = JSON.parse(p.paper);
-  const q = (paper.questions || []).find((x) => Number(x.n) === Number(body.n));
-  if (!q) throw new HttpError(404, 'NO_QUESTION', 'Swali halipo.', 'Question not found.');
+/** One change by a teacher (or the office) to one question: the same rules for papers and question banks. */
+export function applyEdit(q, body) {
   const op = s(body.op, 10);
   let input = q.input;
   if (input.type === 'parts' && (op === 'answer' || op === 'accept')) {
@@ -990,6 +987,18 @@ export async function editTeacher(request, env, ctx, body) {
     if (!(input.accept || []).includes(value)) input.accept = [...(input.accept || []), value].slice(0, 12);
   } else throw new HttpError(400, 'BAD_OP', 'Kitendo hakijulikani.', 'Unknown action.');
   if (!q.removed && !selfCheck(q.input)) throw new HttpError(400, 'SELF_CHECK', 'Jibu hilo haliwezi kusahihishwa na simu. Liandike tena.', 'The phone cannot mark this answer as right. Please write it again.');
+}
+
+export async function editTeacher(request, env, ctx, body) {
+  const key = s(body.k, 20);
+  const link = await guardedLink(request, env, ctx, key, ['teacher', 'office']);
+  const db = env.DB; const now = nowOf(env);
+  if (link.round === BANK_ROUND) return json(await editBank(env, link, body, now), 200, PUBLIC_HEADERS);
+  const p = await ownPaper(db, link, body.paperId);
+  const paper = JSON.parse(p.paper);
+  const q = (paper.questions || []).find((x) => Number(x.n) === Number(body.n));
+  if (!q) throw new HttpError(404, 'NO_QUESTION', 'Swali halipo.', 'Question not found.');
+  applyEdit(q, body);
   if (!active(paper).length) throw new HttpError(400, 'EMPTY_PAPER', 'Kazi haiwezi kubaki bila swali.', 'A paper cannot be left with no questions.');
   paper.totalMarks = totalOf(paper);
   const txt = JSON.stringify(paper);
@@ -1002,6 +1011,7 @@ export async function decideTeacher(request, env, ctx, body) {
   const key = s(body.k, 20);
   const link = await guardedLink(request, env, ctx, key, 'teacher');
   const db = env.DB; const now = nowOf(env);
+  if (link.round === BANK_ROUND) return json(await decideBank(env, link, body, now), 200, PUBLIC_HEADERS);
   const p = await ownPaper(db, link, body.paperId);
   const decision = s(body.decision, 10);
   if (decision === 'approve') {
@@ -1101,7 +1111,7 @@ function progressOf(child, papers, attOf) {
 
 async function familyView(env, link, now) {
   const db = env.DB;
-  const { kids, papers, withPapers, forChild } = await familyPapers(db, link);
+  const { kids, papers, withPapers, forChild, years } = await familyPapers(db, link);
   const st = await settingsOf(db, link.school_id, link.round.replace(/-jaribio$/, ''));
   const open = roundOpen(st, now);
   const rounds = await roundsOpen(db, link.school_id, papers, now);
@@ -1110,12 +1120,14 @@ async function familyView(env, link, now) {
   const { results: atts } = await db.prepare(`SELECT * FROM kazi_attempts WHERE school_id = ?1 AND student_id IN (SELECT json_extract(value, '$.studentId') FROM json_each(?2))`)
     .bind(link.school_id, JSON.stringify(kids)).all();
   const attOf = new Map((atts || []).map((a) => [`${a.paper_id}|${a.student_id}`, a]));
+  const practice = await practiceForFamily(env, link, kids, years, now);
   return {
     ok: true, school: schoolSms(link.school_id), schoolId: link.school_id, letterhead: letterhead(link.school_id), open: open.open, why: open.why || null, closed: Boolean(open.closed), closesAt: st.closesAt || 0, showAnswers: st.showAnswers,
     // A child with no paper at all (e.g. a leaver) is not shown. Every round the school opened is on the same link.
-    children: kids.filter((c) => withPapers.has(c.studentId)).map((c) => ({
+    children: kids.filter((c) => withPapers.has(c.studentId) || (practice.get(c.studentId) || {}).banks?.length).map((c) => ({
       studentId: c.studentId, name: c.name, cls: c.cls, notReady: !forChild(c, papers).length,
-      progress: progressOf(c, forChild(c, papers), attOf),
+      progress: mergePractice(progressOf(c, forChild(c, papers), attOf), practice.get(c.studentId)),
+      practice: (practice.get(c.studentId) || {}).banks || [],
       papers: forChild(c, live).map((p) => {
         const paper = JSON.parse(p.paper); const ro = rounds.get(p.round);
         const a = attOf.get(`${p.id}|${c.studentId}`);
@@ -1215,6 +1227,10 @@ export async function getPicture(request, env, ctx) {
   if (!link) return guardedLink(request, env, ctx, key, 'family'); // counts the wrong key, throws
   const pic = /^[A-Za-z0-9]{16,40}$/.test(picId) ? await db.prepare('SELECT * FROM kazi_pictures WHERE id = ?1 AND school_id = ?2').bind(picId, link.school_id).first() : null;
   if (!pic) throw new HttpError(404, 'NO_PICTURE', 'Picha haipo.', 'No picture.');
+  if (await bankPictureAllowed(env, link, pic.paper_id, nowOf(env))) {
+    const b = pic.data instanceof Uint8Array ? pic.data : new Uint8Array(pic.data);
+    return new Response(b, { status: 200, headers: { 'content-type': pic.mime, 'cache-control': 'private, max-age=86400', 'x-robots-tag': 'noindex', 'referrer-policy': 'no-referrer' } });
+  }
   const papers = link.kind === 'family' ? (await familyPapers(db, link)).papers : await teacherPapers(db, link);
   if (!papers.some((p) => (p.source_id || p.id) === pic.paper_id)) throw new HttpError(404, 'NO_PICTURE', 'Picha haipo.', 'Picture not on this link.');
   const bytes = pic.data instanceof Uint8Array ? pic.data : new Uint8Array(pic.data);
@@ -1245,3 +1261,10 @@ export async function kaziOfficeLink(env, staff, body) {
   await env.DB.prepare('UPDATE kazi_links SET expires_at = ?2 WHERE key = ?1').bind(link.key, expiresAt).run();
   return { ok: true, mode, key: link.key, url: `https://${SITE}/kazi/t/?k=${link.key}`, expiresAt };
 }
+
+// ------------------------------------------------------------------ shared with practice.js (question banks and practice)
+export const _k = {
+  s, nowOf, HOUR, DAY, EAT, SITE, PUBLIC_HEADERS, ID_RE, guardedLink, countView, classByYear, classIn, settingsOf, roundOpen, scoreOf, cleanAnswers, resultView,
+  withPictureIds, pictureIdsFor, needsMinus, active, totalOf, selfCheck, teacherMap, upsertLink, queueSms, assertAdmin, isNight, schoolSms, letterhead, onePart,
+  familyExpiry, STAFF_KINDS, canonClass, subjectKey, classRank, maskPhone, familyRoundSql,
+};

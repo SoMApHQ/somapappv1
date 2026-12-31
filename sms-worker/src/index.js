@@ -22,6 +22,7 @@
 //  POST /vyeti/settings                 { schoolId, settings }
 //  POST /vyeti/batches/create|messages|update, GET /vyeti/batches, /vyeti/batches/get   scheduled certificate batches (cron every 10 min)
 //  /kazi/t, /kazi/c, /kazi/pic          public homework pages (teacher link, family link); /kazi/admin|settings|send|pump|test staff card (src/kazi.js)
+//  /kazi/c/practice*, /kazi/banks*      practice from the question bank (family link) and the banks' card (src/practice.js)
 //  HQ only:
 //  GET  /hq/overview
 //  POST /hq/config                      { mode, fallbackSenderId, sandboxSenderId, buyPricePerSms }
@@ -49,9 +50,10 @@ import { handleFomu, runFomu } from './fomu.js';
 import { decideJob, listJobs, runRatiba, saveSettings as saveRatibaSettings } from './ratiba.js';
 import { auditRefs, listSnapshots, assignReceipt, cleanupStatement, createStatementLinks, getReceipt, getStatement, noteStatement, pendingSubmissions, refStatus, reserveRef, runStatement, saveSnapshots, submissionDecided, submissionsQueued, submitPayment } from './statement.js';
 import { decideTeacher, editTeacher, getFamily, getPicture, getTeacher, kaziAdmin, kaziOfficeLink, kaziPumpStaff, kaziSend, kaziRetry, kaziFamilyLink, kaziSettings, kaziStudent, kaziTest, markTeacher, runKazi, saveFamily, sendFamily } from './kazi.js';
+import { banksAdmin, banksOpen, banksSend, banksSettings, getPractice, sendPractice, startPractice } from './practice.js';
 import { choosePlan, cleanupPlan, createPlanLinks, getPlan, notePlan, planAdmin, planDecided, planQueued, runPlan } from './plan.js';
 
-export const VERSION = 'kazi-2026-12-30';
+export const VERSION = 'kazi-2027-01-01-practice';
 
 // /me only DISPLAYS the mode, so it may reuse the settings read in the last 15 s (one database trip less,
 // ~0.4 s from Dar es Salaam). Sending always reads them fresh (send.js).
@@ -145,6 +147,10 @@ export async function handle(request, env, ctx) {
   if (method === 'POST' && path === '/kazi/c/save') return saveFamily(request, env, ctx, await readJson(request));
   if (method === 'POST' && path === '/kazi/c/send') return sendFamily(request, env, ctx, await readJson(request));
   if (method === 'GET' && path === '/kazi/pic') return getPicture(request, env, ctx);
+  // Practice from the question bank (same family link): the Worker picks and marks, the page never gets an answer first.
+  if (method === 'GET' && path === '/kazi/c/practice') return getPractice(request, env, ctx);
+  if (method === 'POST' && path === '/kazi/c/practice/start') return startPractice(request, env, ctx, await readJson(request));
+  if (method === 'POST' && path === '/kazi/c/practice/send') return sendPractice(request, env, ctx, await readJson(request));
   if (method === 'GET' && path === '/r') return getReport(request, env, (key, t) => findCertForView(env, key, t)); // public: one PDF per key, no login
 
   const claims = await verifyIdToken(bearerToken(request), env);
@@ -212,6 +218,10 @@ export async function handle(request, env, ctx) {
   if (method === 'POST' && path === '/kazi/test') return json(await kaziTest(env, staff, body));
   if (method === 'GET' && path === '/kazi/student') return json(await kaziStudent(env, staff, url));
   if (method === 'POST' && path === '/kazi/office-link') return json(await kaziOfficeLink(env, staff, body));
+  if (method === 'GET' && path === '/kazi/banks') return json(await banksAdmin(env, staff, url, fb));
+  if (method === 'POST' && path === '/kazi/banks/send') return json(await banksSend(env, staff, body, fb));
+  if (method === 'POST' && path === '/kazi/banks/open') return json(await banksOpen(env, staff, body));
+  if (method === 'POST' && path === '/kazi/banks/settings') return json(await banksSettings(env, staff, body));
   if (method === 'POST' && path === '/s/snapshots') return json(await saveSnapshots(env, staff, body));
   if (method === 'GET' && path === '/s/snapshots') return json(await listSnapshots(env, staff, url));
   if (method === 'GET' && path === '/s/pending') return json(await pendingSubmissions(env, staff, url));
