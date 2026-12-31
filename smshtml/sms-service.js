@@ -121,11 +121,34 @@
      * Send prepared messages. messages: [{ phone, text, ref }] — ONE per phone,
      * already filled in. Returns a full report; never throws for per-message problems.
      */
-    async function sendAll({ schoolId, purpose, name, messages, onProgress, chunkSize }) {
+    // Before a send: how many will NOT get it, and why (wrong number, failed twice before, no number in the record).
+    // Shown only when something is wrong; the office sends to the rest or stops. A failed check never blocks a send.
+    async function beforeSend(schoolId, rows) {
+      if (typeof document === 'undefined' || rows.length < 2) return true;
+      let pc = null;
+      try { pc = await api('POST', '/sms/precheck', { schoolId, phones: rows.map((r) => r.phone) }); } catch (_) { return true; }
+      if (!pc || !(pc.invalid || pc.failedTwice || pc.noNumber || pc.schoolNoPhone)) return true;
+      return new Promise((resolve) => {
+        const back = document.createElement('div');
+        back.style.cssText = 'position:fixed;inset:0;background:rgba(10,26,63,.45);z-index:9999;display:flex;align-items:center;justify-content:center;padding:12px';
+        const line = (n, t) => (n ? `<li><b>${n}</b> ${t}</li>` : '');
+        back.innerHTML = `<div style="background:#fff;color:#18213a;border-radius:16px;max-width:460px;width:100%;padding:18px;font:15px/1.45 system-ui,sans-serif;box-shadow:0 20px 60px rgba(0,0,0,.25)">
+          <h3 style="margin:0 0 6px;color:#0a1a3f">Kabla ya kutuma</h3><p style="margin:0 0 6px">SMS zitakwenda kwa namba <b>${pc.willSend}</b>. Hawatapata, au huenda wasipate:</p><ul style="margin:0 0 8px;padding-left:20px">
+          ${line(pc.noNumber, 'hawana namba')}${line(pc.invalid, 'namba si sahihi')}${line(pc.failedTwice, 'zimeshindwa mara mbili kabla (bado zitajaribiwa)')}</ul>
+          ${pc.schoolNoPhone ? `<p style="margin:0 0 8px;color:#5d6680;font-size:13.5px">Shuleni: watoto ${pc.schoolNoPhone} hawana namba sahihi kwenye rekodi, kwa hiyo hawapati SMS yoyote. Orodha: Mawasiliano → "Hawajapata SMS".</p>` : ''}
+          <div style="display:flex;gap:8px;justify-content:flex-end"><button data-x="0" style="border:1px solid #cfd6e4;background:#fff;border-radius:10px;padding:9px 13px;font-weight:700">Ghairi</button>
+          <button data-x="1" style="border:0;background:#13306b;color:#fff;border-radius:10px;padding:9px 13px;font-weight:700">Tuma kwa ${pc.willSend}</button></div></div>`;
+        back.addEventListener('click', (e) => { const b = e.target.closest('[data-x]'); if (!b) return; back.remove(); resolve(b.dataset.x === '1'); });
+        document.body.appendChild(back);
+      });
+    }
+
+    async function sendAll({ schoolId, purpose, name, messages, onProgress, chunkSize, precheck = true }) {
       const size = Math.min(CHUNK_SIZE, Math.max(1, Number(chunkSize) || CHUNK_SIZE));
       const rows = (messages || []).map((m, i) => ({ i, ref: m.ref === undefined ? String(i) : String(m.ref), phone: String(m.phone || ''), text: String(m.text || ''), status: 'not_sent', reason: null, units: 0 }));
       const report = { campaignId: null, total: rows.length, sent: 0, failed: 0, rejected: 0, notSent: 0, unitsUsed: 0, walletBalance: null, mode: null, stoppedBy: null, rows };
       if (!rows.length) return finalise(report);
+      if (precheck && !(await beforeSend(schoolId, rows))) { report.stoppedBy = { code: 'CANCELLED', message: 'Umeghairi kabla ya kutuma. Hakuna SMS iliyotumwa.' }; return finalise(report); }
 
       const estimatedUnits = rows.reduce((s, r) => s + core.countSmsParts(r.text).parts, 0);
       const started = await api('POST', '/campaigns/start', { schoolId, purpose, name, estimatedRecipients: rows.length, estimatedUnits });
@@ -249,6 +272,12 @@
       kaziSettings: (schoolId, body) => api('POST', '/kazi/settings', { schoolId, ...body }),
       kaziSend: (schoolId, body) => api('POST', '/kazi/send', { schoolId, ...body }),
       kaziPump: (schoolId, round) => api('POST', '/kazi/pump', { schoolId, round }),
+      phoneChange: (schoolId, body) => api('POST', '/phone/change', { schoolId, ...body }),
+      phoneHistory: (schoolId) => api('GET', `/phone/history?school=${encodeURIComponent(schoolId)}`),
+      unreached: (schoolId, days, year) => api('GET', `/sms/unreached?school=${encodeURIComponent(schoolId)}&days=${Number(days) || 30}${year ? '&year=' + Number(year) : ''}`),
+      deliveryCheck: (schoolId, before) => api('POST', '/sms/delivery/check', { schoolId, before }),
+      resend: (schoolId, messageId) => api('POST', '/sms/resend', { schoolId, messageId }),
+      markCalled: (schoolId, msisdn, messageId) => api('POST', '/sms/called', { schoolId, msisdn, messageId }),
       kaziRetry: (schoolId, round, ids) => api('POST', '/kazi/retry', { schoolId, round, ids }),
       kaziFamily: (schoolId, body) => api('POST', '/kazi/family', { schoolId, ...body }),
       kaziOfficeLink: (schoolId, round, mode) => api('POST', '/kazi/office-link', { schoolId, round, mode }),

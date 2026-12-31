@@ -229,7 +229,8 @@ ${(d.failed || []).length ? `<div class="kz-bad"><b>SMS ${d.failed.length} zimes
     box.innerHTML = (!links.length ? '<div class="kz-warn">Namba hii haina kiungo cha familia.</div>' : links.map(linkRow).join('')) + (live ? famActions(live.phone) : '');
   }
   const famActions = (phone) => { famPhone = phone; return `<div class="kz-btns"><span class="muted">Simu ${esc(phone)}:</span><input id="kzFamNew" inputmode="tel" placeholder="Namba mpya" style="max-width:170px">
-      <button class="kz-btn" data-act="fammove" type="button">Hamishia namba mpya</button><button class="kz-btn" data-act="famend" type="button">Funga kiungo tu</button>
+      <button class="kz-btn main" data-act="famfix" type="button" title="Rekodi ya mtoto, namba za SMS, viungo vya kazi, ada na mpango">Badilisha namba ya mzazi kila mahali</button>
+      <button class="kz-btn" data-act="fammove" type="button">Hamishia kiungo cha kazi tu</button><button class="kz-btn" data-act="famend" type="button">Funga kiungo tu</button>
       <button class="kz-btn" data-act="famsms" type="button" title="SMS moja yenye kiungo, kwa namba hii">Tuma SMS ya kiungo</button></div>`; };
   function kidsBox(children) {
     const box = document.getElementById('kzFam'); if (!box) return;
@@ -237,9 +238,9 @@ ${(d.failed || []).length ? `<div class="kz-bad"><b>SMS ${d.failed.length} zimes
       · simu kwenye rekodi: ${c.phones.length ? c.phones.map(esc).join(', ') : '<span class="kz-flag">hakuna namba sahihi</span>'}
       ${c.links.length ? c.links.map((l) => linkRow(l)).join('') : '<div class="muted">Hana kiungo cha familia bado.</div>'}</div>`).join('');
   }
-  const fixRecordNote = (r) => `<div class="kz-warn"><b>Rekebisha pia rekodi ya mtoto</b>, la sivyo SMS ya kazi ijayo itaenda kwa namba ya zamani:
-      SoMAp → <a href="../ToSchoolerp/admission.html" target="_blank" rel="noopener">Admissions</a> → tafuta ${r.fixRecord.children.map((c) => '<b>' + esc(c.name) + '</b> (' + esc(c.cls) + ')').join(', ')} → Edit → namba ya mzazi = <b>${esc(r.fixRecord.newPhone)}</b> → Save.
-      Kisha fungua <a href="../finance.html" target="_blank" rel="noopener">Finance</a> mara moja: inasasisha orodha ya SMS.</div>`;
+  const fixRecordNote = (r, old) => `<div class="kz-warn"><b>Rekebisha pia rekodi ya mtoto</b> (${r.fixRecord.children.map((c) => '<b>' + esc(c.name) + '</b> (' + esc(c.cls) + ')').join(', ')}), la sivyo SMS ya kazi ijayo itaenda kwa namba ya zamani:
+      <button class="kz-btn sm main" data-act="famfix" data-old="${esc(old)}" data-new="${esc(r.fixRecord.newPhone)}" type="button">Badilisha namba ya mzazi kila mahali</button>
+      (rekodi ya mtoto, namba za SMS, viungo vya ada na mpango).</div>`;
   async function famAct(act, b) {
     const q = document.getElementById('kzFamOld').value.trim();
     const box = document.getElementById('kzFam');
@@ -257,6 +258,12 @@ ${(d.failed || []).length ? `<div class="kz-bad"><b>SMS ${d.failed.length} zimes
         return kidsBox((await ctx.svc.kaziFamily(ctx.schoolId, { action: 'name', name: q })).children);
       }
       const old = famPhone;
+      if (act === 'famfix') {
+        if (!window.SomapPhoneChange) { box.insertAdjacentHTML('afterbegin', '<div class="kz-bad">Pakia ukurasa upya.</div>'); return; }
+        const nwIn = document.getElementById('kzFamNew');
+        window.SomapPhoneChange.open({ old: b.dataset.old || old, new: b.dataset.new || (nwIn ? nwIn.value.trim() : ''), schoolId: ctx.schoolId, svc: ctx.svc });
+        return;
+      }
       if (act === 'famend') {
         if (!(await confirmBox('Funga kiungo?', '<p>Kiungo cha namba ' + esc(old) + ' kitaacha kufanya kazi. Historia ya watoto inabaki.</p>', 'Funga'))) return;
         await ctx.svc.kaziFamily(ctx.schoolId, { action: 'end', phone: old, confirm: true });
@@ -265,7 +272,7 @@ ${(d.failed || []).length ? `<div class="kz-bad"><b>SMS ${d.failed.length} zimes
         if (!(await confirmBox('Hamishia namba mpya?', `<p>Kiungo cha ${esc(old)} kinafungwa, na ${esc(nw)} kinapata kiungo chake chenye watoto na historia yao. Hakuna SMS inayotumwa mpaka ubonyeze "Tuma SMS ya kiungo".</p>`, 'Hamisha'))) return;
         const r = await ctx.svc.kaziFamily(ctx.schoolId, { action: 'move', phone: old, newPhone: nw, confirm: true });
         famBox([r.link]);
-        box.insertAdjacentHTML('afterbegin', fixRecordNote(r));
+        box.insertAdjacentHTML('afterbegin', fixRecordNote(r, old));
         return;
       } else if (act === 'famsms') {
         if (!(await confirmBox('Tuma SMS?', '<p>SMS moja yenye kiungo cha familia, kwa namba ' + esc(old) + '.</p>', 'Tuma'))) return;

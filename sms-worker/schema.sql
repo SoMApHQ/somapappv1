@@ -661,3 +661,35 @@ ALTER TABLE kazi_outbox ADD COLUMN retry INTEGER NOT NULL DEFAULT 0;
 -- Family links that are still live last 400 days from now (then 400 days from each use).
 UPDATE kazi_links SET expires_at = MAX(expires_at, CAST(strftime('%s', 'now') AS INTEGER) * 1000 + 400 * 86400000)
   WHERE kind = 'family' AND is_test = 0 AND expires_at > CAST(strftime('%s', 'now') AS INTEGER) * 1000;
+
+CREATE TABLE IF NOT EXISTS sms_followup (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  school_id TEXT NOT NULL,
+  msisdn TEXT NOT NULL,
+  message_id TEXT,
+  called_by TEXT NOT NULL,
+  called_at INTEGER NOT NULL,
+  note TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_sms_followup ON sms_followup (school_id, msisdn, called_at);
+CREATE TABLE IF NOT EXISTS sms_resends (
+  message_id TEXT NOT NULL,
+  n INTEGER NOT NULL,
+  school_id TEXT NOT NULL,
+  by_email TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (message_id, n)
+);
+CREATE TABLE IF NOT EXISTS phone_changes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  school_id TEXT NOT NULL,
+  old_msisdn TEXT NOT NULL,
+  new_msisdn TEXT NOT NULL,
+  students TEXT NOT NULL,
+  prefone TEXT NOT NULL,
+  fields TEXT,
+  links TEXT,
+  by_email TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_phone_changes ON phone_changes (school_id, at);
