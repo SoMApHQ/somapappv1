@@ -100,6 +100,11 @@ ${d.papers.map((p) => { const s = p.noAnswer && p.status === 'waiting' ? ['Mwali
   <td>${p.sent} / ${p.pupils}</td><td>${p.opened}</td><td>${p.finished}</td><td>${p.average == null ? '–' : p.scale ? `${Math.round(p.average * p.totalMarks / 100)} / ${p.totalMarks} × ${p.scale.factor} = <b>${Math.round(p.average * p.scale.to / 100)} / ${p.scale.to}</b>` : p.average + '%'}</td>
   <td class="kz-row-acts"><button class="kz-btn sm" data-act="look" data-id="${esc(p.id)}" type="button">Angalia</button><button class="kz-btn sm" data-act="sample" data-id="${esc(p.id)}" type="button">Mfano wa PDF</button></td></tr>`; }).join('')}
 </tbody></table></div>
+${(d.failed || []).length ? `<div class="kz-bad"><b>SMS ${d.failed.length} zimeshindwa kutumwa.</b> <button class="kz-btn sm" data-act="retry" type="button">Jaribu tena hizi tu</button>
+  <div class="kz-wrap"><table class="kz-tbl"><thead><tr><th>Simu</th><th>Kwa</th><th>Sababu</th></tr></thead><tbody>${d.failed.map((f) => `<tr><td>${esc(f.phone)}</td><td>${f.kind === 'family' ? 'Mzazi' : 'Mwalimu'}</td><td>${esc(f.why || 'haijulikani')}${f.retry ? ` <span class="muted">(jaribio ${f.retry + 1})</span>` : ''}</td></tr>`).join('')}</tbody></table></div></div>` : ''}
+<details><summary>Kiungo cha familia (namba ya simu imebadilika)</summary><div class="muted">Kiungo cha familia kinadumu mwaka mzima, kwa kazi zote. Mzazi akibadilisha namba: tafuta namba ya zamani, kisha hamishia kwenye namba mpya. Kiungo cha zamani kinafungwa; historia ya mtoto inabaki.</div>
+  <div class="kz-btns"><input id="kzFamOld" inputmode="tel" placeholder="Namba ya zamani" style="max-width:170px"><button class="kz-btn" data-act="famfind" type="button">Tafuta</button></div>
+  <div id="kzFam"></div></details>
 <details><summary>Mipangilio</summary><div class="kz-set">
   <label>Siku ya kufungua<input type="date" id="kzOpen" value="${toDate(st.opensAt)}"></label>
   <label>Siku ya kufunga<input type="date" id="kzClose" value="${toDate(st.closesAt)}"></label>
@@ -209,6 +214,37 @@ ${d.papers.map((p) => { const s = p.noAnswer && p.status === 'waiting' ? ['Mwali
     b.disabled = false;
   }
 
+  function famBox(links) {
+    const box = document.getElementById('kzFam'); if (!box) return;
+    const live = links.find((l) => !l.endedAt);
+    box.innerHTML = !links.length ? '<div class="kz-warn">Namba hii haina kiungo cha familia.</div>' : links.map((l) => `<div class="kz-ex">${l.endedAt ? '<b>Imefungwa</b> ' + esc(new Date(l.endedAt).toLocaleDateString('sw-TZ')) : '<b>Kinatumika</b>'} · ${l.children.map((c) => esc(c.name + ' (' + c.cls + ')')).join(', ')} · imefunguliwa mara ${num(l.views)}
+      ${l.endedAt ? '' : `<input class="kz-link" readonly value="${esc(l.url)}">`}</div>`).join('') + (live ? `<div class="kz-btns"><input id="kzFamNew" inputmode="tel" placeholder="Namba mpya" style="max-width:170px">
+      <button class="kz-btn" data-act="fammove" type="button">Hamishia namba mpya</button><button class="kz-btn" data-act="famend" type="button">Funga kiungo tu</button>
+      <button class="kz-btn" data-act="famsms" type="button" title="SMS moja yenye kiungo, kwa namba hii">Tuma SMS ya kiungo</button></div>` : '');
+  }
+  async function famAct(act) {
+    const old = document.getElementById('kzFamOld').value.trim();
+    const box = document.getElementById('kzFam');
+    try {
+      if (act === 'famfind') return famBox((await ctx.svc.kaziFamily(ctx.schoolId, { action: 'find', phone: old })).links);
+      if (act === 'famend') {
+        if (!(await confirmBox('Funga kiungo?', '<p>Kiungo cha namba hii kitaacha kufanya kazi. Historia ya watoto inabaki.</p>', 'Funga'))) return;
+        await ctx.svc.kaziFamily(ctx.schoolId, { action: 'end', phone: old, confirm: true });
+      } else if (act === 'fammove') {
+        const nw = document.getElementById('kzFamNew').value.trim();
+        if (!(await confirmBox('Hamishia namba mpya?', `<p>Kiungo cha ${esc(old)} kinafungwa, na ${esc(nw)} kinapata kiungo chake chenye watoto na historia yao. Hakuna SMS inayotumwa mpaka ubonyeze "Tuma SMS ya kiungo".</p>`, 'Hamisha'))) return;
+        const r = await ctx.svc.kaziFamily(ctx.schoolId, { action: 'move', phone: old, newPhone: nw, confirm: true });
+        document.getElementById('kzFamOld').value = nw;
+        return famBox([r.link]);
+      } else if (act === 'famsms') {
+        if (!(await confirmBox('Tuma SMS?', '<p>SMS moja yenye kiungo cha familia, kwa namba ' + esc(old) + '.</p>', 'Tuma'))) return;
+        await ctx.svc.kaziFamily(ctx.schoolId, { action: 'sms', phone: old, round, confirm: true });
+        await pumpAll();
+      }
+      famBox((await ctx.svc.kaziFamily(ctx.schoolId, { action: 'find', phone: old })).links);
+    } catch (err) { if (box) box.innerHTML = '<div class="kz-bad">' + esc(err && err.message || err) + '</div>'; }
+  }
+
   async function onClick(ev) {
     const b = ev.target.closest('[data-act]'); if (!b) return;
     const act = b.dataset.act;
@@ -217,6 +253,7 @@ ${d.papers.map((p) => { const s = p.noAnswer && p.status === 'waiting' ? ['Mwali
     if (act === 'look') return openOffice(b.dataset.id, 'p');
     if (act === 'sample') return openOffice(b.dataset.id, 'pdf');
     if (act === 'review') return reviewLink(b);
+    if (/^fam/.test(act)) return famAct(act);
     busy = true; b.disabled = true;
     try {
       if (act === 'teachers' || act === 'parents') {
@@ -228,6 +265,10 @@ ${d.papers.map((p) => { const s = p.noAnswer && p.status === 'waiting' ? ['Mwali
         else await prepareParents();
         await pumpAll();
         await load();
+      } else if (act === 'retry') {
+        if (!(await confirmBox('Jaribu tena?', `<p>SMS ${data.failed.length} zilizoshindwa tu zitatumwa tena. Nyingine hazitumwi tena.</p>`, 'Jaribu tena'))) return;
+        await ctx.svc.kaziRetry(ctx.schoolId, round, data.failed.map((f) => f.id));
+        await pumpAll();
       } else if (act === 'pump') {
         await pumpAll(); await load();
       } else if (act === 'save') {
@@ -247,7 +288,7 @@ ${d.papers.map((p) => { const s = p.noAnswer && p.status === 'waiting' ? ['Mwali
       say((progress ? progress.text.replace(/ Inaendelea.*$|\.\.\.$/, '') + ' ' : '') + (err && err.message || String(err)) + ' Bonyeza "Endelea kutuma" kuendelea.', 'kz-bad');
     } finally {
       busy = false; b.disabled = false;
-      if (act === 'parents' || act === 'teachers' || act === 'pump') load(); // the counts and "Endelea kutuma" show what is left
+      if (act === 'parents' || act === 'teachers' || act === 'pump' || act === 'retry') load(); // the counts and "Endelea kutuma" show what is left
     }
   }
 

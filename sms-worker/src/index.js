@@ -47,7 +47,7 @@ import { cleanupAda, createAdaLinks, getAda } from './ada.js';
 import { handleFomu, runFomu } from './fomu.js';
 import { decideJob, listJobs, runRatiba, saveSettings as saveRatibaSettings } from './ratiba.js';
 import { auditRefs, listSnapshots, assignReceipt, cleanupStatement, createStatementLinks, getReceipt, getStatement, noteStatement, pendingSubmissions, refStatus, reserveRef, runStatement, saveSnapshots, submissionDecided, submissionsQueued, submitPayment } from './statement.js';
-import { decideTeacher, editTeacher, getFamily, getPicture, getTeacher, kaziAdmin, kaziOfficeLink, kaziPumpStaff, kaziSend, kaziSettings, kaziStudent, kaziTest, markTeacher, runKazi, saveFamily, sendFamily } from './kazi.js';
+import { decideTeacher, editTeacher, getFamily, getPicture, getTeacher, kaziAdmin, kaziOfficeLink, kaziPumpStaff, kaziSend, kaziRetry, kaziFamilyLink, kaziSettings, kaziStudent, kaziTest, markTeacher, runKazi, saveFamily, sendFamily } from './kazi.js';
 import { choosePlan, cleanupPlan, createPlanLinks, getPlan, notePlan, planAdmin, planDecided, planQueued, runPlan } from './plan.js';
 
 export const VERSION = 'kazi-2026-12-30';
@@ -199,6 +199,8 @@ export async function handle(request, env, ctx) {
   if (method === 'POST' && path === '/kazi/settings') return json(await kaziSettings(env, staff, body));
   if (method === 'POST' && path === '/kazi/send') return json(await kaziSend(env, staff, body, fb));
   if (method === 'POST' && path === '/kazi/pump') return json(await kaziPumpStaff(env, staff, body));
+  if (method === 'POST' && path === '/kazi/retry') return json(await kaziRetry(env, staff, body));
+  if (method === 'POST' && path === '/kazi/family') return json(await kaziFamilyLink(env, staff, body));
   if (method === 'POST' && path === '/kazi/test') return json(await kaziTest(env, staff, body));
   if (method === 'GET' && path === '/kazi/student') return json(await kaziStudent(env, staff, url));
   if (method === 'POST' && path === '/kazi/office-link') return json(await kaziOfficeLink(env, staff, body));
