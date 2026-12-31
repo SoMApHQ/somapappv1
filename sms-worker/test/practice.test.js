@@ -205,20 +205,30 @@ test('never a question of homework that is still open; it comes back after the c
   assert.equal(sameQuestion({ fp: 'add 23 45', tok: new Set(['add', '23', '45']), ans: '68' }, { fp: 'add 34 12', tok: new Set(['add', '34', '12']), ans: '46' }), false, 'other numbers: another question');
 });
 
-test('the 2026 class until school opens, then the new class (the old one for revision)', async () => {
+test('from 1 January the new class (only the topics reached, from the scheme); the class of last year all open for revision', async () => {
   const { w } = await world();
   approve(w, BANK3); approve(w, 'bank-class-4-science');
   let r = await fam(w);
-  assert.deepEqual(r.data.children.find((c) => c.studentId === 'S1').practice.map((b) => [b.cls, b.main]), [['Class 3', true], ['Class 4', false]], 'opening day not known: last year\'s class first');
-  w.env.DB.sqlite.prepare("INSERT INTO kazi_rounds (school_id, round, settings, updated_at) VALUES (?, 'practice', ?, 1)").run(SOC, JSON.stringify({ questions: 10, openings: { 2027: { day: '2027-01-11', at: Date.now() } } }));
+  let amani = r.data.children.find((c) => c.studentId === 'S1');
+  assert.deepEqual(amani.practice.map((b) => [b.cls, b.main]), [['Class 4', true], ['Class 3', false]]);
+  // Before school opens: only the first topic of the new class; the old class has every topic.
+  assert.deepEqual(amani.practice[0].topics.map((t) => t.id), ['t01']);
+  assert.equal(amani.practice[0].upTo, true);
+  assert.deepEqual(amani.practice[1].topics.map((t) => t.id), ['t01', 't02']);
+  const start = (b) => pub(w, 'POST', '/kazi/c/practice/start', { k: 'FAMAAAAAAAAAAA', studentId: 'S1', ...b });
+  assert.equal((await start({ bankId: 'bank-class-4-science', topics: ['t02'], kind: 'quiz', accept: true })).status, 403, 'a later topic never before its time');
+  const mix = await start({ bankId: 'bank-class-4-science', topic: 'mix', kind: 'quiz', accept: true });
+  assert.ok(mix.data.practice.questions.every((q) => q.section === 'Plants'), 'a mix of the new class only has the topics reached');
+  // The calendar: school opens 11 January; by February the draft has reached the second topic.
+  const weeks = []; for (let d = Date.parse('2027-01-11T00:00:00Z'); weeks.length < 20; d += 7 * 864e5) weeks.push({ week: new Date(d).toISOString().slice(0, 10), days: 5, kind: 'teach' });
+  w.env.DB.sqlite.prepare("INSERT INTO kazi_rounds (school_id, round, settings, updated_at) VALUES (?, 'weeks-2027', ?, ?)").run(SOC, JSON.stringify(weeks), Date.now() + 1e12);
+  w.env.KAZI_NOW = at('2027-05-20T10:00:00');
   r = await fam(w);
-  assert.equal(r.data.children.find((c) => c.studentId === 'S1').practice[0].cls, 'Class 3');
-  w.env.KAZI_NOW = at('2027-01-11T07:00:00');
-  r = await fam(w);
-  assert.deepEqual(r.data.children.find((c) => c.studentId === 'S1').practice.map((b) => [b.cls, b.main]), [['Class 4', true], ['Class 3', false]]);
+  amani = r.data.children.find((c) => c.studentId === 'S1');
+  assert.deepEqual(amani.practice[0].topics.map((t) => t.id), ['t01', 't02']);
   // Unit: a child with snapshots for one year only.
   const years = new Map([['X', new Map([[2026, 'Class 2']])]]);
-  assert.deepEqual(practiceClasses(years, { studentId: 'X', cls: 'Class 2' }, at('2027-03-01T10:00:00'), { openings: { 2027: { day: '2027-01-11' } } }), [{ cls: 'Class 2', main: true }]);
+  assert.deepEqual(practiceClasses(years, { studentId: 'X', cls: 'Class 2' }, at('2027-03-01T10:00:00'), {}), [{ cls: 'Class 2', main: true, thisYear: false }]);
 });
 
 test('an ended link, another school, a paused round, a teacher correction re-marks the practice', async () => {

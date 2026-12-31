@@ -50,7 +50,7 @@ import { handleFomu, runFomu } from './fomu.js';
 import { decideJob, listJobs, runRatiba, saveSettings as saveRatibaSettings } from './ratiba.js';
 import { auditRefs, listSnapshots, assignReceipt, cleanupStatement, createStatementLinks, getReceipt, getStatement, noteStatement, pendingSubmissions, refStatus, reserveRef, runStatement, saveSnapshots, submissionDecided, submissionsQueued, submitPayment } from './statement.js';
 import { decideTeacher, editTeacher, getFamily, getPicture, getTeacher, kaziAdmin, kaziOfficeLink, kaziPumpStaff, kaziSend, kaziRetry, kaziFamilyLink, kaziSettings, kaziStudent, kaziTest, markTeacher, runKazi, saveFamily, sendFamily } from './kazi.js';
-import { banksAdmin, banksOpen, banksSend, banksSettings, getPractice, sendPractice, startPractice } from './practice.js';
+import { banksAdmin, banksOpen, banksSend, banksSettings, getPractice, schemeTeacher, sendPractice, startPractice } from './practice.js';
 import { fileDone, filePart, fileStart, readerFile } from './bookfiles.js';
 import { booksList, bookWords, readerFail, readerLoad, readerNext, readerPlace, readerRun, readerSwitch, readerTwin, watchBooks } from './books.js';
 import { choosePlan, cleanupPlan, createPlanLinks, getPlan, notePlan, planAdmin, planDecided, planQueued, runPlan } from './plan.js';
@@ -144,6 +144,7 @@ export async function handle(request, env, ctx) {
   if (method === 'GET' && path === '/kazi/t') return getTeacher(request, env, ctx);
   if (method === 'POST' && path === '/kazi/t/edit') return editTeacher(request, env, ctx, await readJson(request));
   if (method === 'POST' && path === '/kazi/t/decide') return decideTeacher(request, env, ctx, await readJson(request));
+  if (method === 'POST' && path === '/kazi/t/scheme') return schemeTeacher(request, env, ctx, await readJson(request));
   if (method === 'POST' && path === '/kazi/t/mark') return markTeacher(request, env, ctx, await readJson(request));
   if (method === 'GET' && path === '/kazi/c') return getFamily(request, env, ctx);
   if (method === 'POST' && path === '/kazi/c/save') return saveFamily(request, env, ctx, await readJson(request));

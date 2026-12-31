@@ -19,6 +19,7 @@ import { _k, applyEdit } from './kazi.js';
 import { createFirebaseReader } from './firebase.js';
 import { HttpError, json } from './http.js';
 import { sha256Hex } from './util.js';
+import { calendarWeeks, counts as bankCounts, eatDay as dayOf, reached, schemeAction, schemeOf, schemeView } from './scheme.js';
 
 export const BANK_ROUND = 'bank';
 const SETTINGS_ROUND = 'practice';
@@ -86,10 +87,10 @@ async function refreshOpening(env, fb, schoolId, now, force) {
 export function practiceClasses(years, child, now, st) {
   const y = eatYear(now);
   const cur = _k.classIn(years, child, y); const prev = _k.classIn(years, child, y - 1);
-  const day = st && st.openings && st.openings[y] && st.openings[y].day;
-  const opened = Boolean(day && eatDay(now) >= day);
-  const list = (opened ? [cur, prev] : [prev, cur]).filter(Boolean);
-  return [...new Set(list)].map((cls, i) => ({ cls, main: i === 0 }));
+  // From 1 January each child has the new class (only the topics reached so far); last year's class is all open, for revision.
+  void st;
+  const list = [cur, prev].filter(Boolean);
+  return [...new Set(list)].map((cls, i) => ({ cls, main: i === 0, thisYear: cls === cur }));
 }
 
 // ------------------------------------------------------------------ never a question of open homework
@@ -170,6 +171,17 @@ async function readPaperSigs(db, schoolId, now) {
 }
 const blockedBy = (bank, sigs) => sigs.filter((x) => x.cls === bank.cls && x.key === bank.subject_key).map((x) => x.sig);
 
+// ------------------------------------------------------------------ the right topic at the right time (this year's class only)
+/** The topics of this year's class a child may practise now, from the scheme (the teacher's, or SoMAp's draft). */
+async function gateFor(env, schoolId, bank, now) {
+  const y = eatYear(now);
+  const row = await env.DB.prepare('SELECT settings FROM kazi_rounds WHERE school_id = ?1 AND round = ?2').bind(schoolId, `weeks-${y}`).first().catch(() => null);
+  const weeks = row ? JSON.parse(row.settings) : [];
+  const sc = await schemeOf(env, schoolId, y, bank, weeks, await bankCounts(env.DB, schoolId, bank.id));
+  return reached(sc.units, sc.always, sc.starts, weeks, eatDay(now));
+}
+const recentShareOf = (st) => Math.max(0, Math.min(100, Math.round(Number(st.recentShare == null ? 70 : st.recentShare))));
+
 // ------------------------------------------------------------------ banks a family may use
 async function banksOf(db, schoolId, link, withArchived) {
   // A test family link (the director's test number) may try banks before the teacher's approval; real families only approved ones.
@@ -211,23 +223,26 @@ export async function practiceForFamily(env, link, kids, years, now) {
       .bind(link.school_id, JSON.stringify(kids)).all().then((r) => r.results || []),
   ]);
   const okRows = new Map(needed.map((b) => [b.id, usable(rows, b, sigs)]));
+  const gates = new Map();
+  for (const b of needed) if ([...want.values()].some((l) => l.some((x) => x.cls === b.cls && x.thisYear))) gates.set(b.id, await gateFor(env, link.school_id, b, now));
   for (const c of kids) {
     const mine = recs.filter((r) => r.student_id === c.studentId);
     const list = [];
     for (const k of want.get(c.studentId) || []) {
       for (const b of needed.filter((x) => x.cls === k.cls).sort((x, y) => x.subject.localeCompare(y.subject))) {
-        const qs = okRows.get(b.id) || []; if (!qs.length) continue;
+        const gate = k.thisYear ? gates.get(b.id) : null;
+        const qs = (okRows.get(b.id) || []).filter((r) => !gate || gate.open.has(r.topic)); if (!qs.length) continue;
         const done = mine.filter((r) => r.bank_id === b.id && r.sent_at);
         const byTopic = new Map();
         for (const r of done) for (const i of JSON.parse(r.items || '[]')) { if (!i.topic) continue; const t = byTopic.get(i.topic) || { got: 0, marks: 0 }; t.got += Number(i.got || 0); t.marks += Number(i.marks || 0); byTopic.set(i.topic, t); }
         const topics = JSON.parse(b.topics || '[]').map((t) => {
           const n = qs.filter((r) => r.topic === t.id).length; const m = byTopic.get(t.id);
-          return { id: t.id, title: t.title, chapter: t.chapter || '', count: n, percent: m && m.marks ? Math.round((m.got * 100) / m.marks) : null };
+          return { id: t.id, title: t.title, chapter: t.chapter || '', count: n, percent: m && m.marks ? Math.round((m.got * 100) / m.marks) : null, recent: Boolean(gate && gate.recent.has(t.id)) };
         }).filter((t) => t.count);
         const open = mine.find((r) => r.bank_id === b.id && !r.sent_at && now - Number(r.started_at) < RESUME_MS);
         list.push({ bankId: b.id, cls: b.cls, subject: b.subject, language: b.language, main: k.main, count: qs.length, done: done.length,
           average: done.length ? Math.round(done.reduce((t, r) => t + (r.total ? (r.score * 100) / r.total : 0), 0) / done.length) : null,
-          topics, open: open ? { id: open.id, topic: open.topic, kind: open.kind || 'quiz' } : null, test: !b.released_at, perTest: questionsOf(st), lengths: lengthsFor(st, b.cls) });
+          topics, upTo: Boolean(gate), open: open ? { id: open.id, topic: open.topic, kind: open.kind || 'quiz' } : null, test: !b.released_at, perTest: questionsOf(st), lengths: lengthsFor(st, b.cls) });
       }
     }
     out.set(c.studentId, { banks: list, records: mine.filter((r) => r.sent_at) });
@@ -296,14 +311,17 @@ export async function startPractice(request, env, ctx, body) {
   const bank = (await banksOf(db, link.school_id, link)).find((b) => b.id === bankId);
   const st = await settingsRow(db, link.school_id);
   const years = await _k.classByYear(db, link.school_id, [child]);
-  if (!bank || !practiceClasses(years, child, now, st).some((x) => x.cls === bank.cls)) throw new HttpError(404, 'NO_BANK', 'Mazoezi haya hayapo kwa mtoto huyu.', 'This practice is not open for this child.');
+  const entry = bank && practiceClasses(years, child, now, st).find((x) => x.cls === bank.cls);
+  if (!bank || !entry) throw new HttpError(404, 'NO_BANK', 'Mazoezi haya hayapo kwa mtoto huyu.', 'This practice is not open for this child.');
   const { results: hist } = await db.prepare('SELECT id, topic, kind, items, sent_at, started_at, questions, bank_id, cls, subject FROM kazi_practice WHERE school_id = ?1 AND student_id = ?2 AND bank_id = ?3 ORDER BY started_at')
     .bind(link.school_id, child.studentId, bank.id).all();
   // A test not sent yet (same subject and topic, started today) is given again: a double press or a second phone never makes two.
   const open = (hist || []).find((r) => !r.sent_at && r.topic === topic && (r.kind || 'quiz') === kind && now - Number(r.started_at) < RESUME_MS);
   if (open) return json({ ok: true, resumed: true, practice: publicPractice(open, await picIdsOf(db, link.school_id, bank.id)) }, 200, _k.PUBLIC_HEADERS);
   const [rows, sigs] = await Promise.all([questionRows(db, link.school_id, [bank.id]), openPaperSigs(db, link.school_id, now)]);
-  const pool = usable(rows, bank, sigs).filter((r) => topic === 'mix' || chosen.includes(r.topic));
+  const gate = entry.thisYear ? await gateFor(env, link.school_id, bank, now) : null;
+  if (gate && topic !== 'mix' && chosen.some((x) => !gate.open.has(x))) throw new HttpError(403, 'NOT_YET', 'Mada hii bado haijafundishwa.', 'This topic has not been taught yet.');
+  const pool = usable(rows, bank, sigs).filter((r) => (topic === 'mix' || chosen.includes(r.topic)) && (!gate || gate.open.has(r.topic)));
   if (!pool.length) throw new HttpError(409, 'NO_QUESTIONS', 'Hakuna maswali ya mada hii sasa.', 'There are no questions for this topic now.');
   const want = lengthOf(st, kind, bank.cls);
   // Too few questions: say so and offer the longest paper possible (never a question twice in one paper).
@@ -311,7 +329,17 @@ export async function startPractice(request, env, ctx, body) {
   if (pool.length < want && body.accept !== true && body.kind) return json({ ok: true, tooFew: { kind, want, available: pool.length } }, 200, _k.PUBLIC_HEADERS);
   const titles = new Map(JSON.parse(bank.topics || '[]').map((t) => [t.id, t.title]));
   const id = (await sha256Hex(`practice|${link.school_id}|${child.studentId}|${bank.id}|${kind}|${topic}|${(hist || []).length}`)).slice(0, 24);
-  let picked = pickQuestions(pool, (hist || []).filter((r) => r.sent_at), want, id);
+  const done = (hist || []).filter((r) => r.sent_at);
+  let picked;
+  if (gate && topic === 'mix' && gate.recent.size) {
+    // Most questions from the recent topics, some from earlier ones for revision (the share is a setting).
+    const recentPool = pool.filter((r) => gate.recent.has(r.topic)); const older = pool.filter((r) => !gate.recent.has(r.topic));
+    const nRecent = Math.min(recentPool.length, Math.max(older.length ? 0 : want, Math.round((want * recentShareOf(st)) / 100)));
+    const a = pickQuestions(recentPool, done, nRecent, id);
+    const b = pickQuestions(older, done, want - a.length, id);
+    const used = new Set([...a, ...b].map((r) => r.qid));
+    picked = [...a, ...b, ...pickQuestions(pool.filter((r) => !used.has(r.qid)), done, want - a.length - b.length, id)];
+  } else picked = pickQuestions(pool, done, want, id);
   // An exam reads like a paper: in the order of the book.
   if (kind === 'exam') picked = picked.slice().sort((a, b) => Number(a.n) - Number(b.n));
   const qs = picked.map((r, i) => ({ ...r.q, n: i + 1, qid: r.qid, topic: r.topic, section: titles.get(r.topic) || '' }));
@@ -380,9 +408,19 @@ async function teacherBanks(db, link) {
   return (results || []).filter((b) => (_k.STAFF_KINDS.includes(link.kind) ? true : JSON.parse(b.teacher_ids || '[]').some((t) => t.id === link.owner)))
     .sort((a, b) => _k.classRank(a.cls) - _k.classRank(b.cls) || a.subject.localeCompare(b.subject));
 }
+async function cachedWeeks(db, schoolId, year) {
+  const row = await db.prepare('SELECT settings FROM kazi_rounds WHERE school_id = ?1 AND round = ?2').bind(schoolId, `weeks-${year}`).first().catch(() => null);
+  return row ? JSON.parse(row.settings) : [];
+}
 export async function bankTeacherView(env, link, now) {
   const db = env.DB;
   const banks = await teacherBanks(db, link);
+  const year = eatYear(now); const weeks = await cachedWeeks(db, link.school_id, year);
+  const schemes = new Map();
+  for (const b of banks) {
+    const sc = await schemeOf(env, link.school_id, year, b, weeks, await bankCounts(db, link.school_id, b.id));
+    schemes.set(b.id, schemeView(sc, weeks, new Map(JSON.parse(b.topics || '[]').map((t) => [t.id, t.title])), dayOf(now)));
+  }
   const ids = banks.map((b) => b.id);
   const [pics, qrows, stats] = await Promise.all([
     _k.pictureIdsFor(db, link.school_id, banks),
@@ -398,7 +436,7 @@ export async function bankTeacherView(env, link, now) {
       const qs = qrows.filter((r) => r.bank_id === b.id).map((r) => ({ ...JSON.parse(r.q), n: Number(r.n), qid: r.qid, section: titles.get(r.topic) || '', removed: Number(r.removed) === 1, isNew: Number(r.pending) === 1 }));
       const s = stats.find((x) => x.bank_id === b.id) || {};
       return {
-        id: b.id, bank: true, cls: b.cls, subject: b.subject, title: 'Practice questions', language: b.language, status: b.status, book: b.book || '',
+        id: b.id, bank: true, cls: b.cls, subject: b.subject, title: 'Practice questions', scheme: schemes.get(b.id), canScheme: link.kind === 'teacher', language: b.language, status: b.status, book: b.book || '',
         returnReason: b.return_reason || null, decidedAt: b.decided_at, newCount: qs.filter((q) => q.isNew).length, archived: Number(b.archived) === 1, totalMarks: qs.filter((q) => !q.removed).reduce((t, q) => t + Number(q.marks || 0), 0), parentNote: null,
         asAcademic: JSON.parse(b.teacher_ids || '[]').some((t) => t.academic && t.id === link.owner),
         checkers: _k.STAFF_KINDS.includes(link.kind) ? JSON.parse(b.teacher_ids || '[]').map((t) => t.name + (t.academic ? ' (academic)' : '')) : undefined,
@@ -463,6 +501,16 @@ export async function decideBank(env, link, body, now) {
   return bankTeacherView(env, link, now);
 }
 
+/** The teacher confirms the scheme, moves a topic, or says "we are still on this topic". Only the bank's own teacher (not the office). */
+export async function schemeTeacher(request, env, ctx, body) {
+  const link = await _k.guardedLink(request, env, ctx, _k.s(body.k, 20), ['teacher']);
+  if (link.round !== BANK_ROUND) throw new HttpError(404, 'NO_PAPER', 'Hakuna mpango hapa.', 'No scheme on this link.');
+  const now = _k.nowOf(env);
+  const b = await ownBank(env.DB, link, body.paperId);
+  await schemeAction(env, link, b, body, await cachedWeeks(env.DB, link.school_id, eatYear(now)), now);
+  return json(await bankTeacherView(env, link, now), 200, _k.PUBLIC_HEADERS);
+}
+
 // ------------------------------------------------------------------ staff card
 export function bankTeacherText(schoolId, name, key, reminder) {
   const link = `${_k.SITE}/kazi/t/?k=${key}`;
@@ -509,11 +557,14 @@ export async function banksAdmin(env, staff, url, fb) {
     db.prepare('SELECT status, COUNT(*) AS n FROM kazi_outbox WHERE school_id = ?1 AND round = ?2 GROUP BY status').bind(schoolId, BANK_ROUND).all().then((r) => r.results || []),
   ]);
   const rows = banks.length ? await questionRows(db, schoolId, banks.map((b) => b.id)) : [];
+  const yr = eatYear(now); const weeks = fb ? await calendarWeeks(env, fb, schoolId, yr, now) : await cachedWeeks(db, schoolId, yr);
+  const schemes = new Map();
+  for (const b of banks) { const sc = await schemeOf(env, schoolId, yr, b, weeks, await bankCounts(db, schoolId, b.id)); const v = schemeView(sc, weeks, new Map(), dayOf(now)); schemes.set(b.id, { status: v.status, by: v.confirmedBy, clashes: v.clashes, now: (v.weeks.find((w) => w.now) || {}).title || null }); }
   const teachersReady = new Map();
   for (const b of banks) if (b.status === 'draft' && !isTestBank(b.id)) for (const t of JSON.parse(b.teacher_ids || '[]')) if (t.phone) teachersReady.set(t.id, t);
   const y = eatYear(now);
   return {
-    ok: true, now, night: _k.isNight(now), settings: { questions: questionsOf(st), lengths: { test: lengthOf(st, 'test'), cat: lengthOf(st, 'cat') }, exam: Object.fromEntries(['Baby Class', 'Middle Class', 'Pre Unit Class', 'Class 1', 'Class 2', 'Class 3', 'Class 4', 'Class 5', 'Class 6', 'Class 7'].map((c) => [c, lengthOf(st, 'exam', c)])), autoBooks: Boolean(st.autoBooks), opening: (st.openings[y] && st.openings[y].day) || null, year: y },
+    ok: true, now, night: _k.isNight(now), settings: { questions: questionsOf(st), recentShare: recentShareOf(st), lengths: { test: lengthOf(st, 'test'), cat: lengthOf(st, 'cat') }, exam: Object.fromEntries(['Baby Class', 'Middle Class', 'Pre Unit Class', 'Class 1', 'Class 2', 'Class 3', 'Class 4', 'Class 5', 'Class 6', 'Class 7'].map((c) => [c, lengthOf(st, 'exam', c)])), autoBooks: Boolean(st.autoBooks), opening: (st.openings[y] && st.openings[y].day) || null, year: y },
     teachersToSendNow: teachersReady.size, outbox: outbox.map((r) => ({ status: r.status, n: Number(r.n) })),
     example: bankTeacherText(schoolId, 'Rehema', 'XXXXXXXXXXXXXX', false),
     banks: banks.map((b) => {
@@ -521,7 +572,7 @@ export async function banksAdmin(env, staff, url, fb) {
       const live = usable(rows, b, sigs).length;
       const p = prac.find((x) => x.bank_id === b.id) || {};
       const teachers = JSON.parse(b.teacher_ids || '[]');
-      return { id: b.id, cls: b.cls, subject: b.subject, status: b.status, archived: Number(b.archived) === 1, newQuestions: mine.reduce((t, c) => t + Number(c.pending || 0), 0), topics: JSON.parse(b.topics || '[]').length,
+      return { id: b.id, cls: b.cls, subject: b.subject, status: b.status, scheme: schemes.get(b.id), archived: Number(b.archived) === 1, newQuestions: mine.reduce((t, c) => t + Number(c.pending || 0), 0), topics: JSON.parse(b.topics || '[]').length,
         questions: mine.filter((c) => !Number(c.removed)).reduce((t, c) => t + Number(c.n), 0), removed: mine.filter((c) => Number(c.removed)).reduce((t, c) => t + Number(c.n), 0),
         // Questions hidden now because they are in homework that is still open (they come back when it closes).
         inHomework: Math.max(0, rows.filter((r) => r.bank_id === b.id).length - live),
@@ -601,6 +652,7 @@ export async function banksSettings(env, staff, body) {
     st.exam = { ...(st.exam || {}), [cls]: v };
   }
   if (typeof body.autoBooks === 'boolean') st.autoBooks = body.autoBooks;
+  if (body.recentShare != null) { const v = Math.round(Number(body.recentShare)); if (!Number.isFinite(v) || v < 0 || v > 100) throw new HttpError(400, 'BAD_NUMBER', 'Asilimia iwe 0 hadi 100.', 'Share must be 0 to 100.'); st.recentShare = v; }
   await saveSettingsRow(db, staff.schoolId, st, String(staff.email || ''), now);
   return { ok: true, settings: { questions: n, lengths: { test: lengthOf(st, 'test'), cat: lengthOf(st, 'cat') }, autoBooks: Boolean(st.autoBooks) } };
 }
@@ -638,7 +690,7 @@ export async function runBanks(env, now) {
     schools = ((await db.prepare('SELECT DISTINCT school_id FROM kazi_banks').all()).results || []).map((r) => r.school_id);
     if (schools.length && env.FIREBASE_SERVICE_ACCOUNT) {
       const fb = createFirebaseReader(env);
-      for (const sid of schools) await refreshOpening(env, fb, sid, now, false);
+      for (const sid of schools) { await refreshOpening(env, fb, sid, now, false); await calendarWeeks(env, fb, sid, eatYear(now), now); }
     }
   } catch (_) { /* next time */ }
   // "Vitabu vipya vijiendeshe" ON (a school's own switch, OFF unless the director turned it on):

@@ -150,7 +150,7 @@ ${(d.failed || []).length ? `<div class="kz-bad"><b>SMS ${d.failed.length} zimes
 ${pending ? '<button class="kz-btn" data-act="bpump">Endelea kutuma</button>' : ''}<button class="kz-btn" data-act="breload">Onyesha upya</button></div>
 <div class="kz-wrap"><table class="kz-tbl"><thead><tr><th>Darasa · Somo</th><th>Mwalimu</th><th>Hali</th><th>Maswali</th><th>Watoto</th><th></th></tr></thead><tbody>
 ${b.banks.map((x) => { const s = x.noAnswer && x.status === 'waiting' ? ['Mwalimu hajajibu', 'bad'] : BSTATUS[x.status] || [x.status, ''];
-  return `<tr><td><b>${esc(x.cls)}</b> · ${esc(x.subject)}<div class="muted">mada ${x.topics}</div>${x.archived ? '<span class="kz-chip bad">Kitabu kimeondolewa: hakuna zoezi jipya</span>' : ''}${x.newQuestions ? `<div class="muted">maswali mapya ${num(x.newQuestions)}: yanasubiri mwalimu</div>` : ''}</td>
+  return `<tr><td><b>${esc(x.cls)}</b> · ${esc(x.subject)}<div class="muted">mada ${x.topics}</div>${x.archived ? '<span class="kz-chip bad">Kitabu kimeondolewa: hakuna zoezi jipya</span>' : ''}${x.newQuestions ? `<div class="muted">maswali mapya ${num(x.newQuestions)}: yanasubiri mwalimu</div>` : ''}${x.scheme ? `<div class="muted">Mpango: ${x.scheme.status === 'confirmed' ? 'umethibitishwa na ' + esc(x.scheme.by || 'mwalimu') : '<b>Rasimu, haujathibitishwa</b>' + (x.teachers.length ? ' (' + esc(x.teachers.map((t) => t.name).join(', ')) + ')' : '')}${x.scheme.now ? ' · wiki hii: ' + esc(x.scheme.now) : ''}</div>${x.scheme.clashes && x.scheme.clashes.length ? '<div class="kz-flag">Mpango unagongana na kalenda: ' + esc(x.scheme.clashes.join(', ')) + '</div>' : ''}` : ''}</td>
   <td>${x.noTeacher ? '<span class="kz-flag">Hakuna</span>' : (x.byAcademic ? '<div class="muted">Hakuna mwalimu wa somo: mwalimu wa taaluma</div>' : '') + x.teachers.map((t) => `${esc(t.name)}<div class="muted">${esc(t.phone || 'hana namba')}</div>`).join('')}</td>
   <td><span class="kz-chip ${s[1]}">${esc(s[0])}</span>${x.returnReason ? `<div class="muted">“${esc(x.returnReason)}”</div>` : ''}${x.released ? '<div class="muted">watoto wanafanya ✓</div>' : ''}</td>
   <td>${num(x.questions)}${x.removed ? ` <span class="muted">(${x.removed} yameondolewa)</span>` : ''}${x.inHomework ? `<div class="muted">${x.inHomework} yamefichwa: yako kwenye kazi inayoendelea</div>` : ''}</td>
@@ -161,6 +161,7 @@ ${b.banks.map((x) => { const s = x.noAnswer && x.status === 'waiting' ? ['Mwalim
 </tbody></table></div>
 <div class="kz-set"><label>Quiz: maswali<input type="number" id="kzBq" min="3" max="30" step="1" value="${esc(st.questions)}"></label>
 <label>Test: maswali<input type="number" id="kzBt" min="3" max="60" step="1" value="${esc((st.lengths || {}).test || 20)}"></label>
+<label>Mchanganyiko: % ya mada za karibuni<input type="number" id="kzBr" min="0" max="100" step="5" value="${esc(st.recentShare == null ? 70 : st.recentShare)}"></label>
 <label>CAT: maswali<input type="number" id="kzBc" min="3" max="60" step="1" value="${esc((st.lengths || {}).cat || 30)}"></label></div>
 <details><summary>Exam: maswali kwa kila darasa (karatasi kamili ya mtindo wa darasa)</summary><div class="kz-set">${Object.entries(st.exam || {}).map(([c, v]) => `<label>${esc(c)}<input type="number" data-exam="${esc(c)}" min="5" max="60" step="1" value="${esc(v)}"></label>`).join('')}</div></details>
 <div class="kz-set"><label><input type="checkbox" id="kzAuto" ${st.autoBooks ? 'checked' : ''}> <b>Vitabu vipya vijiendeshe</b><div class="muted">IMEZIMWA: wewe unabonyeza "Tuma kwa walimu" na "Fungua kwa watoto". IMEWASHWA: maswali ya kitabu kipya yanaenda kwa mwalimu wa somo yenyewe (SMS moja kwa vyote, si usiku), na yanafunguka kwa watoto mwalimu akiidhinisha au asipojibu SMS ya pili. Yaliyorudishwa hayafunguki kamwe.</div></label></div>
@@ -230,7 +231,7 @@ ${books.missing && books.missing.length ? `<div class="kz-set"><b>Masomo yasiyo 
         const was = Boolean((banks.settings || {}).autoBooks);
         if (auto && !was && !(await confirmBox('Washa "Vitabu vipya vijiendeshe"?', '<p>Maswali ya kila kitabu kipya yataenda kwa mwalimu wa somo kwa SMS yenyewe (SMS moja kwa vyote, si usiku), na yatafunguka kwa watoto mwalimu akiidhinisha au asipojibu SMS ya pili.</p>', 'Washa'))) return;
         const exam = {}; document.querySelectorAll('[data-exam]').forEach((i) => { exam[i.dataset.exam] = Number(i.value); });
-        await ctx.svc.kaziBanksSettings(ctx.schoolId, Number(document.getElementById('kzBq').value), { lengths: { test: Number(document.getElementById('kzBt').value), cat: Number(document.getElementById('kzBc').value) }, exam, autoBooks: auto });
+        await ctx.svc.kaziBanksSettings(ctx.schoolId, Number(document.getElementById('kzBq').value), { lengths: { test: Number(document.getElementById('kzBt').value), cat: Number(document.getElementById('kzBc').value) }, exam, autoBooks: auto, recentShare: Number(document.getElementById('kzBr').value) });
       }
     } catch (err) { showErr((err && err.message) || String(err)); } finally { busy = false; b.disabled = false; loadBanks(); }
   }

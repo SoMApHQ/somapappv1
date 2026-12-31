@@ -324,3 +324,67 @@ test('a test book (majaribio): hidden from every page, read by the reader, never
   await watch(w);
   assert.equal((await pub(w, 'GET', '/kazi/bookwords')).data.words.TST1.label, 'Kimeondolewa');
 });
+
+// ------------------------------------------------------------ the scheme
+import { draftStarts, reached, schoolWeeks, unitsOf } from '../src/scheme.js';
+
+test('draft scheme: book order, longer topics more weeks, holidays and exam weeks left out, revision before exams', () => {
+  const entries = {
+    a: { type: 'reopening', startDate: '2027-01-11', endDate: '2027-01-11' },
+    b: { type: 'school_break', startDate: '2027-03-26', endDate: '2027-04-04' },
+    c: { type: 'reopening', startDate: '2027-04-05', endDate: '2027-04-05' },
+    d: { type: 'school_break', startDate: '2027-06-09', endDate: '2027-07-11' },
+  };
+  const weeks = schoolWeeks(2027, entries, [{ startDate: '2027-01-12', endDate: '2027-01-12' }]);
+  assert.equal(weeks[0].week, '2027-01-11');
+  assert.ok(!weeks.some((w) => w.week === '2027-03-29'), 'a holiday week is left out');
+  assert.equal(weeks.find((w) => w.week === '2027-06-07').kind, 'exam', 'the week before the long holiday is the exam week');
+  assert.equal(weeks.find((w) => w.week === '2027-05-31').kind, 'revision');
+  const topics = [{ id: 't01', chapter: 'Holiday Homework', title: 'Holiday' }, { id: 't02', chapter: 'Chapter 1', title: 'A' }, { id: 't03', chapter: 'Chapter 2', title: 'B: one' }, { id: 't04', chapter: 'Chapter 2', title: 'B: two' }, { id: 't05', chapter: 'Chapter 3', title: 'C' }];
+  const { units, always } = unitsOf(topics, { t02: 10, t03: 50, t04: 50, t05: 10 });
+  assert.deepEqual(always, ['t01']);
+  const st = draftStarts(units, weeks);
+  assert.deepEqual(st, [...st].sort());
+  const len = (i) => weeks.filter((w) => w.kind === 'teach' && w.week >= st[i] && (i + 1 >= st.length || w.week < st[i + 1])).length;
+  assert.ok(len(1) > len(0) && len(1) > len(2), 'the long topic has more weeks');
+  assert.deepEqual([...reached(units, always, st, weeks, '2027-01-03').open].sort(), ['t01', 't02'], 'before school opens: the first topic only');
+  assert.ok(reached(units, always, st, weeks, '2027-12-20').open.has('t05'));
+});
+
+test('the teacher confirms or moves the scheme; weeks already taught never change; the office cannot confirm for a teacher', async () => {
+  const { w, setBook } = await world();
+  setBook('BK1', BOOK());
+  await reader(w, 'GET', '/kazi/reader/next');
+  await reader(w, 'POST', '/kazi/reader/load', { bookId: 'BK1', contentHash: 'H1', bank: V1() });
+  const db = w.env.DB.sqlite;
+  db.prepare("UPDATE kazi_banks SET teacher_ids = ? WHERE id = ?").run(JSON.stringify([{ id: 'T1', name: 'Rehema', phone: '255712000001' }]), BID);
+  const weeks = []; for (let d = Date.parse('2027-01-11T00:00:00Z'); weeks.length < 12; d += 7 * 864e5) weeks.push({ week: new Date(d).toISOString().slice(0, 10), days: 5, kind: 'teach' });
+  db.prepare("INSERT INTO kazi_rounds (school_id, round, settings, updated_at) VALUES (?, 'weeks-2027', ?, ?)").run(SOC, JSON.stringify(weeks), Date.now() + 1e12);
+  const now = Date.now();
+  db.prepare(`INSERT INTO kazi_links (key, school_id, round, kind, ref_hash, owner, name, phone, children, is_test, created_at, updated_at, expires_at) VALUES ('TEACHAAAAAAAAA', ?, 'bank', 'teacher', 'h-t', 'T1', 'Rehema', '255712000001', '[]', 0, ?, ?, ?)`).run(SOC, now, now, now + 9e9);
+  let v = await pub(w, 'GET', '/kazi/t?k=TEACHAAAAAAAAA');
+  const sc = v.data.papers[0].scheme;
+  assert.equal(sc.status, 'draft');
+  assert.equal(sc.topics[0].start, '2027-01-11');
+  // The card: draft, not confirmed (with the teacher's name in the bank row).
+  const card = await admin(w, 'GET', `/kazi/banks?school=${SOC}`);
+  assert.equal(card.data.banks[0].scheme.status, 'draft');
+  // Move Chapter 2 two weeks later (the topics after it follow); then "still on this topic" pushes it one more week.
+  w.env.KAZI_NOW = at('2027-01-12T10:00:00');
+  const second = sc.topics[1].start;
+  const later = weeks[weeks.findIndex((x) => x.week === second) + 2].week;
+  v = await pub(w, 'POST', '/kazi/t/scheme', { k: 'TEACHAAAAAAAAA', paperId: BID, action: 'move', unit: 1, week: later });
+  assert.equal(v.status, 200, JSON.stringify(v.data));
+  assert.equal(v.data.papers[0].scheme.topics[1].start, later);
+  assert.equal(v.data.papers[0].scheme.status, 'moved');
+  v = await pub(w, 'POST', '/kazi/t/scheme', { k: 'TEACHAAAAAAAAA', paperId: BID, action: 'still' });
+  assert.equal(v.data.papers[0].scheme.topics[1].start, weeks[weeks.findIndex((x) => x.week === later) + 1].week);
+  // The first topic has started: it cannot be moved.
+  assert.equal((await pub(w, 'POST', '/kazi/t/scheme', { k: 'TEACHAAAAAAAAA', paperId: BID, action: 'move', unit: 0, week: later })).status, 409);
+  v = await pub(w, 'POST', '/kazi/t/scheme', { k: 'TEACHAAAAAAAAA', paperId: BID, action: 'confirm' });
+  assert.equal(v.data.papers[0].scheme.status, 'confirmed'); assert.equal(v.data.papers[0].scheme.confirmedBy, 'Rehema');
+  // The office link may look, never confirm.
+  const off = await admin(w, 'POST', '/kazi/office-link', { round: 'bank' });
+  const key = new URL(off.data.url).searchParams.get('k');
+  assert.equal((await pub(w, 'POST', '/kazi/t/scheme', { k: key, paperId: BID, action: 'confirm' })).status, 404);
+});
