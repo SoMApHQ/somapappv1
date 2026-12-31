@@ -14,7 +14,7 @@ const HQ = 'hq@example.com';
 const HF = '-HeadFinanceW3z';
 const EAT = 3 * 3600 * 1000;
 const at = (iso) => Date.parse(iso + '+03:00');
-const Y = new Date(Date.now() + EAT).getUTCFullYear();
+const Y = 2026; // the year of this test's own dates (Dec 2026 to Jan 2027), not the real clock
 
 async function world({ balance = 30 } = {}) {
   const w = await makeWorld();

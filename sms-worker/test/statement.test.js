@@ -12,7 +12,7 @@ const ADMIN = 'admin.socrates@example.com';
 const HQ = 'hq@example.com';
 const EAT = 3 * 3600 * 1000;
 const at = (iso) => Date.parse(iso + '+03:00');
-const Y = new Date(Date.now() + EAT).getUTCFullYear();
+const Y = 2026; // the year of this test's own dates (Dec 2026), not the real clock
 const SHABANI = { studentId: '-OaUxBeVSWOTDLy8LHPf', adm: 'AUTO-1759324840539', name: 'SHABANI JUMA MFUNDO', cls: 'Class 5' };
 const SISTER = { studentId: '-OsisterXYZ123', adm: 'AUTO-1759324840540', name: 'AMINA JUMA', cls: 'Class 2' };
 const SNAP = (o = {}) => ({ name: 'Shabani', fullName: 'SHABANI JUMA MFUNDO', adm: SHABANI.adm, cls: 'Class 5', plan: 'Mikupuo 6 (2027)', fee: 854000, paid: 0, balance: 854000, carry: null,
