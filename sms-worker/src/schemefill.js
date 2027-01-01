@@ -50,7 +50,7 @@ export async function schemeFillWorker(request, env, url) {
   return json(await fillFor(env, schoolId, url, fb));
 }
 
-async function fillFor(env, schoolId, url, fb) {
+export async function fillFor(env, schoolId, url, fb) {
   const db = env.DB;
   const day = String(url.searchParams.get('date') || '').slice(0, 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new HttpError(400, 'BAD_DATE', 'Tarehe si sahihi.', 'Bad date.');

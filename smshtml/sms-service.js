@@ -301,6 +301,8 @@
       calendarSave: (schoolId, body) => api('POST', '/kazi/calendar', { schoolId, ...(body || {}) }),
       schemes: (schoolId) => api('GET', '/kazi/schemes?' + q(schoolId)),
       schemesSend: (schoolId) => api('POST', '/kazi/schemes/send', { schoolId, confirm: true }),
+      show: (schoolId, bank, date) => api('GET', '/kazi/show?' + q(schoolId) + (bank ? '&bank=' + encodeURIComponent(bank) : '') + (date ? '&date=' + encodeURIComponent(date) : '')),
+      showTest: (schoolId, bankIds, date) => api('POST', '/kazi/show/test', { schoolId, bankIds, date, confirm: true }),
       maendeleoChild: (schoolId, studentId) => api('GET', '/kazi/maendeleo/child?' + q(schoolId) + '&s=' + encodeURIComponent(studentId)),
       maendeleoSettings: (schoolId, limits) => api('POST', '/kazi/maendeleo/settings', { schoolId, ...(limits || {}) }),
       kaziReaderSwitch: (schoolId, off) => api('POST', '/kazi/books/reader', { schoolId, off: off === true }),

@@ -116,3 +116,33 @@ test('weekend homework by itself: OFF by default; on its day the teachers are as
   r = await pub(w, 'POST', '/kazi/t/decide', { k: k5, paperId: p5.id, decision: 'other', topic: 't03' });
   assert.equal(r.status, 409);
 });
+
+test('show me: one book from contents to weekend homework; the test sends only to the test number, as test copies', async () => {
+  const w = await world();
+  w.env.KAZI_TEST_PHONES = '0686000001';
+  w.env.DB.sqlite.prepare("INSERT INTO kazi_book_notes (school_id, bank_id, topic_id, body, updated_at) VALUES (?, 'bank-class-5-science', '_toc', ?, 1)").run(SOC, JSON.stringify([{ chapter: '1', title: 'Science topic 1', page: 3, level: 1 }]));
+  let r = await admin(w, 'GET', `/kazi/show?school=${SOC}&bank=bank-class-5-science&date=2027-05-12`);
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.toc.length, 1); assert.equal(r.data.bank.topics, 20);
+  assert.ok(r.data.scheme.weeks.some((x) => x.now && x.topic));
+  assert.equal(r.data.fill.found, true);
+  assert.equal(r.data.friday.day, '2027-05-14'); assert.equal(r.data.friday.choices.length, 3);
+  assert.equal(r.data.testPhone.endsWith('001'), true);
+  r = await admin(w, 'POST', '/kazi/show/test', { bankIds: ['bank-class-5-science', 'bank-class-3-english'], date: '2027-05-12' });
+  assert.equal(r.status, 400, 'needs confirm');
+  r = await admin(w, 'POST', '/kazi/show/test', { bankIds: ['bank-class-5-science', 'bank-class-3-english'], date: '2027-05-12', confirm: true });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.papers.length, 2);
+  const out = w.env.DB.sqlite.prepare("SELECT msisdn, kind FROM kazi_outbox WHERE round = ?").all(r.data.round);
+  assert.deepEqual([...new Set(out.map((x) => x.msisdn))], ['255686000001'], 'only the test number');
+  assert.ok(w.env.DB.sqlite.prepare('SELECT source_id FROM kazi_papers WHERE round = ?').all(r.data.round).every((p) => p.source_id === 'onyesho'), 'test copies');
+  // The teacher link shows the weekend choices; No + another topic works on the test copy.
+  const k = r.data.teacherUrl.split('k=')[1];
+  let t = await pub(w, 'GET', `/kazi/t?k=${k}`);
+  assert.equal(t.data.papers.length, 2); assert.ok(t.data.papers[0].friday.choices.length >= 1);
+  const p0 = t.data.papers.find((p) => p.cls === 'Class 5');
+  t = await pub(w, 'POST', '/kazi/t/decide', { k, paperId: p0.id, decision: 'other', topic: p0.friday.choices[0].id });
+  assert.equal(t.status, 200, JSON.stringify(t.data));
+  // Nothing reached a real family or teacher.
+  assert.equal(w.env.DB.sqlite.prepare("SELECT COUNT(*) AS n FROM kazi_outbox WHERE msisdn != '255686000001'").get().n, 0);
+});
