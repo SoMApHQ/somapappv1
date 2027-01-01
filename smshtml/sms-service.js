@@ -297,6 +297,8 @@
       kaziNew: (schoolId, b) => api('POST', '/kazi/new', { schoolId, ...b, confirm: true }),
       // Maendeleo ya watoto (follow-up, school only): lists, one child, the limits.
       maendeleo: (schoolId) => api('GET', '/kazi/maendeleo?' + q(schoolId)),
+      calendar: (schoolId, year) => api('GET', '/kazi/calendar?' + q(schoolId) + '&year=' + encodeURIComponent(year || '')),
+      calendarSave: (schoolId, body) => api('POST', '/kazi/calendar', { schoolId, ...(body || {}) }),
       maendeleoChild: (schoolId, studentId) => api('GET', '/kazi/maendeleo/child?' + q(schoolId) + '&s=' + encodeURIComponent(studentId)),
       maendeleoSettings: (schoolId, limits) => api('POST', '/kazi/maendeleo/settings', { schoolId, ...(limits || {}) }),
       kaziReaderSwitch: (schoolId, off) => api('POST', '/kazi/books/reader', { schoolId, off: off === true }),
