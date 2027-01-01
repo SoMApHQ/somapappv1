@@ -55,10 +55,12 @@ for (const f of readdirSync(join(dir, 'papers')).filter((x) => x.endsWith('.json
   const year = Number(p.year) || Number(round.match(/\d{4}/)?.[0]);
   const body = JSON.stringify(p);
   lines.push(`INSERT INTO kazi_papers (school_id, id, round, kind, year, cls, subject, subject_key, title, language, paper, original, status, teacher_ids, created_at, updated_at)
-VALUES (${q(schoolId)}, ${q(p.id)}, ${q(round)}, ${q(kind)}, ${year}, ${q(cls)}, ${q(p.subject)}, ${q(subjectKey(p.subject))}, ${q(p.title)}, ${q(p.language || 'en')}, ${q(body)}, ${q(body)}, 'draft', '[]', ${now}, ${now})
-ON CONFLICT(school_id, id) DO UPDATE SET paper = excluded.paper, original = excluded.original, title = excluded.title, cls = excluded.cls, subject = excluded.subject,
+VALUES (${q(schoolId)}, ${q(p.id)}, ${q(round)}, ${q(kind)}, ${year}, ${q(cls)}, ${q(p.subject)}, ${q(subjectKey(p.subject))}, ${q(p.title)}, ${q(p.language || 'en')}, ${q(body)}, '{}', 'draft', '[]', ${now}, ${now})
+ON CONFLICT(school_id, id) DO UPDATE SET paper = excluded.paper, title = excluded.title, cls = excluded.cls, subject = excluded.subject,
   subject_key = excluded.subject_key, language = excluded.language, status = 'draft', return_reason = NULL, updated_at = excluded.updated_at
 WHERE kazi_papers.status IN ('draft', 'returned');`);
+  // The original copy is a second statement, so one statement stays under D1's 100 KB limit.
+  lines.push(`UPDATE kazi_papers SET original = paper WHERE school_id = ${q(schoolId)} AND id = ${q(p.id)} AND status = 'draft' AND updated_at = ${now};`);
   const names = picsOf(p);
   lines.push(`DELETE FROM kazi_pictures WHERE school_id = ${q(schoolId)} AND paper_id = ${q(p.id)} AND EXISTS (SELECT 1 FROM kazi_papers WHERE school_id = ${q(schoolId)} AND id = ${q(p.id)} AND status = 'draft' AND updated_at = ${now});`);
   for (const name of names) {
@@ -75,5 +77,7 @@ WHERE kazi_papers.status IN ('draft', 'returned');`);
   }
   papers++;
 }
+const big = lines.find((l) => Buffer.byteLength(l) > 95 * 1024);
+if (big) throw new Error('a statement is over 95 KB (D1 limit 100 KB): ' + big.slice(0, 80));
 writeFileSync(out, lines.join('\n') + '\n');
 console.log(`${papers} papers, ${pics} pictures (${Math.round(bytes / 1024)} KB) -> ${out}`);
