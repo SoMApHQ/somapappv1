@@ -19,6 +19,7 @@
 //  GET  /kazi/pic?k=&p=                   one picture of a paper the link may see
 // Homework marks never go to report forms, averages or rankings: they stay here.
 import smsCore from '../../shared/sms_core.js';
+import { fridayChoices, fridayOther, runFriday } from './friday.js';
 import { kaziDeliveryCounts, refreshKaziDelivery } from './delivery.js';
 import fomuCore from '../../shared/fomu_core.js';
 import marker from '../../shared/homework_marker.js';
@@ -365,7 +366,7 @@ async function classesOf(db, schoolId, ss) {
 }
 /** What the card shows and changes: the school's settings (A7). */
 async function schoolView(db, schoolId, ss) {
-  return { words: ss.words, kinds: WORD_KINDS, night: ss.night, formats: ss.formats, auto: ss.auto, classes: await classesOf(db, schoolId, ss), updatedBy: ss.updatedBy, updatedAt: ss.updatedAt };
+  return { words: ss.words, kinds: WORD_KINDS, night: ss.night, formats: ss.formats, auto: ss.auto, friday: ss.friday, classes: await classesOf(db, schoolId, ss), updatedBy: ss.updatedBy, updatedAt: ss.updatedAt };
 }
 export async function kaziSchoolSettings(env, staff, body) {
   assertAdmin(staff);
@@ -915,6 +916,7 @@ export async function runKazi(env, now = nowOf(env)) {
     }
   }
   out.banks = await runBanks(env, now).catch(() => null);
+  out.friday = await runFriday(env, now).catch(() => null);
   out.auto = await runAutoParents(env, now).catch(() => null);
   // Automatic SMS (second SMS, leftovers of a pressed button) never in a school's night hours.
   try {
@@ -976,6 +978,8 @@ async function teacherView(env, link, now) {
   const st = await settingsOf(db, link.school_id, link.round.replace(/-jaribio$/, ''));
   const ss = await schoolSettings(db, link.school_id);
   const ids = papers.map((p) => p.id);
+  const fridays = new Map();
+  for (const p of papers) { let pp; try { pp = JSON.parse(p.paper); } catch (_) { pp = null; } if (pp && pp.friday) fridays.set(p.id, await fridayChoices(db, link.school_id, p, pp).catch(() => null)); }
   const { results: atts } = ids.length ? await db.prepare('SELECT * FROM kazi_attempts WHERE school_id = ?1 AND paper_id IN (SELECT value FROM json_each(?2))').bind(link.school_id, JSON.stringify(ids)).all() : { results: [] };
   return {
     ok: true, school: schoolSms(link.school_id), schoolId: link.school_id, letterhead: letterhead(link.school_id), mode: link.kind, expiresAt: Number(link.expires_at),
@@ -997,6 +1001,7 @@ async function teacherView(env, link, now) {
       const avg = sent.length ? Math.round(sent.reduce((t, a) => t + (a.total ? (a.score * 100) / a.total : 0), 0) / sent.length) : null;
       return {
         id: p.id, cls: p.cls, subject: p.subject, title: paper.title || p.title, language: paper.language || p.language, status: p.status,
+        friday: fridays.get(p.id) || null,
         returnReason: p.return_reason || null, decidedAt: p.decided_at, totalMarks: totalOf(paper), parentNote: paper.parentNote || null,
         asAcademic: JSON.parse(p.teacher_ids || '[]').some((t) => t.academic && t.id === link.owner),
         checkers: STAFF_KINDS.includes(link.kind) ? JSON.parse(p.teacher_ids || '[]').map((t) => t.name + (t.academic ? ' (academic)' : '')) : undefined,
@@ -1112,12 +1117,15 @@ export async function decideTeacher(request, env, ctx, body) {
     await db.prepare(`UPDATE kazi_papers SET status = 'approved', decided_by = ?3, decided_at = ?4, return_reason = NULL, updated_at = ?4,
       released_at = CASE WHEN source_id IS NOT NULL OR released_at IS NOT NULL THEN COALESCE(released_at, ?4) ELSE NULL END WHERE school_id = ?1 AND id = ?2`)
       .bind(link.school_id, p.id, `teacher:${link.owner}`, now).run();
+  } else if (decision === 'other') {
+    // A weekend paper (by itself): the teacher said No and chose another topic.
+    await fridayOther(env, link, p, body.topic, now);
   } else if (decision === 'return') {
     const reason = s(body.reason, 500);
     if (reason.length < 3) throw new HttpError(400, 'NO_REASON', 'Andika sababu ya kurudisha.', 'Please write the reason.');
     await db.prepare(`UPDATE kazi_papers SET status = 'returned', return_reason = ?3, decided_by = ?4, decided_at = ?5, updated_at = ?5 WHERE school_id = ?1 AND id = ?2`)
       .bind(link.school_id, p.id, reason, `teacher:${link.owner}`, now).run();
-  } else throw new HttpError(400, 'BAD_DECISION', 'Chagua Idhinisha au Rudisha.', 'Choose Approve or Return.');
+  } else throw new HttpError(400, 'BAD_DECISION', 'Chagua Idhinisha, Mada nyingine au Rudisha.', 'Choose Approve, Other topic or Return.');
   return json(await teacherView(env, link, now), 200, PUBLIC_HEADERS);
 }
 

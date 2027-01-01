@@ -19,11 +19,11 @@ const eatDay = (ms) => new Date(ms + _k.EAT).toISOString().slice(0, 10);
 const eatYear = (ms) => Number(eatDay(ms).slice(0, 4));
 const slug = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24);
 
-async function banksFor(db, schoolId) {
+export async function banksFor(db, schoolId) {
   const { results } = await db.prepare("SELECT id, cls, subject, subject_key, language, topics, status, released_at FROM kazi_banks WHERE school_id = ?1 AND archived = 0 AND status != 'returned'").bind(schoolId).all();
   return (results || []).filter((b) => !isTestBank(b.id)).sort((a, b) => _k.classRank(a.cls) - _k.classRank(b.cls) || a.subject.localeCompare(b.subject));
 }
-async function bankQuestions(db, schoolId, bankId) {
+export async function bankQuestions(db, schoolId, bankId) {
   const { results } = await db.prepare('SELECT qid, n, topic, q FROM kazi_bank_questions WHERE school_id = ?1 AND bank_id = ?2 AND removed = 0 AND gone = 0 AND pending = 0 ORDER BY n').bind(schoolId, bankId).all();
   return (results || []).map((r) => ({ ...r, q: JSON.parse(r.q) })).filter((r) => !r.q.removed);
 }
@@ -47,7 +47,7 @@ export async function kaziNewOptions(env, staff) {
 }
 
 /** Picture names a question uses (figure, option pictures, parts). */
-function picNames(qs) {
+export function picNames(qs) {
   const out = new Set();
   const take = (v) => { if (typeof v === 'string' && v.startsWith('pic:')) out.add(v.slice(4)); };
   const input = (i) => { if (!i) return; for (const o of i.options || []) take(o.picture); for (const p of i.parts || []) input(p); };
@@ -60,6 +60,24 @@ function withFormat(qs, fm) {
   if (!fm) return qs;
   const last = Number(fm.lastCount || 0);
   return qs.map((q, i) => ({ ...q, marks: i >= qs.length - last ? Number(fm.lastMarks || fm.marks) : Number(fm.marks) }));
+}
+
+/** The statements that write one new draft paper of a round, with a copy of the pictures its questions use. */
+export async function paperStatements(db, schoolId, id, round, kind, year, row, now) {
+  const stmts = [];
+  const json = JSON.stringify(row.paper);
+  stmts.push(db.prepare(`INSERT INTO kazi_papers (school_id, id, round, kind, year, cls, subject, subject_key, title, language, paper, original, status, teacher_ids, created_at, updated_at)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, 'draft', '[]', ?12, ?12)`).bind(schoolId, id, round, kind, year, row.cls, row.subject, row.subjectKey || _k.subjectKey(row.subject), row.title, row.language || 'en', json, now));
+  // Pictures the questions use go with the paper (a copy: the book's bank keeps its own).
+  const names = picNames(row.paper.questions || []);
+  if (names.length) {
+    const { results: pics } = await db.prepare('SELECT id, name FROM kazi_pictures WHERE school_id = ?1 AND paper_id = ?2 AND name IN (SELECT value FROM json_each(?3))').bind(schoolId, row.picFrom, JSON.stringify(names)).all();
+    for (const p of pics || []) {
+      const nid = (await sha256Hex(`pic|${schoolId}|${id}|${p.name}|${now}`)).replace(/[^A-Za-z0-9]/g, '').slice(0, 24);
+      stmts.push(db.prepare('INSERT INTO kazi_pictures (id, school_id, paper_id, name, mime, data, bytes, created_at) SELECT ?1, school_id, ?2, name, mime, data, bytes, ?3 FROM kazi_pictures WHERE id = ?4 ON CONFLICT DO NOTHING').bind(nid, id, now, p.id));
+    }
+  }
+  return stmts;
 }
 
 export async function kaziNew(env, staff, body) {
@@ -114,18 +132,7 @@ export async function kaziNew(env, staff, body) {
     const id = `${round}~${slug(row.cls)}~${slug(row.subjectKey || row.subject)}`;
     if (seen.has(id)) throw new HttpError(400, 'TWICE', `${row.cls} ${row.subject} imechaguliwa mara mbili.`, 'The same class and subject twice.');
     seen.add(id);
-    const json = JSON.stringify(row.paper);
-    stmts.push(db.prepare(`INSERT INTO kazi_papers (school_id, id, round, kind, year, cls, subject, subject_key, title, language, paper, original, status, teacher_ids, created_at, updated_at)
-      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, 'draft', '[]', ?12, ?12)`).bind(schoolId, id, round, kind, year, row.cls, row.subject, row.subjectKey || _k.subjectKey(row.subject), row.title, row.language || 'en', json, now));
-    // Pictures the questions use go with the paper (a copy: the book's bank keeps its own).
-    const names = picNames(row.paper.questions || []);
-    if (names.length) {
-      const { results: pics } = await db.prepare('SELECT id, name FROM kazi_pictures WHERE school_id = ?1 AND paper_id = ?2 AND name IN (SELECT value FROM json_each(?3))').bind(schoolId, row.picFrom, JSON.stringify(names)).all();
-      for (const p of pics || []) {
-        const nid = (await sha256Hex(`pic|${schoolId}|${id}|${p.name}|${now}`)).replace(/[^A-Za-z0-9]/g, '').slice(0, 24);
-        stmts.push(db.prepare('INSERT INTO kazi_pictures (id, school_id, paper_id, name, mime, data, bytes, created_at) SELECT ?1, school_id, ?2, name, mime, data, bytes, ?3 FROM kazi_pictures WHERE id = ?4 ON CONFLICT DO NOTHING').bind(nid, id, now, p.id));
-      }
-    }
+    stmts.push(...(await paperStatements(db, schoolId, id, round, kind, year, row, now)));
     made.push({ id, cls: row.cls, subject: row.subject, questions: _k.active(row.paper).length, total: _k.totalOf(row.paper), short: row.short || null });
   }
   stmts.push(db.prepare(`INSERT INTO kazi_rounds (school_id, round, settings, updated_by, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)

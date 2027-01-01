@@ -129,6 +129,16 @@
       }) + '</details>';
       if (!p.bank) html += '<div class="row"><button class="btn small" data-sample="' + esc(p.id) + '">⬇ Sample marked PDF</button></div>';
       if (staff) html += '</section>';
+      else if (p.friday && p.status !== 'approved' && p.status !== 'returned') {
+        // Weekend homework made by itself: Yes, or No with three other topics, or type a topic of the book.
+        var F = p.friday;
+        html += '<div class="decide" data-p="' + esc(p.id) + '"><p class="note gold">Weekend homework on: <b>' + esc(F.chosen.title) + '</b>' + (F.thisWeek ? ' (this week\'s topic in your scheme)' : '') + '. If you do not answer, it goes to the parents on this topic.</p>' +
+          '<button class="btn primary" data-d="approve">Yes, this topic</button><button class="btn" data-d="fno">No, another topic</button>' +
+          '<div class="fri" hidden><p class="muted">Choose another topic taught before:</p><div class="row">' +
+          F.choices.map(function (c) { return '<button class="btn small" data-ft="' + esc(c.id) + '">' + esc(c.title) + '</button>'; }).join('') +
+          '</div><p class="muted">Or type a topic of the book:</p><input list="fa-' + esc(p.id) + '" placeholder="Start typing a topic" style="width:100%;max-width:420px"><datalist id="fa-' + esc(p.id) + '">' +
+          F.all.map(function (c) { return '<option value="' + esc(c.title) + '">'; }).join('') + '</datalist> <button class="btn primary" data-d="ftype">Use this topic</button></div></div></section>';
+      }
       else html += '<div class="decide" data-p="' + esc(p.id) + '">' + (p.status === 'approved' ? '<p class="note green">' + (p.bank ? 'You approved these questions: children can practise with them. If you change an answer, their marks are corrected again.' : 'You approved this homework. If you change an answer, the pupils\' marks are corrected again.') + '</p>' :
         '<button class="btn primary" data-d="approve">Approve</button><button class="btn" data-d="return">Return</button>') +
         '<div class="why" hidden><textarea rows="3" placeholder="Write why you are returning it (e.g. question 4 has a wrong answer)"></textarea><button class="btn primary" data-d="send-return">Send the reason</button></div></div></section>';
@@ -346,10 +356,19 @@
         b.onclick = function () {
           var d = b.dataset.d;
           if (d === 'return') { box.querySelector('.why').hidden = false; box.querySelector('textarea').focus(); return; }
+          if (d === 'fno') { box.querySelector('.fri').hidden = false; return; }
+          if (d === 'ftype') {
+            var pp = D.papers.filter(function (x) { return x.id === p; })[0] || {};
+            var typed = box.querySelector('.fri input').value.trim().toLowerCase();
+            var hit = ((pp.friday && pp.friday.all) || []).filter(function (c) { return c.title.toLowerCase() === typed; })[0];
+            if (!hit) return toast('Choose a topic from the list.', true);
+            return other(p, hit);
+          }
           if (busy) return;
           if (d === 'approve') {
             var bk = (D.papers.filter(function (x) { return x.id === p; })[0] || {}).bank;
-            if (!confirm(bk ? 'Approve these practice questions? Children of this class can practise with them at once.' : 'Approve this homework? It goes to the parents when the school presses "Send to parents".')) return;
+            var fr = (D.papers.filter(function (x) { return x.id === p; })[0] || {}).friday;
+            if (!confirm(bk ? 'Approve these practice questions? Children of this class can practise with them at once.' : fr ? 'Yes: the weekend homework on this topic goes to the parents at the school\'s hour.' : 'Approve this homework? It goes to the parents when the school presses "Send to parents".')) return;
             busy = true; return api('POST', '/kazi/t/decide', { k: K, paperId: p, decision: 'approve' }).then(function (r) { after(r, 'Approved. Thank you!'); });
           }
           var why = box.querySelector('textarea').value.trim();
@@ -358,6 +377,14 @@
         };
       });
     });
+    app.querySelectorAll('button[data-ft]').forEach(function (b) {
+      b.onclick = function () { var box = b.closest('.decide'); other(box.dataset.p, { id: b.dataset.ft, title: b.textContent }); };
+    });
+    function other(p, c) {
+      if (busy) return;
+      if (!confirm('Make the weekend homework on "' + c.title + '" instead? The questions are taken again from the book.')) return;
+      busy = true; api('POST', '/kazi/t/decide', { k: K, paperId: p, decision: 'other', topic: c.id }).then(function (r) { after(r, 'Done: the homework is now on ' + c.title + '.'); });
+    }
     app.querySelectorAll('details[data-pc]').forEach(function (d) { d.ontoggle = function () { pupilOpen['c:' + d.dataset.pc] = d.open; }; });
     app.querySelectorAll('tr[data-pupil]').forEach(function (r) {
       r.onclick = function () {
@@ -403,6 +430,7 @@
     if (!d || !d.ok) return message('Link not found', (d && (d.messageEn || d.message)) || 'Please contact the school.');
     D = d;
     document.getElementById('school').textContent = d.school || '';
+    var tag = document.querySelector('.hero .tag'); if (tag && d.kindWord && !d.bank) tag.textContent = d.kindWord + ' check';
     if (d.mode === 'office' || d.mode === 'review') document.body.classList.add('wide');
     render();
     var go = P.get('p'), pdfId = P.get('pdf');
