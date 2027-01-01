@@ -1,0 +1,118 @@
+// Weekend homework by itself (master list item 7). Made-up teachers, pupils, phones and books only.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import worker from '../src/index.js';
+import { _resetSenderCacheForTests } from '../src/send.js';
+import { _resetFirebaseCachesForTests } from '../src/firebase.js';
+import { runKazi } from '../src/kazi.js';
+import { putBank } from '../src/books.js';
+import { call, makeWorld } from './helpers.js';
+
+const SOC = 'socrates-school';
+const ADMIN = 'admin.socrates@example.com';
+const at = (iso) => Date.parse(iso + '+03:00');
+const TERMS = [{ name: 'Term I', opens: '2027-01-11', breakCloses: '2027-03-25', breakOpens: '2027-04-05', closes: '2027-06-08' }];
+const Q = (p, n, topic) => ({ qid: `${p}-${topic}-${n}`, topic, text: `${p} ${topic}: add ${n} + ${n}`, marks: 1, input: { type: 'number', answer: n * 2 }, scheme: String(n * 2) });
+const BANK = (cls, subject, p) => {
+  const topics = []; const questions = [];
+  for (let i = 1; i <= 20; i++) { const id = `t${String(i).padStart(2, '0')}`; topics.push({ id, chapter: String(i), title: `${subject} topic ${i}` }); for (let n = 1; n <= 3; n++) questions.push(Q(p, n, id)); }
+  return { className: cls, subject, topics, questions };
+};
+
+async function world() {
+  const w = await makeWorld();
+  _resetSenderCacheForTests(); _resetFirebaseCachesForTests();
+  w.rtdb['years/2027/teachers_config'] = {
+    T5: { active: true, classSubjectMappings: [{ class: 'Class 5', subjects: ['Science'] }] },
+    T3: { active: true, classSubjectMappings: [{ class: 'Class 3', subjects: ['English'] }] },
+  };
+  w.rtdb['workers/T5/profile'] = { firstName: 'Asha', phone: '0712 000 005' };
+  w.rtdb['workers/T3/profile'] = { firstName: 'Rehema', phone: '0712 000 003' };
+  w.rtdb['years/2027/schoolCalendar/country'] = { country: 'tanzania', year: 2027, terms: TERMS, confirmedAt: 1 };
+  w.rtdb['years/2027/schoolCalendar/entries'] = {
+    'country-2027-t1-open': { type: 'reopening', title: 'Term I opens', startDate: '2027-01-11', endDate: '2027-01-11', active: true },
+    'country-2027-t1-break': { type: 'school_break', title: 'Term I short break', startDate: '2027-03-26', endDate: '2027-04-04', active: true },
+  };
+  w.sent = [];
+  w.swala = async (url, init, body) => {
+    if (url.endsWith('/v1/sender-ids')) return { status: 200, json: { success: true, data: [] } };
+    for (const r of body.recipients || []) w.sent.push({ to: r.to || r, text: body.message || r.message });
+    return { status: 202, json: { success: true, data: { messages: (body.recipients || []).map((r) => ({ to: r.to || r, message_uid: 'u-' + Math.random(), status: 'queued', units: 1 })) } } };
+  };
+  await call(worker, w, 'POST', '/hq/config', { email: 'hq@example.com', body: { mode: 'sandbox', sandboxSenderId: 'UPDATE' } });
+  await call(worker, w, 'POST', '/hq/wallet/adjust', { email: 'hq@example.com', body: { schoolId: SOC, bucket: 'test', units: 100, note: 'test' } });
+  w.env.KAZI_NOW = at('2027-05-12T10:00:00');
+  await putBank(w.env.DB, SOC, 'bank-class-5-science', 'BOOK5', BANK('Class 5', 'Science', 'c5'), Date.now());
+  await putBank(w.env.DB, SOC, 'bank-class-3-english', 'BOOK3', BANK('Class 3', 'English', 'c3'), Date.now());
+  const now = Date.now();
+  const snap = (id, name, cls, phone) => w.env.DB.sqlite.prepare("INSERT INTO st_snapshots (school_id, year, student_id, data, made_at, brief) VALUES (?, 2027, ?, '{}', ?, ?)")
+    .run(SOC, id, now, JSON.stringify({ name, fullName: name, cls, phones: [phone] }));
+  snap('S5', 'NEEMA TEST', 'Class 5', '255713000005');
+  snap('S3', 'AMANI TEST', 'Class 3', '255713000005'); // the same family: one SMS
+  snap('S9', 'BARAKA TEST', 'Class 5', '255713000009');
+  return w;
+}
+const admin = (w, method, path, body) => call(worker, w, method, path, { email: ADMIN, body: body ? { schoolId: SOC, ...body } : undefined });
+async function pub(w, method, path, body) {
+  const res = await worker.fetch(new Request('https://w.test' + path, { method, headers: { 'CF-Connecting-IP': '10.9.9.7', ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined }), w.env, { waitUntil() {} });
+  return { status: res.status, data: await res.json().catch(() => null) };
+}
+const run = async (w, iso) => { w.env.KAZI_NOW = at(iso); return runKazi(w.env, at(iso)); };
+const papers = (w) => w.env.DB.sqlite.prepare("SELECT id, cls, status, no_answer, released_at, paper FROM kazi_papers WHERE round = 'weekend-20270514' ORDER BY cls").all();
+const sms = (w, kind) => w.env.DB.sqlite.prepare('SELECT msisdn, text FROM kazi_outbox WHERE kind = ? ORDER BY msisdn').all(kind);
+
+test('weekend homework by itself: OFF by default; on its day the teachers are asked; No gives three other topics; no reply: second SMS then the first choice goes; one SMS per family, never twice', async () => {
+  const w = await world();
+  let r = await admin(w, 'GET', `/kazi/admin?school=${SOC}`);
+  assert.equal(r.data.school.friday.on, false, 'OFF by default');
+  assert.deepEqual([r.data.school.friday.day, r.data.school.friday.hour, r.data.school.friday.askHour], [5, '15:00', '09:00']);
+  await run(w, '2027-05-14T09:30:00');
+  assert.equal(papers(w).length, 0, 'OFF: nothing made');
+  r = await admin(w, 'POST', '/kazi/school-settings', { settings: { friday: { on: true } } });
+  assert.equal(r.status, 400, 'turning it on needs confirm');
+  r = await admin(w, 'POST', '/kazi/school-settings', { settings: { friday: { on: true, askHour: '16:00' } }, confirm: true });
+  assert.equal(r.status, 400, 'teachers are asked before the family hour');
+  r = await admin(w, 'POST', '/kazi/school-settings', { settings: { friday: { on: true } }, confirm: true });
+  assert.equal(r.status, 200, JSON.stringify(r.data)); assert.equal(r.data.school.friday.on, true);
+  await run(w, '2027-05-13T09:30:00');
+  assert.equal(papers(w).length, 0, 'not on Thursday');
+  await run(w, '2027-05-14T08:30:00');
+  assert.equal(papers(w).length, 0, 'not before the ask hour');
+  // Friday 09:30: one draft per class and subject with a book, from this week's topic; three topics taught before it.
+  await run(w, '2027-05-14T09:30:00');
+  let ps = papers(w);
+  assert.equal(ps.length, 2);
+  const f5 = JSON.parse(ps.find((p) => p.cls === 'Class 5').paper).friday;
+  const num = (x) => Number(x.slice(1));
+  assert.ok(num(f5.first) >= 4, f5.first); assert.equal(f5.first, f5.thisWeek);
+  assert.equal(f5.choices.length, 3); assert.ok(f5.choices.every((c, i) => num(c) < num(f5.first) && (i === 0 || num(c) < num(f5.choices[i - 1]))), JSON.stringify(f5));
+  assert.ok(ps.every((p) => p.status === 'waiting'));
+  assert.deepEqual(sms(w, 'teacher').map((x) => x.msisdn), ['255712000003', '255712000005']);
+  assert.equal(sms(w, 'family').length, 0, 'no family before the hour');
+  await run(w, '2027-05-14T10:00:00');
+  assert.equal(papers(w).length, 2, 'made once');
+  // Asha says No and chooses topic 2 (typed): the paper is made again from it and approved.
+  const k5 = w.env.DB.one("SELECT key FROM kazi_links WHERE kind = 'teacher' AND phone = '255712000005'").key;
+  r = await pub(w, 'GET', `/kazi/t?k=${k5}`);
+  const p5 = r.data.papers[0];
+  assert.equal(p5.friday.first.id, f5.first); assert.equal(p5.friday.choices.length, 3); assert.equal(p5.friday.all.length, 20);
+  r = await pub(w, 'POST', '/kazi/t/decide', { k: k5, paperId: p5.id, decision: 'other', topic: 't02' });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  ps = papers(w);
+  const c5 = ps.find((p) => p.cls === 'Class 5');
+  assert.equal(c5.status, 'approved');
+  assert.ok(JSON.parse(c5.paper).questions.every((q) => q.topic === 't02'));
+  // Rehema never answers: the second SMS half way (12:00 + ), then at 15:00 the first choice goes.
+  await run(w, '2027-05-14T12:40:00');
+  assert.deepEqual(sms(w, 'reminder').map((x) => x.msisdn), ['255712000003']);
+  await run(w, '2027-05-14T15:05:00');
+  ps = papers(w);
+  assert.ok(ps.every((p) => p.released_at), JSON.stringify(ps.map((p) => [p.cls, p.status, p.no_answer])));
+  assert.equal(ps.find((p) => p.cls === 'Class 3').no_answer, 1);
+  assert.deepEqual(sms(w, 'family').map((x) => x.msisdn), ['255713000005', '255713000009'], 'one SMS per family');
+  await run(w, '2027-05-14T15:30:00');
+  assert.equal(sms(w, 'family').length, 2, 'never twice');
+  // A teacher cannot change the topic after it reached families.
+  r = await pub(w, 'POST', '/kazi/t/decide', { k: k5, paperId: p5.id, decision: 'other', topic: 't03' });
+  assert.equal(r.status, 409);
+});

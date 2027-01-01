@@ -163,7 +163,7 @@ ${d.viewer && d.viewer.academic ? '' : `<details><summary>Kiungo cha familia (ta
     const classes = [...new Set([...(S.classes || []), ...schoolExtra])];
     const F = S.formats || {};
     const total = (x) => (Number(x.questions) - Number(x.lastCount || 0)) * Number(x.marks) + Number(x.lastCount || 0) * Number(x.lastMarks || 0);
-    box.innerHTML = `<details data-keep="school"${keepOpen.has('school') ? ' open' : ''}><summary>Mipangilio ya shule (maneno, usiku, muundo wa karatasi, kutuma kwa yenyewe)</summary>
+    box.innerHTML = `<details data-keep="school"${keepOpen.has('school') ? ' open' : ''}><summary>Mipangilio ya shule (maneno, usiku, muundo wa karatasi, kutuma kwa yenyewe, kazi ya wikendi)</summary>
   <div class="muted">Haya ni ya shule nzima, kwa kila aina ya kazi. Neno la Kiswahili linaenda kwenye SMS na kadi hii; la Kiingereza kwenye ukurasa wa mtoto, wa mwalimu na PDF. Ukiacha tupu, neno la kawaida linarudi.</div>
   <div class="kz-wrap"><table class="kz-tbl"><thead><tr><th>Aina ya kazi</th><th>Kiswahili (SMS)</th><th>English (pages, PDF)</th></tr></thead><tbody>${(S.kinds || []).map((k) => `<tr><td>${esc(KIND_SW[k] || k)}</td><td><input data-w="${k}" data-l="sw" maxlength="30" value="${esc(S.words[k].sw)}"></td><td><input data-w="${k}" data-l="en" maxlength="30" value="${esc(S.words[k].en)}"></td></tr>`).join('')}</tbody></table></div>
   <div class="kz-set"><label>Usiku unaanza saa<input type="time" id="kzNightFrom" value="${esc(S.night.from)}"></label><label>Usiku unaisha saa<input type="time" id="kzNightTo" value="${esc(S.night.to)}"></label></div>
@@ -173,6 +173,14 @@ ${d.viewer && d.viewer.academic ? '' : `<details><summary>Kiungo cha familia (ta
   <div class="kz-btns"><input id="kzAddCls" placeholder="Darasa jingine (mfano Class 2)" style="max-width:220px"><button class="kz-btn" data-act="schooladd" type="button">Ongeza darasa</button></div>
   <div class="kz-set" style="margin-top:8px"><label class="kz-sw"><input type="checkbox" id="kzAutoOn"${S.auto.on ? ' checked' : ''}> Tuma kwa wazazi kwa yenyewe</label><label>Saa<input type="time" id="kzAutoHour" value="${esc(S.auto.hour)}"></label></div>
   <div class="muted">Ikiwa ON: kila siku saa hiyo, kazi zilizoidhinishwa na mwalimu, au ambazo mwalimu hakujibu baada ya SMS ya pili, zinaenda kwa wazazi bila kubonyeza. Kazi iliyorudishwa haiendi kamwe. Familia iliyokwisha pata SMS ya darasa hilo haipati tena. Inaanza OFF.</div>
+  ${S.friday ? (() => { const Fr = S.friday; const DAYS = ['Jumapili', 'Jumatatu', 'Jumanne', 'Jumatano', 'Alhamisi', 'Ijumaa', 'Jumamosi']; return `
+  <div class="kz-set" style="margin-top:8px"><label class="kz-sw"><input type="checkbox" id="kzFriOn"${Fr.on ? ' checked' : ''}> Kazi ya wikendi kwa yenyewe</label>
+    <label>Siku<select id="kzFriDay" class="sel">${DAYS.map((d, i) => `<option value="${i}"${Number(Fr.day) === i ? ' selected' : ''}>${d}</option>`).join('')}</select></label>
+    <label>Walimu wanaulizwa saa<input type="time" id="kzFriAsk" value="${esc(Fr.askHour)}"></label>
+    <label>Kwa wazazi saa<input type="time" id="kzFriHour" value="${esc(Fr.hour)}"></label>
+    <label>Wazi kwa saa<input type="number" id="kzFriClose" min="1" max="168" value="${esc(Fr.closeHours)}" style="width:70px"></label>
+    <label>Maswali<input type="number" id="kzFriQ" min="1" max="60" value="${esc(Fr.questions)}" style="width:70px"></label></div>
+  <div class="muted">Ikiwa ON: siku hiyo, saa ya walimu, SoMAp inatengeneza kazi ya kila darasa na somo lenye kitabu, kutoka mada ya wiki hii kwenye mpango (scheme), na kumtumia mwalimu SMS. Mwalimu anakubali, au anasema Hapana na kuchagua moja ya mada 3 nyingine, au kuandika mada ya kitabu. Asipojibu: SMS ya pili, kisha chaguo la kwanza linaenda. Saa ya wazazi: SMS moja kwa kila familia. Inaanza OFF.</div>`; })() : ''}
   <div class="kz-btns"><button class="kz-btn main" data-act="schoolsave" type="button">Hifadhi mipangilio ya shule</button></div>
   ${S.updatedAt ? `<div class="muted">Imebadilishwa mwisho: ${esc(when(S.updatedAt))}${S.updatedBy ? ' na ' + esc(S.updatedBy) : ''}</div>` : ''}</details>`;
     box.querySelectorAll('details[data-keep]').forEach((x) => x.addEventListener('toggle', () => { if (x.open) keepOpen.add(x.dataset.keep); else keepOpen.delete(x.dataset.keep); }));
@@ -265,9 +273,21 @@ ${d.viewer && d.viewer.academic ? '' : `<details><summary>Kiungo cha familia (ta
       confirm = await confirmBox('Tuma kwa wazazi kwa yenyewe', `<p>Kuanzia leo, kila siku saa <b>${esc(hour)}</b>, SoMAp itatuma SMS kwa wazazi bila wewe kubonyeza, kwa kazi zilizoidhinishwa au ambazo mwalimu hakujibu baada ya SMS ya pili.</p><p>Kazi iliyorudishwa haitumwi. Usiku hakuna SMS. Unaweza kuzima wakati wowote.</p>`, 'Washa');
       if (!confirm) return;
     }
+    // Weekend homework by itself: sent only when something in it changed (every change is written down).
+    let friday = null;
+    if (S.friday && document.getElementById('kzFriOn')) {
+      const fr = { on: document.getElementById('kzFriOn').checked, day: Number(document.getElementById('kzFriDay').value), askHour: document.getElementById('kzFriAsk').value, hour: document.getElementById('kzFriHour').value, closeHours: Number(document.getElementById('kzFriClose').value), questions: Number(document.getElementById('kzFriQ').value) };
+      if (Object.keys(fr).some((k) => String(fr[k]) !== String(S.friday[k]))) friday = fr;
+      if (friday && friday.on && !S.friday.on) {
+        const DAYS = ['Jumapili', 'Jumatatu', 'Jumanne', 'Jumatano', 'Alhamisi', 'Ijumaa', 'Jumamosi'];
+        const ok = await confirmBox('Kazi ya wikendi kwa yenyewe', `<p>Kila <b>${DAYS[friday.day]}</b>: saa <b>${esc(friday.askHour)}</b> walimu wanapata SMS ya kazi ya mada ya wiki hii; saa <b>${esc(friday.hour)}</b> wazazi wanapata SMS moja kwa kila familia, bila wewe kubonyeza.</p><p>Mwalimu asipojibu baada ya SMS ya pili, chaguo la kwanza linaenda.</p>`, 'Washa');
+        if (!ok) return;
+        confirm = true;
+      }
+    }
     busy = true; b.disabled = true;
     try {
-      const r = await ctx.svc.kaziSchoolSettings(ctx.schoolId, { words, night: { from: document.getElementById('kzNightFrom').value, to: document.getElementById('kzNightTo').value }, formats, auto: { on, hour } }, confirm);
+      const r = await ctx.svc.kaziSchoolSettings(ctx.schoolId, { words, night: { from: document.getElementById('kzNightFrom').value, to: document.getElementById('kzNightTo').value }, formats, auto: { on, hour }, ...(friday ? { friday } : {}) }, confirm);
       data.school = r.school; schoolExtra = [];
       const e = document.getElementById('kzErr'); if (e) { e.hidden = false; e.className = 'kz-warn'; e.textContent = 'Mipangilio ya shule imehifadhiwa.'; }
     } catch (err) { showErr(err && err.message || String(err)); }

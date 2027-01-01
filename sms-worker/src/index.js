@@ -239,7 +239,12 @@ export async function handle(request, env, ctx) {
   if (method === 'GET' && path === '/kazi/scheme/fill') return json(await schemeFill(env, staff, url, fb));
   if (method === 'POST' && path === '/kazi/schemes/send') return json(await schemesSend(env, staff, body, fb));
   if (method === 'POST' && path === '/kazi/new') return json(await kaziNew(env, staff, body));
-  if (method === 'POST' && path === '/kazi/school-settings') { const a = body && body.settings && body.settings.auto; const r = await kaziSchoolSettings(env, staff, body); return a ? pressed(staff, 'Tuma kwa wazazi kwa yenyewe: ' + (r.school.auto.on ? 'ON saa ' + r.school.auto.hour : 'OFF'), r) : json(r); }
+  if (method === 'POST' && path === '/kazi/school-settings') {
+    const a = body && body.settings && body.settings.auto; const f = body && body.settings && body.settings.friday;
+    const r = await kaziSchoolSettings(env, staff, body);
+    if (f) return pressed(staff, 'Kazi ya wikendi kwa yenyewe: ' + (r.school.friday.on ? `ON (siku ${r.school.friday.day}, walimu saa ${r.school.friday.askHour}, wazazi saa ${r.school.friday.hour})` : 'OFF'), r);
+    return a ? pressed(staff, 'Tuma kwa wazazi kwa yenyewe: ' + (r.school.auto.on ? 'ON saa ' + r.school.auto.hour : 'OFF'), r) : json(r);
+  }
   if (method === 'POST' && path === '/kazi/send') return pressed(staff, (body.who === 'teachers' ? 'Tuma kwa walimu' : 'Tuma kwa wazazi') + ' · ' + String(body.round || ''), await kaziSend(env, staff, body, fb));
   if (method === 'POST' && path === '/kazi/pump') return json(await kaziPumpStaff(env, staff, body));
   if (method === 'POST' && path === '/kazi/retry') return pressed(staff, 'Jaribu tena · ' + String(body.round || ''), await kaziRetry(env, staff, body));

@@ -3,6 +3,8 @@
 //  - night: the hours when no automatic SMS goes and the buttons warn (Tanzania time)
 //  - formats: the paper of each class (number of questions, marks, the last questions, "out of")
 //  - auto: "send to parents by itself" (a switch and an hour; starts OFF)
+//  - friday: weekend homework by itself (a switch, the day, the hour it reaches families, the hour teachers are asked,
+//    how long it stays open, the number of questions; starts OFF)
 // One row per school in kazi_rounds (round 'kazi-school'). Read often, so kept a few seconds per Worker.
 import { HttpError } from './http.js';
 
@@ -23,10 +25,12 @@ export const SCHOOL_DEFAULTS = {
   night: { from: '20:30', to: '07:00' },
   formats: { 'Class 4': UPPER, 'Class 5': UPPER, 'Class 6': UPPER, 'Class 7': UPPER },
   auto: { on: false, hour: '16:00' },
+  // day: 0 Sunday ... 5 Friday ... 6 Saturday (Tanzania time).
+  friday: { on: false, day: 5, hour: '15:00', askHour: '09:00', closeHours: 64, questions: 10 },
 };
 const EAT = 3 * 3600 * 1000;
 const HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/;
-const mins = (t) => { const m = HHMM.exec(String(t || '')); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
+export const mins = (t) => { const m = HHMM.exec(String(t || '')); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
 export const eatMinutes = (ms) => { const d = new Date(ms + EAT); return d.getUTCHours() * 60 + d.getUTCMinutes(); };
 
 /** Night for this school's hours (from 20:30 to 07:00 crosses midnight; from = to means never night). */
@@ -46,6 +50,7 @@ function merged(v) {
     // A class the school wrote replaces the default; null takes a class's format away.
     formats: Object.fromEntries(Object.entries({ ...SCHOOL_DEFAULTS.formats, ...(v.formats || {}) }).filter(([, f]) => f)),
     auto: { ...SCHOOL_DEFAULTS.auto, ...(v.auto || {}) },
+    friday: { ...SCHOOL_DEFAULTS.friday, ...(v.friday || {}) },
     updatedBy: v.updatedBy || null, updatedAt: v.updatedAt || null,
   };
 }
@@ -143,6 +148,19 @@ export async function saveSchoolSettings(db, schoolId, by, body, now, canonClass
     const probe = Date.UTC(2027, 0, 1, 0, mins(hour)) - EAT; // that hour, Tanzania time
     if (on && nightAt(probe, after.night)) bad(`Saa ${hour} ni usiku kwa mipangilio yako. Chagua saa ya mchana.`, 'auto hour at night');
     next.auto = { on, hour };
+  }
+  if (v.friday) {
+    const f = { ...after.friday, ...v.friday };
+    const on = f.on === true; const day = Number(f.day); const hour = String(f.hour); const askHour = String(f.askHour);
+    const closeHours = Number(f.closeHours); const questions = Number(f.questions);
+    if (!Number.isInteger(day) || day < 0 || day > 6) bad('Chagua siku ya wiki.', 'friday day 0-6');
+    if (!HHMM.test(hour) || !HHMM.test(askHour)) bad('Andika saa kama 15:00 na 09:00.', 'friday hours HH:MM');
+    if (mins(askHour) >= mins(hour)) bad('Saa ya kuwauliza walimu iwe kabla ya saa ya kutuma kwa wazazi.', 'askHour must be before hour');
+    if (!Number.isInteger(closeHours) || closeHours < 1 || closeHours > 168) bad('Muda wa kazi kuwa wazi uwe saa 1 hadi 168.', 'closeHours 1-168');
+    if (!Number.isInteger(questions) || questions < 1 || questions > 60) bad('Idadi ya maswali iwe 1 hadi 60.', 'questions 1-60');
+    if (on && !after.friday.on && body.confirm !== true) bad('Thibitisha kwanza.', 'confirm:true required to turn it on');
+    for (const h of [hour, askHour]) if (on && nightAt(Date.UTC(2027, 0, 1, 0, mins(h)) - EAT, after.night)) bad(`Saa ${h} ni usiku kwa mipangilio yako. Chagua saa ya mchana.`, 'friday hour at night');
+    next.friday = { on, day, hour, askHour, closeHours, questions };
   }
   if (v.night && next.auto && next.auto.on) {
     const probe = Date.UTC(2027, 0, 1, 0, mins(next.auto.hour)) - EAT;
