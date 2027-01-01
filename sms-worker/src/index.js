@@ -49,6 +49,7 @@ import { cleanupAda, createAdaLinks, getAda } from './ada.js';
 import { handleFomu, runFomu } from './fomu.js';
 import { decideJob, listJobs, runRatiba, saveSettings as saveRatibaSettings } from './ratiba.js';
 import { auditRefs, listSnapshots, assignReceipt, cleanupStatement, createStatementLinks, getReceipt, getStatement, noteStatement, pendingSubmissions, refStatus, reserveRef, runStatement, saveSnapshots, submissionDecided, submissionsQueued, submitPayment } from './statement.js';
+import { kaziNew, kaziNewOptions } from './kazinew.js';
 import { decideTeacher, editTeacher, getFamily, getPicture, getTeacher, kaziAdmin, kaziOfficeLink, kaziPumpStaff, kaziSend, kaziRetry, kaziFamilyLink, kaziSchoolSettings, kaziSettings, kaziStudent, kaziTest, markTeacher, runKazi, saveFamily, sendFamily } from './kazi.js';
 import { academicLinks, academicPath, academicSend, academicStaff, logPress } from './academic.js';
 import { maendeleoAdmin, maendeleoChild, maendeleoSettings, teacherPupil } from './maendeleo.js';
@@ -225,6 +226,8 @@ export async function handle(request, env, ctx) {
   // Kazi ya likizo card (school admin or HQ; checked inside).
   if (method === 'GET' && path === '/kazi/admin') return json(await kaziAdmin(env, staff, url, fb));
   if (method === 'POST' && path === '/kazi/settings') return json(await kaziSettings(env, staff, body));
+  if (method === 'GET' && path === '/kazi/new') return json(await kaziNewOptions(env, staff));
+  if (method === 'POST' && path === '/kazi/new') return json(await kaziNew(env, staff, body));
   if (method === 'POST' && path === '/kazi/school-settings') { const a = body && body.settings && body.settings.auto; const r = await kaziSchoolSettings(env, staff, body); return a ? pressed(staff, 'Tuma kwa wazazi kwa yenyewe: ' + (r.school.auto.on ? 'ON saa ' + r.school.auto.hour : 'OFF'), r) : json(r); }
   if (method === 'POST' && path === '/kazi/send') return pressed(staff, (body.who === 'teachers' ? 'Tuma kwa walimu' : 'Tuma kwa wazazi') + ' · ' + String(body.round || ''), await kaziSend(env, staff, body, fb));
   if (method === 'POST' && path === '/kazi/pump') return json(await kaziPumpStaff(env, staff, body));

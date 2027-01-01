@@ -123,7 +123,7 @@ export function placesOf(source) {
   }
   return out;
 }
-function sigOf(q) {
+export function sigOf(q) {
   const opts = ((q.input && q.input.options) || []).map((o) => norm(o.text)).sort().join('|');
   return { fp: `${norm(q.text)}#${opts}`, tok: tokens(`${q.text} ${q.passage || ''}`), ans: rightText(q.input), places: placesOf(q.source) };
 }
@@ -141,7 +141,7 @@ export function sameQuestion(a, b) {
 }
 /** Questions of every paper whose round is not closed yet (released or not: a draft becomes homework later). */
 const SIG_CACHE = new Map(); // school -> { key, until, sigs }: read again when a paper or a round's settings change, or a round closes
-async function openPaperSigs(db, schoolId, now) {
+export async function openPaperSigs(db, schoolId, now) {
   const [pk, rk] = await Promise.all([
     db.prepare('SELECT COUNT(*) AS n, MAX(updated_at) AS u FROM kazi_papers WHERE school_id = ?1').bind(schoolId).first(),
     db.prepare('SELECT COUNT(*) AS n, MAX(updated_at) AS u FROM kazi_rounds WHERE school_id = ?1').bind(schoolId).first(),
