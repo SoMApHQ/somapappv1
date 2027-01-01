@@ -18,6 +18,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
   <script src="https://unpkg.com/mammoth@1.8.0/mammoth.browser.min.js"></script>
   <script src="../js/book-content-index.js?v=20260621-5"></script>
+  <script src="../shared/book_whole_check.js?v=20270101a"></script>
 
   <!-- Load your existing firebase.js (must be located at ../firebase.js relative to Bookshtml/) -->
   <script src="../firebase.js"></script>
@@ -136,6 +137,7 @@
           <span class="chip" id="fileName">Filename.pdf</span>
           <span class="chip" id="fileSize">0 MB</span>
           <span class="chip" id="fileType">PDF</span>
+          <span class="chip" id="filePages" hidden></span>
         </div>
 
         <div class="mt-2 small muted">If a PDF is too large, SoMAp will try to make it smaller before upload. Word files are saved for easier lesson-note text import.</div>
@@ -382,6 +384,7 @@
     const fileSizeEl = document.getElementById('fileSize');
     const fileTypeEl = document.getElementById('fileType');
     const selectedMeta = document.getElementById('selectedMeta');
+    const filePagesEl = document.getElementById('filePages');
     const wordFileInput = document.getElementById('wordFileInput');
     const wordFileMeta = document.getElementById('wordFileMeta');
     const wordFileName = document.getElementById('wordFileName');
@@ -423,6 +426,7 @@
     if (fileDropHint) fileDropHint.textContent = 'or click to browse - PDF or DOCX accepted';
 
     let selectedFile = null;
+    let fileCheck = { state: 'none' }; let fileCheckSeq = 0;
     let originalSelectedFile = null;
     let selectedFileNeedsCompression = false;
     let selectedWordFile = null;
@@ -623,8 +627,26 @@
       fileSizeEl.textContent = readableSize(f.size);
       fileTypeEl.textContent = primaryFileType(f);
       selectedMeta.style.display = 'flex';
-      if (isDocxFile(f)) handleWordFile(files);
-      evaluateSelectedFileSize(f);
+      // The whole file first: a cut or damaged book is refused before anything is uploaded.
+      const mine = ++fileCheckSeq;
+      fileCheck = { state: 'checking' };
+      uploadBtn.disabled = true;
+      filePagesEl.hidden = false; filePagesEl.textContent = 'Checking the whole file…';
+      showMessage(el('<div class="small">Checking that the whole file opens to its last page…</div>'));
+      fileCheck.promise = (window.SomapBookCheck ? SomapBookCheck.check(f) : Promise.resolve({ ok: true, pages: null })).then((res)=>{
+        if (mine !== fileCheckSeq) return res;
+        fileCheck.state = res.ok ? 'ok' : 'bad'; fileCheck.res = res;
+        if (!res.ok) {
+          clearSelectedFile();
+          showError('Not accepted: ' + f.name + '. ' + res.why);
+          return res;
+        }
+        filePagesEl.textContent = res.pages ? res.pages + (res.pages === 1 ? ' page' : ' pages') + ' · whole file' : 'Whole file';
+        if (isDocxFile(f)) handleWordFile(files);
+        evaluateSelectedFileSize(f);
+        if (res.warn) showMessage(el('<div class="warn-box small"><strong>Check this book:</strong> ' + escapeHtml(res.warn) + '</div>'));
+        return res;
+      });
     }
 
     async function handleWordFile(files){
@@ -637,6 +659,10 @@
       if(f.size > MAX_DRIVE_FILE_SIZE){
         showError('Word file too large. Keep file under ' + readableSize(MAX_DRIVE_FILE_SIZE));
         return;
+      }
+      if (f !== selectedFile && window.SomapBookCheck) {
+        const res = await SomapBookCheck.check(f);
+        if (!res.ok) { showError('Not accepted: ' + f.name + '. ' + res.why); if (wordFileInput) wordFileInput.value = ''; return; }
       }
       selectedWordFile = f;
       selectedWordText = '';
@@ -963,6 +989,8 @@
       selectedWordText='';
       wordExtractionPromise = Promise.resolve();
       selectedMeta.style.display='none';
+      fileCheckSeq++; fileCheck = { state: 'none' };
+      if (filePagesEl) { filePagesEl.hidden = true; filePagesEl.textContent = ''; }
       if (wordFileMeta) wordFileMeta.style.display='none';
       fileInput.value='';
       if (wordFileInput) wordFileInput.value='';
@@ -1152,6 +1180,8 @@
     uploadBtn.addEventListener('click', async ()=>{
       if(!currentUser){ showError('Not signed in. Sign in from main app then return to upload page.'); return; }
       if(!selectedFile){ showError('Choose a PDF or Word file first.'); return; }
+      if (fileCheck.state === 'checking' && fileCheck.promise) { showMessage(el('<div class="small">Still checking the whole file…</div>')); await fileCheck.promise; }
+      if (!selectedFile || fileCheck.state !== 'ok') { showError('Choose the whole book file first: this one was not accepted.'); return; }
       if(isPdfFile(selectedFile) && (selectedFileNeedsCompression || selectedFile.size > uploadLimitBytes())){
         selectedFileNeedsCompression = true;
         const ready = await compressSelectedPdf();
@@ -1580,11 +1610,12 @@
       const bar = document.createElement('div');
       bar.style.cssText = 'margin:10px 0;padding:10px;border:2px dashed #b45309;border-radius:10px;background:#fffbeb';
       bar.innerHTML = '<b>MAJARIBIO</b>: books saved here are hidden from every page (archived), no teacher or pupil is told, and only the question reader reads them. '
-        + '<button class="chip" id="tWord" type="button">Make a test Word book</button> <button class="chip" id="tPdf" type="button">Make a test PDF book</button>';
+        + '<button class="chip" id="tWord" type="button">Make a test Word book</button> <button class="chip" id="tPdf" type="button">Make a test PDF book</button> <button class="chip" id="tCut" type="button">Try a cut PDF (must be refused)</button>';
       (document.querySelector('main') || document.body).prepend(bar);
       const use = async (make) => { testVersion = replaceTarget ? 2 : 1; const f = await make(testVersion); handleFiles([f]); titleInput.value = titleInput.value || ('Majaribio: ' + f.name); };
       document.getElementById('tWord').onclick = () => use(testDocx);
       document.getElementById('tPdf').onclick = () => use(async (v) => testPdf(v));
+      document.getElementById('tCut').onclick = async () => { const whole = testPdf(1); const buf = await whole.arrayBuffer(); handleFiles([new File([buf.slice(0, Math.floor(buf.byteLength * 0.6))], 'majaribio-cut.pdf', { type: 'application/pdf' })]); };
     }
     setupTestMode();
     // The one word beside each book from the book reader (Kipya, Kinasomwa, Tayari, Kimebadilika, Kimeondolewa). Read only.
