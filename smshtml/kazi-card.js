@@ -53,7 +53,8 @@
 #kaziModal .box{background:#fff;color:#18213a;border-radius:16px;max-width:520px;width:100%;padding:18px;box-shadow:0 20px 60px rgba(0,0,0,.3)}
 #kaziModal h3{margin:0 0 8px}#kaziModal .row{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}
 #kaziModal button{border-radius:10px;padding:10px 14px;font-weight:700;border:1px solid #ddd;background:#fff;cursor:pointer}
-#kaziModal button.go{background:#13306b;color:#fff;border-color:#13306b}`;
+#kaziModal button.go{background:#13306b;color:#fff;border-color:#13306b}
+.kz-near{margin:6px 0;font-size:.86rem;padding:6px 9px;border-radius:8px;display:block;max-width:100%}`;
     document.head.appendChild(st);
   }
 
@@ -203,8 +204,8 @@ ${d.viewer && d.viewer.academic ? '' : `<details><summary>Kiungo cha familia (ta
     if (b) b.onclick = () => {
       if (!confirm('Tuma mpango (scheme) kwa walimu ' + sch.notConfirmed.length + ' ambao hawajathibitisha? Kila mwalimu anapata SMS moja tu.')) return;
       b.disabled = true;
-      ctx.svc.schemesSend(ctx.schoolId).then((r) => { alert('Zimepangwa SMS ' + r.queued + ' (walimu ' + r.teachers + ', vitabu visivyokuwepo ' + r.missing + ').'); schAsked = false; sch = null; paintSch(); })
-        .catch((e) => { b.disabled = false; alert((e && e.message) || 'Haikuwezekana. Jaribu tena.'); });
+      ctx.svc.schemesSend(ctx.schoolId).then((r) => { say('Zimepangwa SMS ' + r.queued + ' (walimu ' + r.teachers + ', vitabu visivyokuwepo ' + r.missing + ').'); schAsked = false; sch = null; paintSch(); })
+        .catch((e) => { b.disabled = false; showErr((e && e.message) || 'Haikuwezekana. Jaribu tena.'); });
     };
   }
 
@@ -248,10 +249,10 @@ ${d.viewer && d.viewer.academic ? '' : `<details><summary>Kiungo cha familia (ta
     box.querySelectorAll('input[data-shb]').forEach((c) => { c.onchange = () => { if (c.checked) shTick.add(c.dataset.shb); else shTick.delete(c.dataset.shb); }; if (c.checked) shTick.add(c.dataset.shb); });
     const tb = document.getElementById('shTest');
     if (tb) tb.onclick = async () => {
-      const ids = [...shTick]; if (!ids.length) return alert('Chagua kitabu.');
+      const ids = [...shTick]; if (!ids.length) return showErr('Chagua kitabu.');
       if (!(await confirmBox('Tuma jaribio', `<p>Kazi ya wikendi ya vitabu ${ids.length} kama JARIBIO. SMS 2 (mwalimu na mzazi) kwa <b>${esc(sh.testPhone)}</b> tu. Hakuna mwalimu wala mzazi mwingine anayepata.</p>`, 'Tuma jaribio'))) return;
       tb.disabled = true;
-      try { shSent = await ctx.svc.showTest(ctx.schoolId, ids, shDate || sh.day); } catch (e) { alert((e && e.message) || 'Haikuwezekana.'); }
+      try { shSent = await ctx.svc.showTest(ctx.schoolId, ids, shDate || sh.day); say('Jaribio limetumwa kwa ' + shSent.phone + ' tu.'); } catch (e) { showErr((e && e.message) || 'Haikuwezekana.'); }
       tb.disabled = false; paintShow();
     };
   }
@@ -441,8 +442,11 @@ ${books.missing && books.missing.length ? `<div class="kz-set"><b>Masomo yasiyo 
         const n = banks.teachersToSendNow;
         const html = `<p>SMS <b>${num(n)}</b> kwa walimu wa masomo (kila moja sehemu 1), kiungo kimoja kwa kila mwalimu chenye vitabu vyake vyote. Salio: <b>${num(data && data.balance)}</b> SMS.</p>${banks.night ? '<p class="kz-flag">Sasa ni usiku. Ni bora kusubiri asubuhi.</p>' : ''}<p>Mfano:</p><div class="kz-ex" style="font-family:monospace;font-size:12px;background:#f6f7fb;border-radius:8px;padding:8px;white-space:pre-wrap">${esc(banks.example)}</div><p class="muted">Mwalimu asipojibu, SMS ya pili inaenda yenyewe (si usiku). Watoto wanaona maswali baada ya mwalimu kuidhinisha tu.</p>`;
         if (!(await confirmBox('Tuma kwa walimu: maswali ya mazoezi', html, 'Tuma sasa'))) return;
-        await ctx.svc.kaziBanksSend(ctx.schoolId);
-        for (let i = 0; i < 60; i++) { const r = await again(() => ctx.svc.kaziPump(ctx.schoolId, 'bank'), 'Inatuma.'); say(`Zimetumwa ${num(r.all ? r.all.sent : r.sent)} kati ya ${num(r.all ? r.all.total : 0)}${r.left ? '...' : ' ✓'}`); if (!r.left || (!r.sent && !r.failed && !r.inflight)) break; }
+        // This press only: how many new SMS, and how many of them have gone (not the total of every earlier press).
+        const s = await ctx.svc.kaziBanksSend(ctx.schoolId);
+        const want = Number((s && s.queued) || 0); let went = 0; let bad = 0;
+        say(want ? `SMS ${num(want)} zimepangwa. Subiri, inatuma...` : 'Hakuna SMS mpya: kila mwalimu alishapata SMS ya vitabu hivi.');
+        for (let i = 0; want && i < 60; i++) { const r = await again(() => ctx.svc.kaziPump(ctx.schoolId, 'bank'), 'Inatuma.'); went += Number(r.sent || 0); bad += Number(r.failed || 0); say(`Zimetumwa ${num(Math.min(went, want))} kati ya ${num(want)}${bad ? ', hazikwenda ' + num(bad) : ''}${r.left ? '...' : ' ✓'}`, bad ? 'kz-bad' : 'kz-warn'); if (!r.left || (!r.sent && !r.failed && !r.inflight)) break; }
       } else if (act === 'bpump') {
         const r = await again(() => ctx.svc.kaziPump(ctx.schoolId, 'bank'), 'Inatuma.'); say(`Zimetumwa ${num(r.all ? r.all.sent : r.sent)} kati ya ${num(r.all ? r.all.total : 0)}`);
       } else if (act === 'bopen' || act === 'bclose') {
@@ -463,7 +467,40 @@ ${books.missing && books.missing.length ? `<div class="kz-set"><b>Masomo yasiyo 
     } catch (err) { showErr((err && err.message) || String(err)); } finally { busy = false; b.disabled = false; loadBanks(); }
   }
 
-  function showErr(msg) { const e = document.getElementById('kzErr'); if (e) { e.className = 'kz-bad'; e.hidden = !msg; e.textContent = msg || ''; } }
+  function showErr(msg) { const e = document.getElementById('kzErr'); if (e) { e.className = 'kz-bad'; e.hidden = !msg; e.textContent = msg || ''; } if (msg) nearMsg(msg, 'kz-bad'); }
+
+  // Beside every button: "Subiri, inatuma..." while it works, then its result or its error (stays when the card is drawn again).
+  const NOWAIT = /^(reload|look|sample|blook|breload)$/;
+  let near = null; // { key, text, cls, working, saw, msg }
+  const keyOf = (b) => (b.dataset && b.dataset.act ? 'a:' + b.dataset.act + '|' + (b.dataset.id || '') : b.id ? 'i:' + b.id : null);
+  function nearBtn(key) { const root = document.getElementById('kaziCard'); return root && key ? Array.from(root.querySelectorAll('button')).find((x) => keyOf(x) === key) || null : null; }
+  function paintNear() {
+    const root = document.getElementById('kaziCard'); if (!root) return;
+    root.querySelectorAll('.kz-near').forEach((n) => n.remove());
+    if (!near) return;
+    const b = nearBtn(near.key); if (!b) return;
+    const s = document.createElement('div'); s.className = 'kz-near ' + near.cls; s.setAttribute('role', 'status'); s.textContent = near.text;
+    b.insertAdjacentElement('afterend', s);
+  }
+  function nearMsg(text, cls) { if (!near) return; near.text = text; near.cls = cls || 'kz-warn'; near.msg = true; paintNear(); }
+  function nearStart(ev) {
+    const b = ev.target.closest('button'); if (!b || b.disabled) return;
+    const key = keyOf(b); if (!key || NOWAIT.test(b.dataset.act || '') || b.id === 'shGo') return;
+    const mine = near = { key, text: 'Subiri, inatuma...', cls: 'kz-warn', working: true, saw: false, msg: false, t: Date.now() };
+    paintNear();
+    const tick = () => {
+      if (near !== mine) return;
+      const btn = nearBtn(key);
+      const open = document.getElementById('kaziModal');
+      const working = busy || (btn && btn.disabled);
+      if (working) mine.saw = true;
+      if (open || working || Date.now() - mine.t < 400) return setTimeout(tick, 300);
+      mine.working = false;
+      if (!mine.msg) { if (mine.saw) { mine.text = 'Tayari ✓'; mine.cls = 'kz-warn'; } else near = null; }
+      paintNear();
+    };
+    setTimeout(tick, 300);
+  }
 
   async function load() {
     try {
@@ -479,7 +516,7 @@ ${books.missing && books.missing.length ? `<div class="kz-set"><b>Masomo yasiyo 
 
   // Progress stays on screen, also when "Onyesha upya" draws the card again while it is sending.
   let progress = null; // { text, cls }
-  function say(text, cls) { progress = text ? { text, cls: cls || 'kz-warn' } : null; paintProgress(); }
+  function say(text, cls) { progress = text ? { text, cls: cls || 'kz-warn' } : null; paintProgress(); if (text) nearMsg(text, cls || 'kz-warn'); }
   function paintProgress() {
     const el = document.getElementById('kzErr'); if (!el || !progress) return;
     el.hidden = false; el.className = progress.cls; el.textContent = progress.text;
@@ -699,7 +736,9 @@ ${books.missing && books.missing.length ? `<div class="kz-set"><b>Masomo yasiyo 
     css();
     el.hidden = false;
     el.innerHTML = '<h2><i class="fas fa-book-open" style="color:#1d4291"></i> Kazi ya likizo</h2><div class="muted">Inapakia…</div>';
+    el.addEventListener('click', nearStart, true);
     el.addEventListener('click', onClick);
+    new MutationObserver(() => { if (near && !el.querySelector('.kz-near') && nearBtn(near.key)) paintNear(); }).observe(el, { childList: true, subtree: true });
     if (typeof ctx.svc.kaziBanks === 'function') loadBanks();
     el.addEventListener('change', (e) => {
       if (e.target.id === 'kzRound') { round = e.target.value; load(); }
