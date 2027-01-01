@@ -199,7 +199,7 @@ function roundOpen(st, now) {
 const answersVisible = (st, now) => st.showAnswers === 'at_once' || Boolean(st.closesAt && now >= st.closesAt);
 
 // ------------------------------------------------------------------ guards
-function assertAdmin(staff) {
+export function assertAdmin(staff) {
   // HQ, the school admin, or the school's academic teacher (academic link, checked by academicStaff on every call).
   if (staff.isHq || (staff.isAcademic && staff.belongs)) return;
   // "Send to parents by itself": made only inside runAutoParents (the cron), never from a request.
@@ -351,8 +351,19 @@ export function parentText(schoolId, children, key, word) {
   return tries.find(onePart) || tries[tries.length - 1];
 }
 
+/** "Tuma kumbusho": the family has not opened its link yet (the director's press only). */
+export function reminderText(schoolId, children, key, word) {
+  const W = word || wordOf(null, 'holiday', 'sw');
+  const link = `${SITE}/kazi/?k=${key}`;
+  const school = schoolSms(schoolId);
+  const who = children.length === 1 && children[0].name ? children[0].name : 'mtoto wako';
+  const tries = [`${school}: Kumbusho. ${W} ya ${children.length > 1 ? 'watoto wako' : who} bado haijafunguliwa. Fungua hapa: ${link}`,
+    `${school}: Kumbusho. ${W} bado haijafunguliwa. Fungua hapa: ${link}`, `${school}: Kumbusho. Fungua: ${link}`];
+  return tries.find(onePart) || tries[tries.length - 1];
+}
+
 /** The school's Swahili word for the kind of work of a round (its papers' kind). */
-async function roundWord(db, schoolId, round) {
+export async function roundWord(db, schoolId, round) {
   const r = await db.prepare('SELECT kind FROM kazi_papers WHERE school_id = ?1 AND round = ?2 AND source_id IS NULL LIMIT 1').bind(schoolId, round).first().catch(() => null);
   return wordOf(await schoolSettings(db, schoolId), (r && r.kind) || 'holiday', 'sw');
 }
@@ -415,7 +426,7 @@ async function familyRounds(db, schoolId, round) {
   return new Map((results || []).map((r) => [r.link_key, r]));
 }
 
-async function outboxStmt(db, { schoolId, round, kind, linkKey, msisdn, text, now, more }) {
+export async function outboxStmt(db, { schoolId, round, kind, linkKey, msisdn, text, now, more }) {
   // A family gets one SMS per link, plus one per class that becomes ready later (more = those classes); never the same twice:
   // the id comes from the link and the classes only, so pressing again (or two pages at once) finds the same row.
   const id = await sha256Hex(`kazi-sms|${schoolId}|${round}|${kind}|${linkKey}|${kind === 'family' ? (more ? 'more:' + more : '') : now}`);

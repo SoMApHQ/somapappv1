@@ -5,6 +5,7 @@ import fomu from '../../shared/fomu_core.js';
 import { bucketForMode, credit, debit, getConfig, getSchoolSettings } from './db.js';
 import { dispatchChunk, loadChunk, prefixRuleFor, resolveSender, schoolPrefixes, unitsUsedToday, validateItems } from './send.js';
 import { sha256Hex, uuidFromString } from './util.js';
+import { FAILED_TWICE, failedTwice } from './failguard.js';
 
 const DAY = 24 * 3600 * 1000;
 
@@ -39,6 +40,7 @@ export async function sendOneSms(env, opts) {
     const item = v.accepted[0];
     if (item.parts !== 1) return { status: 'NOT_ONE_PART' };
     if (Number(sameDay?.n || 0) >= Number(opts.perPhoneDay || 10)) return { status: 'PHONE_DAILY_CAP' };
+    if ((await failedTwice(main, schoolId, [{ msisdn: item.msisdn, hash: await sha256Hex(item.text) }])).size) return { status: FAILED_TWICE };
     if (used + 1 > settings.dailyLimit) return { held: 'DAILY_LIMIT' };
     const reserveRef = `${campaignId}#0`;
     const paid = await debit(main, { schoolId, bucket, units: 1, kind: 'reserve', ref: reserveRef, note: opts.name || purpose, actor });
