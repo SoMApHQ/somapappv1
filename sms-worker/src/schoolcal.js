@@ -122,5 +122,7 @@ export async function calendarSave(env, staff, body) {
     await logPress(db, staff.schoolId, staff, `Kalenda ya shule ${year} imethibitishwa (siku ${events.length})`, now);
   } else if (!same && row.confirmedAt) { next.changedAt = now; next.changedBy = who; }
   await writeRow(db, staff.schoolId, year, next, who, now);
+  // The school weeks are worked out again at the next look (the old ones stay until then).
+  await db.prepare('UPDATE kazi_rounds SET updated_at = 0 WHERE school_id = ?1 AND round = ?2').bind(staff.schoolId, `weeks-${year}`).run().catch(() => null);
   return calendarGet(env, staff, new URL(`https://x/?year=${year}`));
 }

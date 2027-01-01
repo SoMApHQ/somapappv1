@@ -235,6 +235,14 @@ export async function putBank(db, schoolId, bankId, bookId, bank, now) {
       .bind(schoolId, bankId, JSON.stringify(topics), cls, subject, _k.subjectKey(subject), bank.language || 'en', bank.book || '', bookId, now)
     : db.prepare(`INSERT INTO kazi_banks (school_id, id, cls, subject, subject_key, language, book, topics, status, teacher_ids, book_id, created_at, updated_at)
       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'draft', '[]', ?9, ?10, ?10)`).bind(schoolId, bankId, cls, subject, _k.subjectKey(subject), bank.language || 'en', bank.book || '', JSON.stringify(topics), bookId, now));
+  // A changed book: which topics are new and which are gone (the teacher sees it beside the scheme).
+  if (had) {
+    const old = JSON.parse(had.topics || '[]'); const key = (t) => String(t.title || '').trim().toLowerCase();
+    const oldKeys = new Set(old.map(key)); const newKeys = new Set(topics.map(key));
+    const addedT = topics.filter((t) => !oldKeys.has(key(t))).map((t) => t.title); const goneT = old.filter((t) => !newKeys.has(key(t))).map((t) => t.title);
+    if (addedT.length || goneT.length) stmts.push(db.prepare(`INSERT INTO kazi_rounds (school_id, round, settings, updated_by, updated_at) VALUES (?1, ?2, ?3, 'auto:reader', ?4)
+      ON CONFLICT(school_id, round) DO UPDATE SET settings = excluded.settings, updated_at = excluded.updated_at`).bind(schoolId, `topicdiff-${bankId}`, JSON.stringify({ at: now, added: addedT.slice(0, 40), gone: goneT.slice(0, 40) }), now));
+  }
   let added = 0; let kept = 0; let gone = 0; let waiting = 0;
   const now_ = new Set();
   (bank.questions || []).forEach((x, i) => {
@@ -258,6 +266,21 @@ export async function putBank(db, schoolId, bankId, bookId, bank, now) {
   if (checked && waiting) stmts.push(db.prepare("UPDATE kazi_banks SET status = 'draft', teacher_sms_at = NULL, reminder_at = NULL, no_answer = 0 WHERE school_id = ?1 AND id = ?2 AND status != 'returned'").bind(schoolId, bankId));
   for (let i = 0; i < stmts.length; i += 50) await db.batch(stmts.slice(i, i + 50));
   return { added, kept, gone, waiting };
+}
+/** The book's table of contents and the short notes of each topic (from the reader), kept for the lesson notes. */
+async function putNotes(db, schoolId, bankId, bank, now) {
+  const stmts = [];
+  const put = (topic, body) => stmts.push(db.prepare(`INSERT INTO kazi_book_notes (school_id, bank_id, topic_id, body, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
+    ON CONFLICT(school_id, bank_id, topic_id) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at`).bind(schoolId, bankId, topic, body, now));
+  if (Array.isArray(bank.toc) && bank.toc.length) put('_toc', JSON.stringify(bank.toc.slice(0, 400).map((t) => ({ chapter: _k.s(t.chapter || '', 20), title: _k.s(t.title || '', 160), page: Number(t.page) || null, level: Number(t.level) || 1 }))));
+  const tids = new Set((bank.topics || []).map((t) => t.id));
+  for (const [topic, note] of Object.entries(bank.notes || {})) {
+    if (!tids.has(topic)) continue;
+    const body = typeof note === 'string' ? note : JSON.stringify(note);
+    if (body.length > 60000) throw new HttpError(400, 'BIG_NOTES', 'Maelezo', `notes of ${topic} are over 60 KB`);
+    put(topic, body);
+  }
+  for (let i = 0; i < stmts.length; i += 40) await db.batch(stmts.slice(i, i + 40));
 }
 async function putPictures(db, schoolId, bankId, pics, now) {
   const MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', svg: 'image/svg+xml', webp: 'image/webp', gif: 'image/gif' };
@@ -306,6 +329,7 @@ export async function readerLoad(request, env, body) {
   for (const sid of await bankSchools(db)) {
     out[sid] = await putBank(db, sid, bankId, id, { ...bank, className: book.cls || bank.className, subject: book.subject || bank.subject }, now);
     await putPictures(db, sid, bankId, body.pics, now);
+    await putNotes(db, sid, bankId, bank, now);
   }
   await db.prepare("UPDATE kazi_books SET word = 'ready', word_at = ?2, bank_id = ?3, bank_fp = file_fp, content_hash = COALESCE(?4, content_hash), place = NULL, claimed_at = NULL, note = NULL WHERE book_id = ?1")
     .bind(id, now, bankId, hash).run();

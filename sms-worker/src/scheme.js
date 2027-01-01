@@ -5,6 +5,7 @@
 // Weeks already taught never change.
 import '../../shared/school_calendar.js';
 import { HttpError } from './http.js';
+import { calendarOf } from './schoolcal.js';
 
 const DAY = 86400000;
 const iso = (ms) => new Date(ms).toISOString().slice(0, 10);
@@ -142,6 +143,9 @@ export async function calendarWeeks(env, fb, schoolId, year, now) {
   if (fb) {
     try {
       const { entries, holidays } = await readCalendar(fb, schoolId, year);
+      // The school's own days (academic teacher's calendar, once confirmed): exam and test days are not teaching weeks.
+      const cal = await calendarOf(env, schoolId, year).catch(() => null);
+      for (const e of (cal && cal.events) || []) if (e.kind === 'exam' || e.kind === 'cat') entries[`school-${e.id}`] = { type: 'school_event', title: `exam: ${e.title}`, startDate: e.start, endDate: e.end || e.start, active: true };
       weeks = schoolWeeks(year, entries, holidays);
       await db.prepare(`INSERT INTO kazi_rounds (school_id, round, settings, updated_by, updated_at) VALUES (?1, ?2, ?3, 'auto:calendar', ?4)
         ON CONFLICT(school_id, round) DO UPDATE SET settings = excluded.settings, updated_at = excluded.updated_at`).bind(schoolId, `weeks-${year}`, JSON.stringify(weeks), now).run();

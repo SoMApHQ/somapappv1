@@ -423,6 +423,8 @@ export async function bankTeacherView(env, link, now) {
     schemes.set(b.id, schemeView(sc, weeks, new Map(JSON.parse(b.topics || '[]').map((t) => [t.id, t.title])), dayOf(now)));
   }
   const ids = banks.map((b) => b.id);
+  const diffs = new Map();
+  if (ids.length) { const { results } = await db.prepare('SELECT round, settings FROM kazi_rounds WHERE school_id = ?1 AND round IN (SELECT \'topicdiff-\' || value FROM json_each(?2))').bind(link.school_id, JSON.stringify(ids)).all().catch(() => ({ results: [] })); for (const r of results || []) { try { diffs.set(r.round.slice(10), JSON.parse(r.settings)); } catch (_) {} } }
   const [pics, qrows, stats] = await Promise.all([
     _k.pictureIdsFor(db, link.school_id, banks),
     ids.length ? db.prepare('SELECT bank_id, qid, n, topic, q, removed, pending FROM kazi_bank_questions WHERE school_id = ?1 AND gone = 0 AND bank_id IN (SELECT value FROM json_each(?2)) ORDER BY n').bind(link.school_id, JSON.stringify(ids)).all().then((r) => r.results || []) : [],
@@ -437,7 +439,7 @@ export async function bankTeacherView(env, link, now) {
       const qs = qrows.filter((r) => r.bank_id === b.id).map((r) => ({ ...JSON.parse(r.q), n: Number(r.n), qid: r.qid, section: titles.get(r.topic) || '', removed: Number(r.removed) === 1, isNew: Number(r.pending) === 1 }));
       const s = stats.find((x) => x.bank_id === b.id) || {};
       return {
-        id: b.id, bank: true, cls: b.cls, subject: b.subject, title: 'Practice questions', scheme: schemes.get(b.id), canScheme: link.kind === 'teacher', language: b.language, status: b.status, book: b.book || '',
+        id: b.id, bank: true, cls: b.cls, subject: b.subject, title: 'Practice questions', scheme: schemes.get(b.id), topicsChanged: diffs.get(b.id) || null, canScheme: link.kind === 'teacher', language: b.language, status: b.status, book: b.book || '',
         returnReason: b.return_reason || null, decidedAt: b.decided_at, newCount: qs.filter((q) => q.isNew).length, archived: Number(b.archived) === 1, totalMarks: qs.filter((q) => !q.removed).reduce((t, q) => t + Number(q.marks || 0), 0), parentNote: null,
         asAcademic: JSON.parse(b.teacher_ids || '[]').some((t) => t.academic && t.id === link.owner),
         checkers: _k.STAFF_KINDS.includes(link.kind) ? JSON.parse(b.teacher_ids || '[]').map((t) => t.name + (t.academic ? ' (academic)' : '')) : undefined,
@@ -525,7 +527,7 @@ export function bankTeacherText(schoolId, name, key, reminder) {
   return tries.find(_k.onePart) || tries[tries.length - 1];
 }
 /** Teachers of each bank: this year's teachers of the class and subject; if this year has none yet, last year's; then the academic teacher(s). */
-async function refreshBankTeachers(env, fb, schoolId, banks, now) {
+export async function refreshBankTeachers(env, fb, schoolId, banks, now) {
   if (!banks.length || !fb) return;
   const y = eatYear(now);
   const [cur, prev] = await Promise.all([_k.teacherMap(fb, schoolId, y), _k.teacherMap(fb, schoolId, y - 1)]);
