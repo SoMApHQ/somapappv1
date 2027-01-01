@@ -44,16 +44,14 @@ function paperOf(bank, picked, topic, friday) {
   return { title: `${bank.cls} ${bank.subject}`, language: bank.language || 'en', questions: qs, fromBank: bank.id, friday: { ...friday, chosen: topic } };
 }
 
-/** Makes the round's drafts (once). Returns what was made and what was left out, with the reason. */
-export async function makeFriday(env, schoolId, day, now, ss, fb) {
-  const db = env.DB; const f = ss.friday; const round = fridayRound(day);
-  const had = await db.prepare('SELECT COUNT(*) AS n FROM kazi_papers WHERE school_id = ?1 AND round = ?2').bind(schoolId, round).first();
-  if (Number(had && had.n)) return { round, already: true, made: [], skipped: [] };
+/** The weekend papers of a day (nothing written): for every bank, or only the banks named. */
+export async function buildFriday(env, schoolId, day, now, ss, fb, onlyBanks) {
+  const db = env.DB; const f = ss.friday;
   const year = Number(day.slice(0, 4)); const week = mondayOfDay(day);
   const weeks = await calendarWeeks(env, fb, schoolId, year, now);
   const sigs = await openPaperSigs(db, schoolId, now);
-  const made = []; const skipped = []; const stmts = [];
-  for (const bank of await banksFor(db, schoolId)) {
+  const out = []; const skipped = [];
+  for (const bank of (await banksFor(db, schoolId)).filter((b) => !onlyBanks || onlyBanks.includes(b.id))) {
     const sc = await schemeOf(env, schoolId, year, bank, weeks, await bankCounts(db, schoolId, bank.id));
     const wt = weekTopics(sc, weeks, week);
     if (!wt) { skipped.push({ cls: bank.cls, subject: bank.subject, why: 'NOT_TEACHING' }); continue; }
@@ -64,12 +62,25 @@ export async function makeFriday(env, schoolId, day, now, ss, fb) {
     if (!first) { skipped.push({ cls: bank.cls, subject: bank.subject, why: 'NO_QUESTIONS' }); continue; }
     const choices = [];
     for (const t of order) { if (choices.length >= 3) break; if (t !== first && (await pool(db, schoolId, bank, t, sigs)).length) choices.push(t); }
-    const seed = (await sha256Hex(`friday|${schoolId}|${round}|${bank.id}|${first}`)).slice(0, 16);
+    const seed = (await sha256Hex(`friday|${schoolId}|${fridayRound(day)}|${bank.id}|${first}`)).slice(0, 16);
     const picked = pickQuestions(qs, [], Math.max(1, Number(f.questions) || 10), seed);
     const paper = paperOf(bank, picked, first, { first, thisWeek: wt.first, choices, week });
-    const id = `${round}~${slug(bank.cls)}~${slug(bank.subject_key || bank.subject)}`;
-    stmts.push(...(await paperStatements(db, schoolId, id, round, 'weekend', year, { cls: bank.cls, subject: bank.subject, subjectKey: bank.subject_key, title: paper.title, language: paper.language, paper, picFrom: bank.id }, now)));
-    made.push({ id, cls: bank.cls, subject: bank.subject, topic: first, questions: picked.length });
+    out.push({ bank, paper, first, questions: picked.length });
+  }
+  return { papers: out, skipped, year };
+}
+
+/** Makes the round's drafts (once). Returns what was made and what was left out, with the reason. */
+export async function makeFriday(env, schoolId, day, now, ss, fb) {
+  const db = env.DB; const f = ss.friday; const round = fridayRound(day);
+  const had = await db.prepare('SELECT COUNT(*) AS n FROM kazi_papers WHERE school_id = ?1 AND round = ?2').bind(schoolId, round).first();
+  if (Number(had && had.n)) return { round, already: true, made: [], skipped: [] };
+  const built = await buildFriday(env, schoolId, day, now, ss, fb);
+  const made = []; const skipped = built.skipped; const stmts = [];
+  for (const x of built.papers) {
+    const id = `${round}~${slug(x.bank.cls)}~${slug(x.bank.subject_key || x.bank.subject)}`;
+    stmts.push(...(await paperStatements(db, schoolId, id, round, 'weekend', built.year, { cls: x.bank.cls, subject: x.bank.subject, subjectKey: x.bank.subject_key, title: x.paper.title, language: x.paper.language, paper: x.paper, picFrom: x.bank.id }, now)));
+    made.push({ id, cls: x.bank.cls, subject: x.bank.subject, topic: x.first, questions: x.questions });
   }
   if (!made.length) return { round, made, skipped };
   // Open from the family hour; the second SMS half way between asking and the family hour.

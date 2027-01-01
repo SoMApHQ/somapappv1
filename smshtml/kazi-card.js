@@ -71,7 +71,7 @@
 
   function render() {
     const el = document.getElementById('kaziCard'); if (!el) return;
-    if (!data || !data.round) { el.innerHTML = '<h2><i class="fas fa-book-open" style="color:#1d4291"></i> Kazi ya likizo</h2><div class="muted">Hakuna kazi zilizopakiwa bado.</div><div id="kzBanks"></div><div id="kzNew"></div><div id="kzSch"></div><div id="kzAcad"></div><div id="kzSchool"></div><div class="kz-bad" id="kzErr" hidden></div>'; paintBanks(); paintAcademic(); return; }
+    if (!data || !data.round) { el.innerHTML = '<h2><i class="fas fa-book-open" style="color:#1d4291"></i> Kazi ya likizo</h2><div class="muted">Hakuna kazi zilizopakiwa bado.</div><div id="kzBanks"></div><div id="kzNew"></div><div id="kzSch"></div><div id="kzShow"></div><div id="kzAcad"></div><div id="kzSchool"></div><div class="kz-bad" id="kzErr" hidden></div>'; paintBanks(); paintAcademic(); return; }
     const d = data; const st = d.settings;
     const real = d.papers.filter((p) => !p.test);
     const ready = real.filter((p) => p.status === 'approved' || p.released || p.noAnswer || p.noTeacher).length;
@@ -109,7 +109,7 @@ ${d.papers.map((p) => { const s = p.noAnswer && p.status === 'waiting' ? ['Mwali
 ${(d.failed || []).length ? `<div class="kz-bad"><b>SMS ${d.failed.length} zimeshindwa kutumwa.</b> <button class="kz-btn sm" data-act="retry" type="button">Jaribu tena hizi tu</button>
   <details data-keep="failed"${keepOpen.has('failed') ? ' open' : ''}><summary>Onyesha namba</summary><div class="kz-wrap"><table class="kz-tbl"><thead><tr><th>Simu</th><th>Kwa</th><th>Sababu</th></tr></thead><tbody>${d.failed.map((f) => `<tr><td>${esc(f.phone)}</td><td>${f.kind === 'family' ? 'Mzazi' : 'Mwalimu'}</td><td>${esc(f.why || 'haijulikani')}${f.retry ? ` <span class="muted">(jaribio ${f.retry + 1})</span>` : ''}</td></tr>`).join('')}</tbody></table></div></details></div>` : ''}
 <div id="kzBanks"></div>
-<div id="kzNew"></div><div id="kzSch"></div><div id="kzAcad"></div><div id="kzSchool"></div>
+<div id="kzNew"></div><div id="kzSch"></div><div id="kzShow"></div><div id="kzAcad"></div><div id="kzSchool"></div>
 ${d.viewer && d.viewer.academic ? '' : `<details><summary>Kiungo cha familia (tafuta mtoto au namba)</summary><div class="muted">Kiungo cha familia kinadumu mwaka mzima, kwa kazi zote. Tafuta kwa jina la mtoto au namba ya simu. Mzazi akibadilisha namba: hamishia kiungo kwenye namba mpya; kiungo cha zamani kinafungwa, historia ya mtoto inabaki.</div>
   <div class="kz-btns"><input id="kzFamOld" placeholder="Jina la mtoto au namba ya simu" style="max-width:260px"><button class="kz-btn" data-act="famfind" type="button">Tafuta</button>
   <button class="kz-btn" data-act="famnophone" type="button">Watoto wasio na namba</button></div>
@@ -152,7 +152,7 @@ ${d.viewer && d.viewer.academic ? '' : `<details><summary>Kiungo cha familia (ta
     box.innerHTML = html;
     box.querySelectorAll('details[data-keep]').forEach((x) => x.addEventListener('toggle', () => { if (x.open) keepOpen.add(x.dataset.keep); else keepOpen.delete(x.dataset.keep); }));
     paintSchool();
-    paintNew(); paintSch();
+    paintNew(); paintSch(); paintShow();
   }
   // ---------------------------------------------------------------- the school's own settings (A7)
   const KIND_SW = { holiday: 'Likizo', weekend: 'Wikendi', homework: 'Kazi ya nyumbani', practice: 'Zoezi', cat: 'CAT', exam: 'Mtihani' };
@@ -205,6 +205,54 @@ ${d.viewer && d.viewer.academic ? '' : `<details><summary>Kiungo cha familia (ta
       b.disabled = true;
       ctx.svc.schemesSend(ctx.schoolId).then((r) => { alert('Zimepangwa SMS ' + r.queued + ' (walimu ' + r.teachers + ', vitabu visivyokuwepo ' + r.missing + ').'); schAsked = false; sch = null; paintSch(); })
         .catch((e) => { b.disabled = false; alert((e && e.message) || 'Haikuwezekana. Jaribu tena.'); });
+    };
+  }
+
+  // ---------------------------------------------------------------- "Onyesho" (item 8): one book from its contents to the weekend homework
+  let sh = null; let shAsked = false; let shBank = ''; let shDate = ''; const shTick = new Set(); let shSent = null;
+  function loadShow() {
+    shAsked = true; sh = sh && !sh.error ? { ...sh, loading: true } : null; paintShow();
+    ctx.svc.show(ctx.schoolId, shBank, shDate).then((r) => { sh = r; paintShow(); }).catch((e) => { sh = { error: (e && e.message) || String(e) }; paintShow(); });
+  }
+  function paintShow() {
+    const box = document.getElementById('kzShow'); if (!box) return;
+    const open = keepOpen.has('show');
+    if (open && !shAsked && typeof ctx.svc.show === 'function') loadShow();
+    const KW = { exam: 'mitihani', holiday: 'likizo', break: 'mapumziko', revision: 'marudio' };
+    let body = '';
+    if (open) {
+      if (!sh) body = '<div class="muted">Inapakia…</div>';
+      else if (sh.error) body = `<div class="kz-bad">${esc(sh.error)}</div>`;
+      else {
+        const B = sh.bank;
+        body = `<div class="muted">Chagua kitabu na siku: unaona yaliyomo ya kitabu, mpango wa wiki kwa wiki, kinachoingia kwenye lesson plan na notes siku hiyo, na kazi ya wikendi ya wiki hiyo. Jaribio linatumwa kwa namba ya majaribio tu (${esc(sh.testPhone || '')}).</div>
+  <div class="kz-set"><label>Kitabu<select id="shBank" class="sel"><option value="">Chagua…</option>${sh.banks.map((b) => `<option value="${esc(b.id)}"${B && B.id === b.id ? ' selected' : ''}>${esc(b.cls + ' ' + b.subject)}</option>`).join('')}</select></label>
+    <label>Siku<input type="date" id="shDate" value="${esc(sh.day || shDate || '')}"></label><button class="kz-btn" id="shGo" type="button">Onyesha</button></div>`;
+        if (B) {
+          body += `<h4 style="margin:12px 0 4px">1. Yaliyomo ya kitabu (${esc(B.cls + ' ' + B.subject)})</h4>${sh.toc.length ? `<ol class="muted" style="margin:0;padding-left:20px">${sh.toc.map((x) => `<li style="${Number(x.level) > 1 ? 'margin-left:14px' : 'font-weight:600'}">${esc((x.chapter ? x.chapter + ' · ' : '') + x.title)}${x.page ? ' <span class="muted">(uk. ' + esc(x.page) + ')</span>' : ''}</li>`).join('')}</ol>` : `<div class="kz-warn">Msomaji bado anaandaa yaliyomo na maelezo ya kitabu hiki (mada ${B.notes}/${B.topics} zina maelezo).</div>`}
+  <h4 style="margin:12px 0 4px">2. Mpango (scheme) ${sh.scheme.status === 'confirmed' ? '· umethibitishwa' + (sh.scheme.confirmedBy ? ' na ' + esc(sh.scheme.confirmedBy) : '') : '· rasimu'}</h4>
+  <div class="kz-wrap" style="max-height:260px;overflow:auto"><table class="kz-tbl"><thead><tr><th>Wiki ya</th><th>Mada</th><th>Mada ndogo</th></tr></thead><tbody>${sh.scheme.weeks.map((w) => `<tr${w.now ? ' style="background:#fff7d6;font-weight:600"' : ''}><td>${esc(w.week)}</td><td>${w.kind === 'teach' ? esc(w.topic || '—') : '<i>' + esc(KW[w.kind] || w.kind) + '</i>'}</td><td>${esc(w.sub || '')}</td></tr>`).join('')}</tbody></table></div>
+  <h4 style="margin:12px 0 4px">3. Siku ${esc(sh.day)}: lesson plan na notes</h4>${sh.fill && sh.fill.found ? `<div>Kisanduku cha Topic kwenye lesson plan kinapata: <b>${esc(sh.fill.topic + (sh.fill.subtopic && sh.fill.subtopic !== sh.fill.topic ? ': ' + sh.fill.subtopic : ''))}</b></div>${sh.fill.notes && sh.fill.notes.text ? `<details><summary>Notes kutoka kitabu (${esc(B.language === 'sw' ? 'Kiswahili' : 'English')})</summary><div style="white-space:pre-wrap">${esc(sh.fill.notes.text)}</div>${(sh.fill.notes.pics || []).map((p) => `<img src="${esc(p.url)}" alt="" style="max-width:160px;max-height:140px;margin:4px;background:#fff">`).join('')}</details>` : '<div class="muted">Notes za mada hii bado (msomaji anaziandaa).</div>'}` : `<div class="muted">Hakuna mada siku hii (${esc((sh.fill && sh.fill.why) || '')}).</div>`}
+  <h4 style="margin:12px 0 4px">4. Kazi ya wikendi (${esc(sh.friday.day)})</h4>${sh.friday.first ? `<div>Chaguo la kwanza: <b>${esc(sh.friday.first)}</b>${sh.friday.thisWeek ? ' (mada ya wiki hii)' : ''} · maswali ${sh.friday.questions}</div><div class="muted">Mwalimu akisema Hapana: ${sh.friday.choices.map(esc).join(' · ') || 'hakuna mada nyingine bado'} · au anaandika mada.</div>` : `<div class="muted">Hakuna kazi ya wikendi wiki hiyo (${esc(sh.friday.skipped)}).</div>`}
+  <div class="kz-set" style="margin-top:8px"><span class="muted">Vitabu vya jaribio:</span>${sh.banks.map((b) => `<label class="kz-sw"><input type="checkbox" data-shb="${esc(b.id)}"${shTick.has(b.id) || b.id === B.id ? ' checked' : ''}> ${esc(b.cls + ' ' + b.subject)}</label>`).join('')}</div>
+  <div class="kz-btns"><button class="kz-btn main" id="shTest" type="button">Tuma jaribio kwa ${esc(sh.testPhone || '')}</button></div>
+  ${shSent ? `<div class="kz-warn">Jaribio limetumwa (SMS kwa ${esc(shSent.phone)} tu): <a href="${esc(shSent.teacherUrl)}" target="_blank" rel="noopener">ukurasa wa mwalimu</a> · <a href="${esc(shSent.familyUrl)}" target="_blank" rel="noopener">ukurasa wa mzazi</a></div>` : ''}`;
+        }
+        if (sh.loading) body += '<div class="muted">Inapakia…</div>';
+      }
+    }
+    box.innerHTML = `<details data-keep="show"${open ? ' open' : ''}><summary>Onyesho: kitabu hadi kazi ya wikendi</summary>${body}</details>`;
+    box.querySelector('details').addEventListener('toggle', (e) => { if (e.target.open) keepOpen.add('show'); else keepOpen.delete('show'); if (e.target.open && !sh) paintShow(); });
+    const go = document.getElementById('shGo');
+    if (go) go.onclick = () => { shBank = document.getElementById('shBank').value; shDate = document.getElementById('shDate').value; shSent = null; loadShow(); };
+    box.querySelectorAll('input[data-shb]').forEach((c) => { c.onchange = () => { if (c.checked) shTick.add(c.dataset.shb); else shTick.delete(c.dataset.shb); }; if (c.checked) shTick.add(c.dataset.shb); });
+    const tb = document.getElementById('shTest');
+    if (tb) tb.onclick = async () => {
+      const ids = [...shTick]; if (!ids.length) return alert('Chagua kitabu.');
+      if (!(await confirmBox('Tuma jaribio', `<p>Kazi ya wikendi ya vitabu ${ids.length} kama JARIBIO. SMS 2 (mwalimu na mzazi) kwa <b>${esc(sh.testPhone)}</b> tu. Hakuna mwalimu wala mzazi mwingine anayepata.</p>`, 'Tuma jaribio'))) return;
+      tb.disabled = true;
+      try { shSent = await ctx.svc.showTest(ctx.schoolId, ids, shDate || sh.day); } catch (e) { alert((e && e.message) || 'Haikuwezekana.'); }
+      tb.disabled = false; paintShow();
     };
   }
 
