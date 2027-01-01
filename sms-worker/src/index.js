@@ -57,7 +57,7 @@ import { academicLinks, academicPath, academicSend, academicStaff, logPress } fr
 import { maendeleoAdmin, maendeleoChild, maendeleoSettings, teacherPupil } from './maendeleo.js';
 import { banksAdmin, banksOpen, banksSend, banksSettings, getPractice, schemeTeacher, sendPractice, startPractice } from './practice.js';
 import { fileDone, filePart, fileStart, readerFile } from './bookfiles.js';
-import { bookKind, booksList, bookWords, readerFail, readerLoad, readerNext, readerPlace, readerRun, readerSwitch, readerTwin, watchBooks } from './books.js';
+import { bookKind, booksList, bookWords, readerFail, readerLoad, readerNext, readerPlace, readerRun, readerSwitch, readerTwin, readerNotes, watchBooks } from './books.js';
 import { choosePlan, cleanupPlan, createPlanLinks, getPlan, notePlan, planAdmin, planDecided, planQueued, runPlan } from './plan.js';
 
 export const VERSION = 'kazi-2027-01-01-books';
@@ -167,6 +167,7 @@ export async function handle(request, env, ctx) {
   if (method === 'POST' && path === '/kazi/reader/fail') return readerFail(request, env, await readJson(request));
   if (method === 'POST' && path === '/kazi/reader/run') return readerRun(request, env, await readJson(request));
   if (method === 'POST' && path === '/kazi/reader/twin') return readerTwin(request, env, await readJson(request));
+  if (method === 'POST' && path === '/kazi/reader/notes') return readerNotes(request, env, await readJson(request, 8 * 1024 * 1024));
   if (method === 'POST' && path === '/kazi/reader/load') return readerLoad(request, env, await readJson(request, 8 * 1024 * 1024));
   // The one word beside each book on the upload page (public: book ids and a word, nothing else).
   if (method === 'GET' && path === '/kazi/bookwords') return bookWords(env);

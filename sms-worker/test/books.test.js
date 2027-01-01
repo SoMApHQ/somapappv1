@@ -426,3 +426,22 @@ test('a story book is for reading only: never read, never questions; the kind ca
   await watch(w);
   assert.equal(db.one('SELECT kind FROM kazi_books WHERE book_id = ?', 'NK1').kind, 'story');
 });
+
+test('the reader adds the contents and notes of a book read before: questions, status and papers unchanged', async () => {
+  const { w, setBook } = await world();
+  setBook('BK1', BOOK());
+  await reader(w, 'GET', '/kazi/reader/next');
+  await reader(w, 'POST', '/kazi/reader/load', { bookId: 'BK1', contentHash: 'H1', bank: V1() });
+  const db = w.env.DB;
+  db.sqlite.prepare("UPDATE kazi_banks SET status = 'approved', released_at = 1 WHERE id = ?").run(BID);
+  const before = db.sqlite.prepare('SELECT qid, q FROM kazi_bank_questions WHERE bank_id = ? ORDER BY qid').all(BID);
+  const pic = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString('base64');
+  const r = await reader(w, 'POST', '/kazi/reader/notes', { bookId: 'BK1', toc: [{ chapter: '1', title: 'Chapter one', page: 3 }], notes: { t01: { subtopics: ['A part'], text: 'From the book.', pics: ['pic:p-aa-n001.svg'] }, t77: { text: 'not a topic' } }, pics: { 'p-aa-n001.svg': pic } });
+  assert.equal(r.status, 200); assert.equal(r.data.bankId, BID);
+  const rows = db.sqlite.prepare('SELECT topic_id, body FROM kazi_book_notes WHERE bank_id = ? ORDER BY topic_id').all(BID);
+  assert.deepEqual(rows.filter((x) => x.topic_id !== '_toc' || true).map((x) => x.topic_id).filter((x, i, a) => a.indexOf(x) === i), ['_toc', 't01']);
+  assert.equal(JSON.parse(rows.find((x) => x.topic_id === 't01').body).subtopics[0], 'A part');
+  assert.equal(db.one('SELECT status FROM kazi_banks WHERE id = ?', BID).status, 'approved');
+  assert.deepEqual(db.sqlite.prepare('SELECT qid, q FROM kazi_bank_questions WHERE bank_id = ? ORDER BY qid').all(BID), before);
+  assert.equal((await reader(w, 'POST', '/kazi/reader/notes', { bookId: 'NOPE', notes: {} })).status, 404);
+});
