@@ -3,33 +3,37 @@
 // book (putBank), a teacher edits or removes a question (editBank), a teacher approves new ones (decideBank). A book
 // with no counts yet is counted once when first asked (self-heal).
 //
-// kazi_bank_counts: one row per (book, topic, removed, pending, jrem) with n questions; gone questions are not counted.
-//   jrem = the question itself says removed (JSON), which the family page also leaves out.
+// kazi_bank_counts: ONE row per book: counts = JSON [[topic, removed, pending, jrem, n], ...]; gone questions not counted.
+//   jrem = the question itself says removed (JSON), which the family page also leaves out. One row per book keeps a
+//   family page to a few rows however many topics its books have.
 // kazi_bank_hidden: the questions of a book hidden now because the same question is in homework that is still open;
 //   worked out once per (book, open homework) and kept until either changes.
 import { sha256Hex } from './util.js';
 
+export const RECOUNT_SQL = `INSERT INTO kazi_bank_counts (school_id, bank_id, counts, at)
+  SELECT ?1, ?2, COALESCE((SELECT json_group_array(json_array(topic, removed, pending, jrem, n)) FROM (
+    SELECT topic, removed, pending, CASE WHEN json_extract(q, '$.removed') THEN 1 ELSE 0 END AS jrem, COUNT(*) AS n
+    FROM kazi_bank_questions WHERE school_id = ?1 AND bank_id = ?2 AND gone = 0 GROUP BY topic, removed, pending, jrem)), '[]'), ?3
+  ON CONFLICT(school_id, bank_id) DO UPDATE SET counts = excluded.counts, at = excluded.at`;
 export function recountStmts(db, schoolId, bankId) {
   return [
-    db.prepare('DELETE FROM kazi_bank_counts WHERE school_id = ?1 AND bank_id = ?2').bind(schoolId, bankId),
-    db.prepare(`INSERT INTO kazi_bank_counts (school_id, bank_id, topic, removed, pending, jrem, n)
-      SELECT school_id, bank_id, topic, removed, pending, CASE WHEN json_extract(q, '$.removed') THEN 1 ELSE 0 END, COUNT(*)
-      FROM kazi_bank_questions WHERE school_id = ?1 AND bank_id = ?2 AND gone = 0 GROUP BY topic, removed, pending, 6`).bind(schoolId, bankId),
+    db.prepare(RECOUNT_SQL).bind(schoolId, bankId, Date.now()),
     db.prepare('DELETE FROM kazi_bank_hidden WHERE school_id = ?1 AND bank_id = ?2').bind(schoolId, bankId),
   ];
 }
 export async function recountBank(db, schoolId, bankId) { await db.batch(recountStmts(db, schoolId, bankId)); }
 
-/** One question moved from one count to another (a teacher's edit or removal): two small writes, nothing read. */
-export function moveStmts(db, schoolId, bankId, from, to) {
+/** One question moved from one count to another (a teacher's edit or removal): the book's one count row, read and written. */
+export async function moveStmts(db, schoolId, bankId, from, to) {
   const out = [];
   const same = from.topic === to.topic && from.removed === to.removed && from.pending === to.pending && from.jrem === to.jrem;
   if (!same) {
-    out.push(db.prepare('UPDATE kazi_bank_counts SET n = n - 1 WHERE school_id = ?1 AND bank_id = ?2 AND topic = ?3 AND removed = ?4 AND pending = ?5 AND jrem = ?6')
-      .bind(schoolId, bankId, from.topic, from.removed, from.pending, from.jrem));
-    out.push(db.prepare(`INSERT INTO kazi_bank_counts (school_id, bank_id, topic, removed, pending, jrem, n) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)
-      ON CONFLICT(school_id, bank_id, topic, removed, pending, jrem) DO UPDATE SET n = n + 1`).bind(schoolId, bankId, to.topic, to.removed, to.pending, to.jrem));
-    out.push(db.prepare('DELETE FROM kazi_bank_counts WHERE school_id = ?1 AND bank_id = ?2 AND n <= 0').bind(schoolId, bankId));
+    const rows = (await countRows(db, schoolId, [bankId])).map((r) => ({ ...r }));
+    const key = (r) => [r.topic, r.removed, r.pending, r.jrem].join('|');
+    const a = rows.find((r) => key(r) === key(from)); if (a) a.n -= 1;
+    const b = rows.find((r) => key(r) === key(to)); if (b) b.n += 1; else rows.push({ bank_id: bankId, ...to, n: 1 });
+    const counts = rows.filter((r) => r.n > 0).map((r) => [r.topic, r.removed, r.pending, r.jrem, r.n]);
+    out.push(db.prepare('UPDATE kazi_bank_counts SET counts = ?3, at = ?4 WHERE school_id = ?1 AND bank_id = ?2').bind(schoolId, bankId, JSON.stringify(counts), Date.now()));
   }
   // The question's words may have changed: what open homework hides is worked out again when next asked.
   out.push(db.prepare('DELETE FROM kazi_bank_hidden WHERE school_id = ?1 AND bank_id = ?2').bind(schoolId, bankId));
@@ -38,20 +42,20 @@ export function moveStmts(db, schoolId, bankId, from, to) {
 
 /** The count rows of these books (all books when bankIds is null), counting any book not counted yet. */
 export async function countRows(db, schoolId, bankIds) {
-  const { results } = bankIds
-    ? (bankIds.length ? await db.prepare('SELECT bank_id, topic, removed, pending, jrem, n FROM kazi_bank_counts WHERE school_id = ?1 AND bank_id IN (SELECT value FROM json_each(?2))').bind(schoolId, JSON.stringify(bankIds)).all() : { results: [] })
-    : await db.prepare('SELECT bank_id, topic, removed, pending, jrem, n FROM kazi_bank_counts WHERE school_id = ?1').bind(schoolId).all();
-  let rows = results || [];
-  if (bankIds) {
-    const have = new Set(rows.map((r) => r.bank_id));
-    const missing = bankIds.filter((id) => !have.has(id));
-    if (missing.length) {
-      for (const id of missing) await recountBank(db, schoolId, id);
-      const more = await db.prepare('SELECT bank_id, topic, removed, pending, jrem, n FROM kazi_bank_counts WHERE school_id = ?1 AND bank_id IN (SELECT value FROM json_each(?2))').bind(schoolId, JSON.stringify(missing)).all();
-      rows = rows.concat(more.results || []);
-    }
+  const sel = 'SELECT bank_id, counts FROM kazi_bank_counts WHERE school_id = ?1 AND bank_id IN (SELECT value FROM json_each(?2))';
+  if (!bankIds || !bankIds.length) return [];
+  let { results } = await db.prepare(sel).bind(schoolId, JSON.stringify(bankIds)).all();
+  results = results || [];
+  const have = new Set(results.map((r) => r.bank_id));
+  const missing = bankIds.filter((id) => !have.has(id));
+  if (missing.length) {
+    for (const id of missing) await recountBank(db, schoolId, id);
+    const more = await db.prepare(sel).bind(schoolId, JSON.stringify(missing)).all();
+    results = results.concat(more.results || []);
   }
-  return rows.map((r) => ({ ...r, removed: Number(r.removed), pending: Number(r.pending), jrem: Number(r.jrem), n: Number(r.n) }));
+  const out = [];
+  for (const r of results) for (const [topic, removed, pending, jrem, n] of JSON.parse(r.counts || '[]')) out.push({ bank_id: r.bank_id, topic, removed: Number(removed), pending: Number(pending), jrem: Number(jrem), n: Number(n) });
+  return out;
 }
 
 /** topic -> n from count rows of one book, with a filter. */
@@ -72,7 +76,9 @@ export const FAMILY = (r) => !r.removed && !r.pending && !r.jrem; // the family 
  */
 export async function hiddenOf(db, schoolId, bankId, block, sigOf, same) {
   if (!block.length) return {};
-  const key = (await sha256Hex(JSON.stringify(block))).slice(0, 32);
+  // tok is a Set (JSON makes it {}): key on its sorted words, so a changed passage makes a new key.
+  const plain = block.map((b) => ({ ...b, tok: [...(b.tok || [])].sort() }));
+  const key = (await sha256Hex(JSON.stringify(plain))).slice(0, 32);
   const row = await db.prepare('SELECT sig_key, hidden FROM kazi_bank_hidden WHERE school_id = ?1 AND bank_id = ?2').bind(schoolId, bankId).first();
   if (row && row.sig_key === key) return JSON.parse(row.hidden);
   const { results } = await db.prepare('SELECT topic, q FROM kazi_bank_questions WHERE school_id = ?1 AND bank_id = ?2 AND removed = 0 AND gone = 0 AND pending = 0').bind(schoolId, bankId).all();

@@ -63,7 +63,7 @@ import { academicLinks, academicPath, academicSend, academicStaff, logPress } fr
 import { maendeleoAdmin, maendeleoChild, maendeleoSettings, teacherPupil } from './maendeleo.js';
 import { banksAdmin, banksOpen, banksSend, banksSettings, getPractice, schemeTeacher, sendPractice, startPractice } from './practice.js';
 import { fileDone, filePart, fileStart, readerFile } from './bookfiles.js';
-import { bookKind, booksList, bookWords, readerFail, readerLoad, readerNext, readerPlace, readerRun, readerSwitch, readerTwin, readerNotes, watchBooks } from './books.js';
+import { bookKind, booksList, bookWords, readerFail, readerHealth, readerLoad, readerNext, readerPlace, readerRun, readerSwitch, readerTwin, readerNotes, watchBooks } from './books.js';
 import { choosePlan, cleanupPlan, createPlanLinks, getPlan, notePlan, planAdmin, planDecided, planQueued, runPlan } from './plan.js';
 
 export const VERSION = 'kazi-2027-01-01-books';
@@ -169,6 +169,7 @@ export async function handle(request, env, ctx) {
   if (method === 'POST' && path === '/kazi/c/practice/start') return startPractice(request, env, ctx, await readJson(request));
   if (method === 'POST' && path === '/kazi/c/practice/send') return sendPractice(request, env, ctx, await readJson(request));
   // The book reader (a scheduled run on the director's computer, its own token; it cannot send SMS or change Firebase).
+  if (method === 'GET' && path === '/kazi/reader/health') return json(await readerHealth(request, env));
   if (method === 'GET' && path === '/kazi/reader/file') return readerFile(request, env);
   if (method === 'GET' && path === '/kazi/reader/next') return readerNext(request, env, createFirebaseReader(env));
   if (method === 'POST' && path === '/kazi/reader/place') return readerPlace(request, env, await readJson(request));

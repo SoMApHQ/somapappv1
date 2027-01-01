@@ -69,6 +69,9 @@ WHERE kazi_bank_questions.edited_at IS NULL;`);
     lines.push(`INSERT INTO kazi_pictures (id, school_id, paper_id, name, mime, data, bytes, created_at) VALUES (${q(randomId())}, ${sid}, ${bid}, ${q(name)}, ${q(mime)}, X'${Buffer.from(f.bytes).toString('hex')}', ${f.size}, ${now}) ON CONFLICT(school_id, paper_id, name) DO NOTHING;`);
     pics++; bytes += f.size;
   }
+  // The question counts follow (kazi_bank_counts, D1 repair 2 Jan 2027).
+  lines.push(`INSERT INTO kazi_bank_counts (school_id, bank_id, counts, at) SELECT ${sid}, ${bid}, COALESCE((SELECT json_group_array(json_array(topic, removed, pending, jrem, n)) FROM (SELECT topic, removed, pending, CASE WHEN json_extract(q, '$.removed') THEN 1 ELSE 0 END AS jrem, COUNT(*) AS n FROM kazi_bank_questions WHERE school_id = ${sid} AND bank_id = ${bid} AND gone = 0 GROUP BY topic, removed, pending, jrem)), '[]'), ${now} ON CONFLICT(school_id, bank_id) DO UPDATE SET counts = excluded.counts, at = excluded.at;`);
+  lines.push(`DELETE FROM kazi_bank_hidden WHERE school_id = ${sid} AND bank_id = ${bid};`);
   return { lines, questions: (bank.questions || []).length, topics: topics.length, pics, bytes };
 }
 

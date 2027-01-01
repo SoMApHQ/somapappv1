@@ -488,7 +488,7 @@ export async function editBank(env, link, body, now) {
   const wasJrem = (() => { try { return JSON.parse(row.q).removed ? 1 : 0; } catch (_) { return 0; } })();
   await db.batch([
     db.prepare('UPDATE kazi_bank_questions SET q = ?4, removed = ?5, edited_at = ?6 WHERE school_id = ?1 AND bank_id = ?2 AND qid = ?3').bind(link.school_id, b.id, row.qid, JSON.stringify(q), removed, now),
-    ...moveStmts(db, link.school_id, b.id, { topic: row.topic, removed: Number(row.removed) ? 1 : 0, pending: Number(row.pending) ? 1 : 0, jrem: wasJrem }, { topic: row.topic, removed, pending: Number(row.pending) ? 1 : 0, jrem: 0 }),
+    ...await moveStmts(db, link.school_id, b.id, { topic: row.topic, removed: Number(row.removed) ? 1 : 0, pending: Number(row.pending) ? 1 : 0, jrem: wasJrem }, { topic: row.topic, removed, pending: Number(row.pending) ? 1 : 0, jrem: 0 }),
   ]);
   await db.prepare('UPDATE kazi_banks SET updated_at = ?3 WHERE school_id = ?1 AND id = ?2').bind(link.school_id, b.id, now).run();
   await remarkPractice(db, link.school_id, b.id, row.qid, q);

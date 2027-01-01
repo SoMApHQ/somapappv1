@@ -12,6 +12,7 @@
 //  POST /kazi/reader/fail                 { bookId, why }  the book could not be read (it waits for a person)
 // Staff: GET /kazi/books  every book with its word and date, and the subjects of each class that have no book.
 import { _k } from './kazi.js';
+import { usageToday } from './d1usage.js';
 import { recountStmts } from './bankcounts.js';
 import { HttpError, json } from './http.js';
 import { sha256Hex } from './util.js';
@@ -418,4 +419,13 @@ export async function bookWords(env) {
     words[r.book_id] = { word: shownWord(r), label: WORDS[shownWord(r)] || r.word, at: Number(r.word_at), copy, kind: r.kind || null };
   }
   return json({ ok: true, words }, 200, { 'cache-control': 'public, max-age=120' });
+}
+
+/** GET /kazi/reader/health: the reader starts Claude only when D1 answers and today's rows are below 85% of the free plan. */
+export async function readerHealth(request, env) {
+  await readerAuth(request, env);
+  await env.DB.prepare('SELECT 1 AS ok').first(); // D1 stopped: throws, the reader gets 503 DB_RESTING and waits
+  if (env.BOOKS) await env.BOOKS.prepare('SELECT 1 AS ok').first();
+  const u = await usageToday(env.DB, env);
+  return { ok: true, busy: u.reads >= 0.85 * u.readLimit || u.writes >= 0.85 * u.writeLimit, reads: u.reads, writes: u.writes };
 }
