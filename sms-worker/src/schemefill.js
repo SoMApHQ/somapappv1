@@ -40,7 +40,9 @@ export async function schemeFillWorker(request, env, url) {
   const fb = createFirebaseReader(env);
   const pre = schoolId === 'socrates-school' ? '' : `schools/${schoolId}/`;
   const all = await fb.get(`${pre}years/${year}/teachers_config`).catch(() => null);
-  const cfg = all && typeof all === 'object' ? all[worker] : null;
+  let cfg = all && typeof all === 'object' ? all[worker] : null;
+  // Early in the year the teacher's setup may still be last year's (the lesson plan page does the same).
+  if (!cfg) { const prev = await fb.get(`${pre}years/${year - 1}/teachers_config`).catch(() => null); cfg = prev && typeof prev === 'object' ? prev[worker] : null; }
   const cls = _k.canonClass(url.searchParams.get('cls') || ''); const sk = _k.subjectKey(url.searchParams.get('subject') || '');
   const teaches = cfg && cfg.active !== false && (/academic/i.test(String(cfg.teacherType || ''))
     || Object.values(cfg.classSubjectMappings || {}).some((r) => r && _k.canonClass(r.class) === cls && Object.values(r.subjects || {}).some((s) => _k.subjectKey(s) === sk)));

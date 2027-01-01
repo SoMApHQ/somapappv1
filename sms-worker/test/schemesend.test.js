@@ -121,6 +121,10 @@ test('worker pages: only a teacher of that class and subject (or the academic te
   assert.equal(r.found, true, 'academic teacher');
   r = await get('worker=T5&cls=Class%206&subject=Science&date=2027-01-13');
   assert.equal(r.found, false); assert.equal(r.why, 'NOT_YOURS');
+  // A teacher set up only last year still gets it (January, before the new year's setup).
+  w.rtdb['years/2026/teachers_config'] = { T7: { active: true, classSubjectMappings: [{ class: 'Class 5', subjects: ['Science'] }] } };
+  r = await get('worker=T7&cls=Class%205&subject=Science&date=2027-01-13');
+  assert.equal(r.found, true, 'last year setup');
   r = await get('worker=NOPE&cls=Class%205&subject=Science&date=2027-01-13');
   assert.equal(r.why, 'NOT_YOURS');
 });
