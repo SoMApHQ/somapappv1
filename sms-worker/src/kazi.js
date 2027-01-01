@@ -30,7 +30,9 @@ import { FAIL_WINDOW_MS, KEY_RE, MAX_FAILS_PER_WINDOW, ipHash, newKey } from './
 import { normalizeRole, sha256Hex } from './util.js';
 import { BANK_ROUND, bankPictureAllowed, bankTeacherView, decideBank, editBank, mergePractice, practiceForFamily, runBanks } from './practice.js';
 import { teacherPupils } from './maendeleo.js';
-import { pressesOf } from './academic.js';
+import { logPress, pressesOf } from './academic.js';
+import { createFirebaseReader } from './firebase.js';
+import { autoHourNow, inSentence, nightAt, saveSchoolSettings, schoolSettings, SCHOOL_DEFAULTS, WORD_KINDS, wordOf, wordsFor } from './kazisettings.js';
 
 const PUBLIC_HEADERS = { 'x-robots-tag': 'noindex, nofollow', 'referrer-policy': 'no-referrer', 'cache-control': 'no-store' };
 const EAT = 3 * 3600 * 1000;
@@ -46,7 +48,6 @@ const FAMILY_GROUP = 40;
 const ID_RE = /^[A-Za-z0-9_.~-]{2,80}$/;
 const ROUND_RE = /^[a-z0-9-]{3,60}$/;
 export const DEFAULT_SETTINGS = { opensAt: 0, closesAt: 0, showAnswers: 'after_close', reminderHours: 2, stopped: false };
-const NIGHT = { from: 20 * 60 + 30, to: 7 * 60 }; // 20:30 - 07:00 Tanzania time: buttons warn, the cron sends nothing
 
 const nowOf = (env) => Number(env && env.KAZI_NOW) || Date.now();
 const s = (v, max) => String(v == null ? '' : v).trim().slice(0, max);
@@ -81,8 +82,8 @@ const CLASS_ORDER = ['Baby Class', 'Middle Class', 'Pre Unit Class', 'Class 1', 
 const classRank = (c) => { const i = CLASS_ORDER.indexOf(c); return i < 0 ? 99 : i; };
 
 // ------------------------------------------------------------------ time of day (Tanzania)
-function eatMinutes(ms) { const d = new Date(ms + EAT); return d.getUTCHours() * 60 + d.getUTCMinutes(); }
-export function isNight(ms) { const m = eatMinutes(ms); return m >= NIGHT.from || m < NIGHT.to; }
+/** The school's night (its own hours in the Kazi card, 20:30 to 07:00 unless changed): buttons warn, the cron sends nothing. */
+export function isNight(ms, night) { return nightAt(ms, night); }
 
 // ------------------------------------------------------------------ paper helpers
 const active = (paper) => (paper.questions || []).filter((q) => !q.removed);
@@ -112,13 +113,14 @@ function withPictureIds(questions, picIds) {
 }
 
 /** What the child may see of a paper before sending: publicQuestions() of the active questions only. */
-function publicPaper(row, paper, picIds) {
+function publicPaper(row, paper, picIds, ss) {
   const qs = withPictureIds(active(paper), picIds);
   return {
     id: row.id, kind: row.kind, cls: row.cls, subject: row.subject, title: paper.title || row.title || '', language: paper.language || row.language || 'en',
     parentNote: s(paper.parentNote, 300) || null, instructions: s(paper.instructions, 300) || null,
     notebook: (Array.isArray(paper.notebook) ? paper.notebook : []).slice(0, 8).map((x) => ({ text: s(x && x.text, 400), figure: withPictureIds([{ figure: x && x.figure, input: { type: 'none' } }], picIds)[0].figure })),
-    totalMarks: totalOf(paper), scale: scaleOf(row.cls, paper, totalOf(paper)), minus: needsMinus(row.cls, active(paper)), questions: marker.publicQuestions(qs),
+    totalMarks: totalOf(paper), scale: scaleOf(row.cls, paper, totalOf(paper), ss && ss.formats), minus: needsMinus(row.cls, active(paper)), questions: marker.publicQuestions(qs),
+    ...(ss ? { kindWord: wordOf(ss, row.kind, 'en') } : {}),
   };
 }
 
@@ -129,10 +131,15 @@ function kindSentence(pct) {
   return 'Do not give up. Read the notes below and practise with your parent. You will do better.';
 }
 
-/** Class 4 to 7 papers of 50 marks are shown out of 100 (x 2); other classes as a percent. */
-export function scaleOf(cls, paper, total) {
-  const to = Number(paper && paper.scaleTo) || 0;
-  if (/^Class [4-7]$/.test(cls || '') && to && total && Number.isInteger(to / total)) return { factor: to / total, to };
+/** A paper that asks for it (scaleTo) is shown "out of" its class's number in the school's paper formats
+ *  (Class 4 to 7: 50 marks out of 100, x 2, unless the school changed it); other papers as a percent. */
+export function scaleOf(cls, paper, total, formats) {
+  if (!(paper && paper.scaleTo)) return null;
+  const fm = (formats || SCHOOL_DEFAULTS.formats)[cls];
+  if (!fm) return null; // a class with no paper format is shown as a percent
+  // A paper that names its own number keeps it (papers already with children never change); scaleTo: true takes the class's.
+  const to = typeof paper.scaleTo === 'number' ? paper.scaleTo : Number(fm.outOf) || 0;
+  if (to && total && Number.isInteger(to / total)) return { factor: to / total, to };
   return null;
 }
 /** The minus button shows for every number question of Class 5 and above, and in any paper with a negative answer. */
@@ -160,7 +167,7 @@ function scoreOf(paper, answers, teacherMarks) {
   return { items, score: items.reduce((t, i) => t + i.got, 0), total: r.total };
 }
 
-function resultView(paper, attempt, showAnswers, cls) {
+function resultView(paper, attempt, showAnswers, cls, ss) {
   if (!attempt || !attempt.sent_at) return null;
   const items = JSON.parse(attempt.items || '[]');
   const given = JSON.parse(attempt.answers || '{}');
@@ -170,7 +177,7 @@ function resultView(paper, attempt, showAnswers, cls) {
   const weak = [];
   items.forEach((i) => { const q = byN.get(i.n); const topic = q && q.section ? String(q.section).replace(/^\s*(section|unit|part)\s+[\w\d]+\s*[:.-]\s*/i, '').trim() : ''; if (q && !i.correct && topic && !weak.includes(topic)) weak.push(topic); });
   return {
-    score, total, percent: pct, sentence: kindSentence(pct), sentAt: Number(attempt.sent_at), scale: scaleOf(cls, paper, total),
+    score, total, percent: pct, sentence: kindSentence(pct), sentAt: Number(attempt.sent_at), scale: scaleOf(cls, paper, total, ss && ss.formats),
     practise: weak.slice(0, 4),
     items: items.map((i) => ({ n: i.n, got: i.got, marks: i.marks, correct: !!i.correct, waiting: !!i.needsTeacher, given: given[i.n] ?? null,
       ...(!i.correct && !i.needsTeacher && byN.get(i.n) && byN.get(i.n).learn ? { learn: s(byN.get(i.n).learn, 400) } : {}),
@@ -194,6 +201,8 @@ const answersVisible = (st, now) => st.showAnswers === 'at_once' || Boolean(st.c
 function assertAdmin(staff) {
   // HQ, the school admin, or the school's academic teacher (academic link, checked by academicStaff on every call).
   if (staff.isHq || (staff.isAcademic && staff.belongs)) return;
+  // "Send to parents by itself": made only inside runAutoParents (the cron), never from a request.
+  if (staff.isAuto === true && staff.belongs) return;
   if (!staff.belongs || normalizeRole(staff.role) !== 'admin') {
     throw new HttpError(403, 'ADMIN_ONLY', 'Kazi ya likizo inaendeshwa na admin wa shule pekee.', 'School admin or HQ only.');
   }
@@ -294,14 +303,17 @@ async function familiesOf(db, schoolId, year) {
 const letterhead = (schoolId) => { const c = fomuCore.schoolConfig(schoolId) || {}; return { name: c.name || '', reg: c.reg || '', box: c.box || '', phones: c.phones || [], email: c.email || '' }; };
 const schoolSms = (schoolId) => ((fomuCore.schoolConfig(schoolId) || {}).smsName || 'Shule');
 const onePart = (t) => smsCore.countSmsParts(t).parts === 1;
-export function teacherText(schoolId, name, key, reminder) {
+export function teacherText(schoolId, name, key, reminder, word) {
   const link = `${SITE}/kazi/t/?k=${key}`;
   const school = schoolSms(schoolId);
   const lead = reminder ? 'Kumbusho: ' : '';
+  // The director's own words for the default holiday word ('kazi za likizo za wanafunzi wako'); a school's own word as it wrote it.
+  const def = !word || word === wordOf(null, 'holiday', 'sw');
+  const w = def ? 'kazi za likizo' : inSentence(word); const of = def ? 'za' : 'ya';
   const tries = [
-    `${school}: ${lead}Mwalimu ${name}, kagua kazi za likizo za wanafunzi wako na majibu, kisha uidhinishe: ${link}`,
-    `${school}: ${lead}Mwalimu ${name}, kagua kazi za likizo na majibu, kisha uidhinishe: ${link}`,
-    `${school}: ${lead}Mwalimu, kagua kazi za likizo na majibu, kisha uidhinishe: ${link}`,
+    `${school}: ${lead}Mwalimu ${name}, kagua ${w} ${of} wanafunzi wako na majibu, kisha uidhinishe: ${link}`,
+    `${school}: ${lead}Mwalimu ${name}, kagua ${w} na majibu, kisha uidhinishe: ${link}`,
+    `${school}: ${lead}Mwalimu, kagua ${w} na majibu, kisha uidhinishe: ${link}`,
   ];
   return tries.find(onePart) || tries[tries.length - 1];
 }
@@ -311,29 +323,54 @@ function announcedOf(link, papers) {
   if (link.sms_cls) return new Set(JSON.parse(link.sms_cls));
   return new Set(papers.filter((p) => !p.source_id && p.released_at && Number(p.released_at) <= Number(link.sms_at)).map((p) => p.cls));
 }
-export function parentMoreText(schoolId, children, key) {
+export function parentMoreText(schoolId, children, key, word) {
+  const W = word || wordOf(null, 'holiday', 'sw');
   const link = `${SITE}/kazi/?k=${key}`;
   const school = schoolSms(schoolId);
   const names = children.map((c) => c.name).filter(Boolean);
   const who = names.length === 1 ? names[0] : names.length === 2 ? `${names[0]} na ${names[1]}` : 'watoto wako';
   const tries = [
-    `${school}: Kazi ya likizo ya ${who} sasa iko tayari kwenye kiungo hiki. ${children.length > 1 ? 'Wafanye wenyewe' : 'Afanye mwenyewe'}: ${link}`,
-    `${school}: Kazi ya likizo ya ${who} sasa iko tayari: ${link}`,
-    `${school}: Kazi mpya ya likizo iko tayari: ${link}`,
+    `${school}: ${W} ya ${who} sasa iko tayari kwenye kiungo hiki. ${children.length > 1 ? 'Wafanye wenyewe' : 'Afanye mwenyewe'}: ${link}`,
+    `${school}: ${W} ya ${who} sasa iko tayari: ${link}`,
+    `${school}: ${W} mpya iko tayari: ${link}`,
   ];
   return tries.find(onePart) || tries[tries.length - 1];
 }
-export function parentText(schoolId, children, key) {
+export function parentText(schoolId, children, key, word) {
+  const W = word || wordOf(null, 'holiday', 'sw');
   const link = `${SITE}/kazi/?k=${key}`;
   const school = schoolSms(schoolId);
   const many = children.length > 1;
   const tries = many
-    ? [`${school}: Kazi ya likizo ya watoto wako iko hapa. Wafanye wenyewe, watapata alama papo hapo: ${link}`,
-      `${school}: Kazi ya likizo ya watoto wako iko hapa. Watapata alama papo hapo: ${link}`]
-    : [`${school}: Kazi ya likizo ya ${children[0].name} iko hapa. Afanye mwenyewe, atapata alama papo hapo: ${link}`,
-      `${school}: Kazi ya likizo ya ${children[0].name} iko hapa. Atapata alama papo hapo: ${link}`,
-      `${school}: Kazi ya likizo ya mtoto wako iko hapa. Atapata alama papo hapo: ${link}`];
+    ? [`${school}: ${W} ya watoto wako iko hapa. Wafanye wenyewe, watapata alama papo hapo: ${link}`,
+      `${school}: ${W} ya watoto wako iko hapa. Watapata alama papo hapo: ${link}`]
+    : [`${school}: ${W} ya ${children[0].name} iko hapa. Afanye mwenyewe, atapata alama papo hapo: ${link}`,
+      `${school}: ${W} ya ${children[0].name} iko hapa. Atapata alama papo hapo: ${link}`,
+      `${school}: ${W} ya mtoto wako iko hapa. Atapata alama papo hapo: ${link}`];
   return tries.find(onePart) || tries[tries.length - 1];
+}
+
+/** The school's Swahili word for the kind of work of a round (its papers' kind). */
+async function roundWord(db, schoolId, round) {
+  const r = await db.prepare('SELECT kind FROM kazi_papers WHERE school_id = ?1 AND round = ?2 AND source_id IS NULL LIMIT 1').bind(schoolId, round).first().catch(() => null);
+  return wordOf(await schoolSettings(db, schoolId), (r && r.kind) || 'holiday', 'sw');
+}
+/** Classes the school uses in Kazi: its papers, its banks and the formats it wrote, in school order. */
+async function classesOf(db, schoolId, ss) {
+  const got = new Set(Object.keys(ss.formats || {}));
+  for (const q of ['SELECT DISTINCT cls FROM kazi_papers WHERE school_id = ?1', 'SELECT DISTINCT cls FROM kazi_banks WHERE school_id = ?1']) {
+    try { for (const r of (await db.prepare(q).bind(schoolId).all()).results || []) if (canonClass(r.cls)) got.add(canonClass(r.cls)); } catch (_) { /* table not there */ }
+  }
+  return [...got].sort((a, b) => classRank(a) - classRank(b));
+}
+/** What the card shows and changes: the school's settings (A7). */
+async function schoolView(db, schoolId, ss) {
+  return { words: ss.words, kinds: WORD_KINDS, night: ss.night, formats: ss.formats, auto: ss.auto, classes: await classesOf(db, schoolId, ss), updatedBy: ss.updatedBy, updatedAt: ss.updatedAt };
+}
+export async function kaziSchoolSettings(env, staff, body) {
+  assertAdmin(staff);
+  const ss = await saveSchoolSettings(env.DB, staff.schoolId, staff.email, body, nowOf(env), canonClass);
+  return { ok: true, school: await schoolView(env.DB, staff.schoolId, ss) };
 }
 
 // ------------------------------------------------------------------ links
@@ -391,6 +428,7 @@ async function papersOf(db, schoolId, round) {
   const { results } = await db.prepare('SELECT * FROM kazi_papers WHERE school_id = ?1 AND round = ?2').bind(schoolId, round).all();
   return (results || []).sort((a, b) => classRank(a.cls) - classRank(b.cls) || a.subject.localeCompare(b.subject));
 }
+const autoReady = (p) => p.status !== 'returned' && (p.status === 'approved' || (p.status === 'waiting' && Number(p.no_answer) === 1));
 const releasable = (p) => p.status === 'approved' || (p.status !== 'returned' && (Number(p.no_answer) === 1 || JSON.parse(p.teacher_ids || '[]').length === 0));
 const isReleased = (p) => Boolean(p.released_at) && p.status !== 'returned';
 
@@ -412,10 +450,11 @@ export async function kaziAdmin(env, staff, url, fb) {
   assertAdmin(staff);
   const schoolId = staff.schoolId;
   const db = env.DB; const now = nowOf(env);
+  const ss = await schoolSettings(db, schoolId);
   const { results: rr } = await db.prepare('SELECT round, kind, MAX(created_at) AS t FROM kazi_papers WHERE school_id = ?1 AND source_id IS NULL GROUP BY round, kind ORDER BY t DESC').bind(schoolId).all();
   const rounds = (rr || []).map((r) => ({ round: r.round, kind: r.kind }));
   let round = s(url.searchParams.get('round'), 60);
-  if (!round) { if (!rounds.length) return { ok: true, rounds, round: null, papers: [], viewer: staff.isAcademic ? { academic: true, name: staff.name } : { academic: false }, presses: await pressesOf(db, schoolId) }; round = rounds[0].round; }
+  if (!round) { if (!rounds.length) return { ok: true, rounds, round: null, papers: [], viewer: staff.isAcademic ? { academic: true, name: staff.name } : { academic: false }, presses: await pressesOf(db, schoolId), school: await schoolView(db, schoolId, ss), night: isNight(now, ss.night) }; round = rounds[0].round; }
   if (!ROUND_RE.test(round)) throw new HttpError(400, 'BAD_ROUND', 'Kundi la kazi halijulikani.', 'round required.');
   const papers = await papersOf(db, schoolId, round);
   await refreshTeachers(env, fb, schoolId, papers).catch(() => null); // Firebase slow or down: the last known teachers stay
@@ -456,8 +495,9 @@ export async function kaziAdmin(env, staff, url, fb) {
   }
   const ex = papers.find((p) => !p.source_id) || null;
   const exT = ex && JSON.parse(ex.teacher_ids || '[]')[0];
+  const word = wordOf(ss, (ex && ex.kind) || 'holiday', 'sw');
   return {
-    ok: true, rounds, round, year, now, night: isNight(now), settings: st, balance,
+    ok: true, rounds, round, year, now, night: isNight(now, ss.night), settings: st, balance, kindWord: word, school: await schoolView(db, schoolId, ss),
     // Who is looking (the academic teacher sees the same card) and who pressed the send buttons, when.
     viewer: staff.isAcademic ? { academic: true, name: staff.name } : { academic: false }, presses: await pressesOf(db, schoolId),
     families: { total: fam.size, sent: smsFamilies.size, toSendNow: familiesNew },
@@ -467,16 +507,16 @@ export async function kaziAdmin(env, staff, url, fb) {
     // SMS the gateway refused: the reason, and a button tries only these again.
     failed: (failedRows.results || []).map((r) => ({ id: r.id, kind: r.kind, phone: maskPhone(r.msisdn), why: r.result || '', retry: Number(r.retry || 0) })),
     examples: {
-      teacher: teacherText(schoolId, exT ? exT.name : 'Rehema', 'XXXXXXXXXXXXXX', false),
-      parent: parentText(schoolId, [{ name: 'Amani' }], 'XXXXXXXXXXXXXX'),
-      parents: parentText(schoolId, [{ name: 'Amani' }, { name: 'Neema' }], 'XXXXXXXXXXXXXX'),
+      teacher: teacherText(schoolId, exT ? exT.name : 'Rehema', 'XXXXXXXXXXXXXX', false, word),
+      parent: parentText(schoolId, [{ name: 'Amani' }], 'XXXXXXXXXXXXXX', word),
+      parents: parentText(schoolId, [{ name: 'Amani' }, { name: 'Neema' }], 'XXXXXXXXXXXXXX', word),
     },
     papers: papers.map((p) => {
       const paper = JSON.parse(p.paper); const a = byPaper.get(p.id) || {};
       const teachers = JSON.parse(p.teacher_ids || '[]');
       return {
         id: p.id, test: Boolean(p.source_id), cls: p.cls, subject: p.subject, title: p.title, kind: p.kind, status: p.status,
-        questions: active(paper).length, totalMarks: totalOf(paper), scale: scaleOf(p.cls, paper, totalOf(paper)),
+        questions: active(paper).length, totalMarks: totalOf(paper), scale: scaleOf(p.cls, paper, totalOf(paper), ss.formats),
         teachers: teachers.map((t) => ({ name: t.name, phone: t.phone ? `0${t.phone.slice(3, 6)} *** ${t.phone.slice(-3)}` : '' })),
         noTeacher: teachers.length === 0, byAcademic: teachers.some((t) => t.academic), twoTeachers: teachers.length > 1 && !teachers.some((t) => t.academic), noAnswer: Number(p.no_answer) === 1,
         returnReason: p.return_reason || null, teacherSmsAt: p.teacher_sms_at, reminderAt: p.reminder_at, decidedAt: p.decided_at,
@@ -520,6 +560,7 @@ export async function kaziSend(env, staff, body, fb) {
   if (st.stopped) throw new HttpError(409, 'STOPPED', 'Kazi imesimamishwa (swichi ya kufunga yote iko ON).', 'Round stopped.');
   const papers = (await papersOf(db, schoolId, round)).filter((p) => !p.source_id);
   const exp = linkExpiry(st, now);
+  const word = wordOf(await schoolSettings(db, schoolId), (papers[0] && papers[0].kind) || 'holiday', 'sw');
   if (body.who === 'teachers') {
     await refreshTeachers(env, fb, schoolId, papers).catch(() => null);
     const ready = papers.filter((p) => p.status === 'draft');
@@ -528,7 +569,7 @@ export async function kaziSend(env, staff, body, fb) {
     let queued = 0;
     for (const t of teachers.values()) {
       const link = await upsertLink(db, { schoolId, round, kind: 'teacher', ref: t.id, owner: t.id, name: t.name, phone: t.phone, expiresAt: exp, now });
-      await queueSms(db, { schoolId, round, kind: 'teacher', linkKey: link.key, msisdn: t.phone, text: teacherText(schoolId, t.name || 'Mwalimu', link.key, false), now });
+      await queueSms(db, { schoolId, round, kind: 'teacher', linkKey: link.key, msisdn: t.phone, text: teacherText(schoolId, t.name || 'Mwalimu', link.key, false, word), now });
       await db.prepare('UPDATE kazi_links SET sms_at = ?2 WHERE key = ?1').bind(link.key, now).run();
       queued++;
     }
@@ -541,7 +582,8 @@ export async function kaziSend(env, staff, body, fb) {
     try { await refreshTeachers(env, fb, schoolId, papers); } catch (_) {
       throw new HttpError(503, 'TEACHERS_UNKNOWN', 'Imeshindikana kusoma walimu sasa. Jaribu tena baada ya muda mfupi.', 'Could not read teachers.');
     }
-    const go = papers.filter((p) => isReleased(p) || releasable(p));
+    // "Send to parents by itself" (staff.isAuto, from the cron only): approved papers, or no answer after the second SMS. A returned paper never goes.
+    const go = papers.filter((p) => isReleased(p) || (staff.isAuto ? autoReady(p) : releasable(p)));
     if (!go.length) throw new HttpError(409, 'NOTHING_READY', 'Hakuna kazi iliyoidhinishwa bado.', 'No paper ready for parents.');
     const toRelease = go.filter((p) => !p.released_at).map((p) => p.id);
     if (toRelease.length) await db.prepare('UPDATE kazi_papers SET released_at = ?3, released_by = ?4, updated_at = ?3 WHERE school_id = ?1 AND id IN (SELECT value FROM json_each(?2))').bind(schoolId, JSON.stringify(toRelease), now, staff.email).run();
@@ -597,12 +639,12 @@ export async function kaziSend(env, staff, body, fb) {
         const famRound = (smsCls, onlyIfNew) => db.prepare(`INSERT INTO kazi_family_rounds (school_id, round, link_key, sms_at, sms_cls) VALUES (?1, ?2, ?3, ?4, ?5)
           ON CONFLICT(school_id, round, link_key) DO ${onlyIfNew ? 'NOTHING' : 'UPDATE SET sms_cls = excluded.sms_cls'}`).bind(schoolId, round, link.key, now, smsCls);
         if (g.first) {
-          writes.push(await outboxStmt(db, { schoolId, round, kind: 'family', linkKey: link.key, msisdn: g.msisdn, text: parentText(schoolId, g.kids, link.key), now }));
+          writes.push(await outboxStmt(db, { schoolId, round, kind: 'family', linkKey: link.key, msisdn: g.msisdn, text: parentText(schoolId, g.kids, link.key, word), now }));
           writes.push(famRound(JSON.stringify(g.ready), true));
           writes.push(db.prepare('UPDATE kazi_links SET sms_at = ?2, sms_cls = ?3 WHERE key = ?1 AND sms_at IS NULL').bind(link.key, now, JSON.stringify(g.ready)));
           queued++;
         } else if (g.fresh) {
-          writes.push(await outboxStmt(db, { schoolId, round, kind: 'family', linkKey: link.key, msisdn: g.msisdn, text: parentMoreText(schoolId, g.kids.filter((c) => g.fresh.includes(c.cls)), link.key), now, more: g.fresh.join(',') }));
+          writes.push(await outboxStmt(db, { schoolId, round, kind: 'family', linkKey: link.key, msisdn: g.msisdn, text: parentMoreText(schoolId, g.kids.filter((c) => g.fresh.includes(c.cls)), link.key, word), now, more: g.fresh.join(',') }));
           writes.push(famRound(JSON.stringify([...new Set([...g.told, ...g.fresh])].sort()), false));
           queued++; more++;
         } else if (g.fixOnly) {
@@ -678,7 +720,7 @@ export async function kaziFamilyLink(env, staff, body) {
     // One SMS with the family's link, on the office's press only.
     const round = s(body.round, 60);
     if (!ROUND_RE.test(round)) throw new HttpError(400, 'BAD_ROUND', 'Kundi la kazi halijulikani.', 'round required.');
-    await queueSms(db, { schoolId, round, kind: 'family', linkKey: old.key, msisdn: old.phone, text: parentText(schoolId, JSON.parse(old.children || '[]'), old.key), now, more: `office:${now}` });
+    await queueSms(db, { schoolId, round, kind: 'family', linkKey: old.key, msisdn: old.phone, text: parentText(schoolId, JSON.parse(old.children || '[]'), old.key, await roundWord(db, schoolId, round)), now, more: `office:${now}` });
     return { ok: true, queued: 1 };
   }
   throw new HttpError(400, 'BAD_ACTION', 'Kitendo hakijulikani.', 'action must be find, end, move or sms.');
@@ -829,8 +871,9 @@ export async function kaziTest(env, staff, body) {
   const exp = now + 30 * DAY;
   const t = await upsertLink(db, { schoolId, round: testRound, kind: 'teacher', ref: 'jaribio', owner: 'jaribio', name: 'Jaribio', phone: phone.msisdn, isTest: true, expiresAt: exp, now });
   const f = await upsertLink(db, { schoolId, round: testRound, kind: 'family', ref: `jaribio:${phone.msisdn}`, phone: phone.msisdn, children: kids, isTest: true, expiresAt: exp, now });
-  await queueSms(db, { schoolId, round: testRound, kind: 'teacher', linkKey: t.key, msisdn: phone.msisdn, text: teacherText(schoolId, 'Jaribio', t.key, false), now });
-  await queueSms(db, { schoolId, round: testRound, kind: 'family', linkKey: f.key, msisdn: phone.msisdn, text: parentText(schoolId, kids, f.key), now: now + 1 });
+  const tw = wordOf(await schoolSettings(db, schoolId), src[0].kind || 'holiday', 'sw');
+  await queueSms(db, { schoolId, round: testRound, kind: 'teacher', linkKey: t.key, msisdn: phone.msisdn, text: teacherText(schoolId, 'Jaribio', t.key, false, tw), now });
+  await queueSms(db, { schoolId, round: testRound, kind: 'family', linkKey: f.key, msisdn: phone.msisdn, text: parentText(schoolId, kids, f.key, tw), now: now + 1 });
   await db.prepare('UPDATE kazi_links SET sms_at = ?2 WHERE key IN (?1, ?3)').bind(t.key, now, f.key).run();
   const sent = await kaziPump(env, schoolId, testRound, staff.email);
   return { ok: true, round: testRound, teacherKey: t.key, familyKey: f.key, sms: sent };
@@ -850,8 +893,9 @@ export async function runKazi(env, now = nowOf(env)) {
     if (!settings.has(k)) settings.set(k, await settingsOf(db, p.school_id, p.round));
     const st = settings.get(k);
     if (st.stopped) continue;
+    const ss = await schoolSettings(db, p.school_id);
     const wait = Number(st.reminderHours || 2) * HOUR;
-    if (!p.reminder_at && now - Number(p.teacher_sms_at) >= wait && !isNight(now)) {
+    if (!p.reminder_at && now - Number(p.teacher_sms_at) >= wait && !isNight(now, ss.night)) {
       const teachers = JSON.parse(p.teacher_ids || '[]');
       for (const t of teachers) {
         if (!t.phone) continue;
@@ -861,7 +905,7 @@ export async function runKazi(env, now = nowOf(env)) {
         const day = new Date(now + EAT).toISOString().slice(0, 10);
         const id = (await sha256Hex(`kazi-rem|${p.school_id}|${p.round}|${link.key}|${day}`)).slice(0, 40);
         await db.prepare(`INSERT INTO kazi_outbox (id, school_id, round, kind, link_key, msisdn, text, status, created_at) VALUES (?1, ?2, ?3, 'reminder', ?4, ?5, ?6, 'pending', ?7) ON CONFLICT(id) DO NOTHING`)
-          .bind(id, p.school_id, p.round, link.key, t.phone, teacherText(p.school_id, t.name || 'Mwalimu', link.key, true), now).run();
+          .bind(id, p.school_id, p.round, link.key, t.phone, teacherText(p.school_id, t.name || 'Mwalimu', link.key, true, wordOf(ss, p.kind, 'sw')), now).run();
       }
       await db.prepare('UPDATE kazi_papers SET reminder_at = ?3 WHERE school_id = ?1 AND id = ?2').bind(p.school_id, p.id, now).run();
       out.reminders++;
@@ -871,8 +915,47 @@ export async function runKazi(env, now = nowOf(env)) {
     }
   }
   out.banks = await runBanks(env, now).catch(() => null);
-  // Automatic SMS (second SMS, leftovers of a pressed button) never at night.
-  if (!isNight(now)) out.pumped = await kaziPump(env, '', '', 'auto:kazi', 20).catch(() => null);
+  out.auto = await runAutoParents(env, now).catch(() => null);
+  // Automatic SMS (second SMS, leftovers of a pressed button) never in a school's night hours.
+  try {
+    const { results: waiting } = await db.prepare("SELECT DISTINCT school_id FROM kazi_outbox WHERE status IN ('pending', 'held', 'sending') AND tries < 6").all();
+    for (const w of waiting || []) {
+      const ss = await schoolSettings(db, w.school_id);
+      if (isNight(now, ss.night)) continue;
+      const r = await kaziPump(env, w.school_id, '', 'auto:kazi', 20).catch(() => null);
+      if (r) out.pumped = { sent: ((out.pumped && out.pumped.sent) || 0) + (r.sent || 0), failed: ((out.pumped && out.pumped.failed) || 0) + (r.failed || 0) };
+    }
+  } catch (_) { /* next time */ }
+  return out;
+}
+
+/** "Send to parents by itself" (A7): only for a school that turned it on, at its hour, never at night, never a returned paper.
+ *  Approved papers and papers whose teacher did not answer the second SMS go to parents; families already told get nothing. */
+async function runAutoParents(env, now) {
+  const db = env.DB; const out = { schools: 0, queued: 0 };
+  const { results } = await db.prepare("SELECT school_id FROM kazi_rounds WHERE round = 'kazi-school' AND settings LIKE '%\"on\":true%'").all();
+  for (const r of results || []) {
+    const schoolId = r.school_id;
+    const ss = await schoolSettings(db, schoolId);
+    if (!autoHourNow(ss, now)) continue;
+    out.schools++;
+    const { results: rounds } = await db.prepare(`SELECT round, MAX(CASE WHEN released_at IS NULL AND status != 'returned' AND (status = 'approved' OR (status = 'waiting' AND no_answer = 1)) THEN 1 ELSE 0 END) AS fresh,
+      MAX(CASE WHEN released_by LIKE 'auto:%' AND released_at >= ?2 THEN 1 ELSE 0 END) AS today
+      FROM kazi_papers WHERE school_id = ?1 AND source_id IS NULL GROUP BY round`).bind(schoolId, now - 2 * HOUR).all();
+    const staff = { schoolId, email: `auto:SoMAp kwa yenyewe (saa ${ss.auto.hour})`, isAuto: true, belongs: true };
+    for (const rd of rounds || []) {
+      if (!Number(rd.fresh) && !Number(rd.today)) continue;
+      const st = await settingsOf(db, schoolId, rd.round);
+      if (st.stopped || (st.closesAt && now >= st.closesAt)) continue;
+      let queued = 0;
+      for (let i = 0; i < 15; i++) {
+        let res;
+        try { res = await kaziSend(env, staff, { round: rd.round, who: 'parents', confirm: true }, env.FIREBASE_SERVICE_ACCOUNT ? createFirebaseReader(env) : null); } catch (_) { break; }
+        queued += res.queued; if (!res.left) break;
+      }
+      if (queued) { out.queued += queued; await logPress(db, schoolId, { email: `SoMAp kwa yenyewe (saa ${ss.auto.hour})` }, `Tuma kwa wazazi · ${rd.round} (kwa yenyewe, SMS ${queued})`, now).catch(() => null); }
+    }
+  }
   return out;
 }
 
@@ -891,11 +974,13 @@ async function teacherView(env, link, now) {
   const papers = await teacherPapers(db, link);
   const pics = await pictureIdsFor(db, link.school_id, papers);
   const st = await settingsOf(db, link.school_id, link.round.replace(/-jaribio$/, ''));
+  const ss = await schoolSettings(db, link.school_id);
   const ids = papers.map((p) => p.id);
   const { results: atts } = ids.length ? await db.prepare('SELECT * FROM kazi_attempts WHERE school_id = ?1 AND paper_id IN (SELECT value FROM json_each(?2))').bind(link.school_id, JSON.stringify(ids)).all() : { results: [] };
   return {
     ok: true, school: schoolSms(link.school_id), schoolId: link.school_id, letterhead: letterhead(link.school_id), mode: link.kind, expiresAt: Number(link.expires_at),
-    teacher: link.name || '', test: Boolean(Number(link.is_test)), settings: { closesAt: st.closesAt, showAnswers: st.showAnswers },
+    teacher: link.name || '', test: Boolean(Number(link.is_test)), settings: { closesAt: st.closesAt, showAnswers: st.showAnswers }, words: wordsFor(ss, 'en'),
+    kindWord: wordOf(ss, (papers[0] && papers[0].kind) || 'holiday', 'en'),
     papers: papers.map((p) => {
       const paper = JSON.parse(p.paper);
       const picIds = pics.get(p.source_id || p.id) || new Map();
@@ -918,7 +1003,7 @@ async function teacherView(env, link, now) {
         bookTest: STAFF_KINDS.includes(link.kind) && typeof paper.bookTest === 'string' && paper.bookTest.startsWith('pic:') && picIds.get(paper.bookTest.slice(4)) ? `pic:${picIds.get(paper.bookTest.slice(4))}` : null,
         questions: withPictureIds(paper.questions || [], picIds).map((q) => ({ n: q.n, section: q.section, text: q.text, passage: q.passage || null, figure: q.figure || null,
           marks: q.marks, input: q.input, scheme: q.scheme, learn: q.learn || '', source: q.source, removed: Boolean(q.removed) })),
-        scale: scaleOf(p.cls, paper, totalOf(paper)), minus: needsMinus(p.cls, active(paper)),
+        scale: scaleOf(p.cls, paper, totalOf(paper), ss.formats), minus: needsMinus(p.cls, active(paper)),
         results: { started: mine.length, finished: sent.length, average: avg,
           hardest: [...wrong.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([n, k]) => ({ n, wrong: k })),
           children: sent.map((a) => ({ studentId: a.student_id, name: a.name, score: a.score, total: a.total })).sort((a, b) => b.score - a.score),
@@ -1128,7 +1213,9 @@ async function familyView(env, link, now) {
     .bind(link.school_id, JSON.stringify(kids)).all();
   const attOf = new Map((atts || []).map((a) => [`${a.paper_id}|${a.student_id}`, a]));
   const practice = await practiceForFamily(env, link, kids, years, now);
+  const ss = await schoolSettings(db, link.school_id);
   return {
+    words: wordsFor(ss, 'en'),
     ok: true, school: schoolSms(link.school_id), schoolId: link.school_id, letterhead: letterhead(link.school_id), open: open.open, why: open.why || null, closed: Boolean(open.closed), closesAt: st.closesAt || 0, showAnswers: st.showAnswers,
     // A child with no paper at all (e.g. a leaver) is not shown. Every round the school opened is on the same link.
     children: kids.filter((c) => withPapers.has(c.studentId) || (practice.get(c.studentId) || {}).banks?.length || (practice.get(c.studentId) || {}).records?.length).map((c) => ({
@@ -1138,10 +1225,10 @@ async function familyView(env, link, now) {
       papers: forChild(c, live).map((p) => {
         const paper = JSON.parse(p.paper); const ro = rounds.get(p.round);
         const a = attOf.get(`${p.id}|${c.studentId}`);
-        return { ...publicPaper(p, paper, pics.get(p.source_id || p.id) || new Map()), round: p.round, year: Number(p.year), cls: p.cls,
+        return { ...publicPaper(p, paper, pics.get(p.source_id || p.id) || new Map(), ss), round: p.round, year: Number(p.year), cls: p.cls,
           closesAt: ro.st.closesAt || 0, closed: Boolean(ro.open.closed),
           draft: a && !a.sent_at ? JSON.parse(a.answers || '{}') : null, draftPos: a && !a.sent_at ? Number(a.pos || 0) : 0,
-          result: a && a.sent_at ? resultView(paper, a, ro.show, p.cls) : null };
+          result: a && a.sent_at ? resultView(paper, a, ro.show, p.cls, ss) : null };
       }),
     })),
   };
@@ -1206,7 +1293,7 @@ export async function sendFamily(request, env, ctx, body) {
   const db = env.DB; const now = nowOf(env);
   const { child, p, paper, st, closed } = await childPaper(env, link, body, now);
   const existing = await db.prepare('SELECT * FROM kazi_attempts WHERE school_id = ?1 AND paper_id = ?2 AND student_id = ?3').bind(link.school_id, p.id, child.studentId).first();
-  if (existing && existing.sent_at) return json({ ok: true, already: true, result: resultView(paper, existing, answersVisible(st, now), p.cls) }, 200, PUBLIC_HEADERS);
+  if (existing && existing.sent_at) return json({ ok: true, already: true, result: resultView(paper, existing, answersVisible(st, now), p.cls, await schoolSettings(db, link.school_id)) }, 200, PUBLIC_HEADERS);
   if (closed) throw new HttpError(409, 'CLOSED', 'Muda wa kazi hii umekwisha.', 'The time for this homework has ended.');
   const answers = cleanAnswers(paper, body.answers);
   const r = scoreOf(paper, answers, {});
@@ -1221,7 +1308,7 @@ export async function sendFamily(request, env, ctx, body) {
       cls = excluded.cls, subject = excluded.subject, paper_hash = excluded.paper_hash WHERE kazi_attempts.sent_at IS NULL`)
     .bind(link.school_id, p.id, child.studentId, link.key, child.name, JSON.stringify(answers), JSON.stringify(r.items), r.score, r.total, now, p.round, p.kind, p.year, p.cls, p.subject, hash).run();
   const row = await db.prepare('SELECT * FROM kazi_attempts WHERE school_id = ?1 AND paper_id = ?2 AND student_id = ?3').bind(link.school_id, p.id, child.studentId).first();
-  return json({ ok: true, already: Number(row.sent_at) !== now, result: resultView(paper, row, answersVisible(st, now), p.cls) }, 200, PUBLIC_HEADERS);
+  return json({ ok: true, already: Number(row.sent_at) !== now, result: resultView(paper, row, answersVisible(st, now), p.cls, await schoolSettings(db, link.school_id)) }, 200, PUBLIC_HEADERS);
 }
 
 // ------------------------------------------------------------------ pictures

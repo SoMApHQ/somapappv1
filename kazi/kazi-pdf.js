@@ -232,7 +232,7 @@
     // title band
     fill(NAVY); doc.roundedRect(M, y, CW, 11, 2, 2, 'F');
     font('b', 12.5, WHITE);
-    var title = (paper.practice || paper.kind === 'practice' ? String(paper.title || 'Practice').toUpperCase() : /likizo|holiday/i.test(String(paper.kind || '') + ' ' + String(paper.id || '')) ? 'HOLIDAY HOMEWORK' : 'HOMEWORK') + '  -  ' + T(paper.subject).toUpperCase();
+    var title = (paper.practice || paper.kind === 'practice' ? String(paper.title || 'Practice').toUpperCase() : paper.kindWord ? String(paper.kindWord).toUpperCase() : /likizo|holiday/i.test(String(paper.kind || '') + ' ' + String(paper.id || '')) ? 'HOLIDAY HOMEWORK' : 'HOMEWORK') + '  -  ' + T(paper.subject).toUpperCase();
     doc.text(title, M + 5, y + 7.2);
     font('b', 9, GOLD2); doc.text(blank ? 'QUESTION PAPER' : 'MARKED PAPER', PW - M - 5, y + 7.2, { align: 'right' });
     y += 14;

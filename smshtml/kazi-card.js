@@ -71,14 +71,14 @@
 
   function render() {
     const el = document.getElementById('kaziCard'); if (!el) return;
-    if (!data || !data.round) { el.innerHTML = '<h2><i class="fas fa-book-open" style="color:#1d4291"></i> Kazi ya likizo</h2><div class="muted">Hakuna kazi zilizopakiwa bado.</div><div id="kzBanks"></div><div id="kzAcad"></div><div class="kz-bad" id="kzErr" hidden></div>'; paintBanks(); paintAcademic(); return; }
+    if (!data || !data.round) { el.innerHTML = '<h2><i class="fas fa-book-open" style="color:#1d4291"></i> Kazi ya likizo</h2><div class="muted">Hakuna kazi zilizopakiwa bado.</div><div id="kzBanks"></div><div id="kzAcad"></div><div id="kzSchool"></div><div class="kz-bad" id="kzErr" hidden></div>'; paintBanks(); paintAcademic(); return; }
     const d = data; const st = d.settings;
     const real = d.papers.filter((p) => !p.test);
     const ready = real.filter((p) => p.status === 'approved' || p.released || p.noAnswer || p.noTeacher).length;
     const noTeacher = real.filter((p) => p.noTeacher); const two = real.filter((p) => p.twoTeachers);
     const pending = (d.outbox || []).filter((o) => o.status === 'pending' || o.status === 'held' || o.status === 'sending').reduce((t, o) => t + o.n, 0);
     el.innerHTML = `
-<div class="kz-head"><h2><i class="fas fa-book-open" style="color:#1d4291"></i> Kazi ya likizo</h2>
+<div class="kz-head"><h2><i class="fas fa-book-open" style="color:#1d4291"></i> ${esc(d.kindWord || 'Kazi ya likizo')}</h2>
   ${d.rounds.length > 1 ? `<select id="kzRound">${d.rounds.map((r) => `<option value="${esc(r.round)}"${r.round === d.round ? ' selected' : ''}>${esc(r.round)}</option>`).join('')}</select>` : `<span class="muted">${esc(d.round)}</span>`}</div>
 <div class="kz-facts">
   <span class="kz-fact">Kazi <b>${real.length}</b></span><span class="kz-fact">Tayari kwa wazazi <b>${ready}</b></span>
@@ -109,7 +109,7 @@ ${d.papers.map((p) => { const s = p.noAnswer && p.status === 'waiting' ? ['Mwali
 ${(d.failed || []).length ? `<div class="kz-bad"><b>SMS ${d.failed.length} zimeshindwa kutumwa.</b> <button class="kz-btn sm" data-act="retry" type="button">Jaribu tena hizi tu</button>
   <details data-keep="failed"${keepOpen.has('failed') ? ' open' : ''}><summary>Onyesha namba</summary><div class="kz-wrap"><table class="kz-tbl"><thead><tr><th>Simu</th><th>Kwa</th><th>Sababu</th></tr></thead><tbody>${d.failed.map((f) => `<tr><td>${esc(f.phone)}</td><td>${f.kind === 'family' ? 'Mzazi' : 'Mwalimu'}</td><td>${esc(f.why || 'haijulikani')}${f.retry ? ` <span class="muted">(jaribio ${f.retry + 1})</span>` : ''}</td></tr>`).join('')}</tbody></table></div></details></div>` : ''}
 <div id="kzBanks"></div>
-<div id="kzAcad"></div>
+<div id="kzAcad"></div><div id="kzSchool"></div>
 ${d.viewer && d.viewer.academic ? '' : `<details><summary>Kiungo cha familia (tafuta mtoto au namba)</summary><div class="muted">Kiungo cha familia kinadumu mwaka mzima, kwa kazi zote. Tafuta kwa jina la mtoto au namba ya simu. Mzazi akibadilisha namba: hamishia kiungo kwenye namba mpya; kiungo cha zamani kinafungwa, historia ya mtoto inabaki.</div>
   <div class="kz-btns"><input id="kzFamOld" placeholder="Jina la mtoto au namba ya simu" style="max-width:260px"><button class="kz-btn" data-act="famfind" type="button">Tafuta</button>
   <button class="kz-btn" data-act="famnophone" type="button">Watoto wasio na namba</button></div>
@@ -151,7 +151,59 @@ ${d.viewer && d.viewer.academic ? '' : `<details><summary>Kiungo cha familia (ta
     }
     box.innerHTML = html;
     box.querySelectorAll('details[data-keep]').forEach((x) => x.addEventListener('toggle', () => { if (x.open) keepOpen.add(x.dataset.keep); else keepOpen.delete(x.dataset.keep); }));
+    paintSchool();
   }
+  // ---------------------------------------------------------------- the school's own settings (A7)
+  const KIND_SW = { holiday: 'Likizo', weekend: 'Wikendi', homework: 'Kazi ya nyumbani', practice: 'Zoezi', cat: 'CAT', exam: 'Mtihani' };
+  let schoolExtra = [];
+  function paintSchool() {
+    const box = document.getElementById('kzSchool'); if (!box) return;
+    const S = data && data.school; if (!S) { box.innerHTML = ''; return; }
+    const classes = [...new Set([...(S.classes || []), ...schoolExtra])];
+    const F = S.formats || {};
+    const total = (x) => (Number(x.questions) - Number(x.lastCount || 0)) * Number(x.marks) + Number(x.lastCount || 0) * Number(x.lastMarks || 0);
+    box.innerHTML = `<details data-keep="school"${keepOpen.has('school') ? ' open' : ''}><summary>Mipangilio ya shule (maneno, usiku, muundo wa karatasi, kutuma kwa yenyewe)</summary>
+  <div class="muted">Haya ni ya shule nzima, kwa kila aina ya kazi. Neno la Kiswahili linaenda kwenye SMS na kadi hii; la Kiingereza kwenye ukurasa wa mtoto, wa mwalimu na PDF. Ukiacha tupu, neno la kawaida linarudi.</div>
+  <div class="kz-wrap"><table class="kz-tbl"><thead><tr><th>Aina ya kazi</th><th>Kiswahili (SMS)</th><th>English (pages, PDF)</th></tr></thead><tbody>${(S.kinds || []).map((k) => `<tr><td>${esc(KIND_SW[k] || k)}</td><td><input data-w="${k}" data-l="sw" maxlength="30" value="${esc(S.words[k].sw)}"></td><td><input data-w="${k}" data-l="en" maxlength="30" value="${esc(S.words[k].en)}"></td></tr>`).join('')}</tbody></table></div>
+  <div class="kz-set"><label>Usiku unaanza saa<input type="time" id="kzNightFrom" value="${esc(S.night.from)}"></label><label>Usiku unaisha saa<input type="time" id="kzNightTo" value="${esc(S.night.to)}"></label></div>
+  <div class="muted">Usiku hakuna SMS inayotumwa yenyewe, na vitufe vinaonya.</div>
+  <div class="muted" style="margin-top:8px"><b>Muundo wa karatasi kwa kila darasa</b> (karatasi mpya): maswali yote, alama za kila swali, maswali ya mwisho yenye alama zaidi, na "kati ya" (mfano 50 inaonyeshwa kati ya 100). Karatasi ambazo watoto wameshazifanya hazibadiliki.</div>
+  <div class="kz-wrap"><table class="kz-tbl"><thead><tr><th>Darasa</th><th>Maswali</th><th>Alama kila swali</th><th>Maswali ya mwisho</th><th>Alama zake</th><th>Kati ya</th><th>Jumla</th><th></th></tr></thead><tbody>${classes.map((c) => { const x = F[c] || {}; const has = Boolean(F[c]); return `<tr data-fc="${esc(c)}"><td>${esc(c)}</td><td><input type="number" min="1" max="200" data-f="questions" value="${has ? esc(x.questions) : ''}" style="width:64px"></td><td><input type="number" min="0.25" step="0.25" data-f="marks" value="${has ? esc(x.marks) : ''}" style="width:64px"></td><td><input type="number" min="0" data-f="lastCount" value="${has ? esc(x.lastCount) : ''}" style="width:64px"></td><td><input type="number" min="0.25" step="0.25" data-f="lastMarks" value="${has ? esc(x.lastMarks || '') : ''}" style="width:64px"></td><td><input type="number" min="0" data-f="outOf" value="${has && x.outOf ? esc(x.outOf) : ''}" style="width:70px"></td><td>${has ? esc(total(x)) : '<span class="muted">kama kitabu</span>'}</td><td>${has ? '<label class="kz-sw"><input type="checkbox" data-f="remove"> ondoa</label>' : ''}</td></tr>`; }).join('')}</tbody></table></div>
+  <div class="kz-btns"><input id="kzAddCls" placeholder="Darasa jingine (mfano Class 2)" style="max-width:220px"><button class="kz-btn" data-act="schooladd" type="button">Ongeza darasa</button></div>
+  <div class="kz-set" style="margin-top:8px"><label class="kz-sw"><input type="checkbox" id="kzAutoOn"${S.auto.on ? ' checked' : ''}> Tuma kwa wazazi kwa yenyewe</label><label>Saa<input type="time" id="kzAutoHour" value="${esc(S.auto.hour)}"></label></div>
+  <div class="muted">Ikiwa ON: kila siku saa hiyo, kazi zilizoidhinishwa na mwalimu, au ambazo mwalimu hakujibu baada ya SMS ya pili, zinaenda kwa wazazi bila kubonyeza. Kazi iliyorudishwa haiendi kamwe. Familia iliyokwisha pata SMS ya darasa hilo haipati tena. Inaanza OFF.</div>
+  <div class="kz-btns"><button class="kz-btn main" data-act="schoolsave" type="button">Hifadhi mipangilio ya shule</button></div>
+  ${S.updatedAt ? `<div class="muted">Imebadilishwa mwisho: ${esc(when(S.updatedAt))}${S.updatedBy ? ' na ' + esc(S.updatedBy) : ''}</div>` : ''}</details>`;
+    box.querySelectorAll('details[data-keep]').forEach((x) => x.addEventListener('toggle', () => { if (x.open) keepOpen.add(x.dataset.keep); else keepOpen.delete(x.dataset.keep); }));
+  }
+  async function schoolAct(act, b) {
+    const box = document.getElementById('kzSchool'); const S = data && data.school; if (!box || !S) return;
+    if (act === 'schooladd') { const v = String(document.getElementById('kzAddCls').value || '').trim(); if (v) { schoolExtra.push(v); paintSchool(); } return; }
+    const words = {};
+    box.querySelectorAll('input[data-w]').forEach((i) => { (words[i.dataset.w] = words[i.dataset.w] || {})[i.dataset.l] = i.value.trim(); });
+    const formats = {};
+    box.querySelectorAll('tr[data-fc]').forEach((tr) => {
+      const v = (k) => { const i = tr.querySelector(`[data-f="${k}"]`); return i ? i.value.trim() : ''; };
+      const rm = tr.querySelector('[data-f="remove"]');
+      if (rm && rm.checked) { formats[tr.dataset.fc] = null; return; }
+      if (!v('questions') && !v('marks')) return; // nothing written: the class keeps what it has (or none)
+      formats[tr.dataset.fc] = { questions: v('questions'), marks: v('marks'), lastCount: v('lastCount'), lastMarks: v('lastMarks'), outOf: v('outOf') };
+    });
+    const on = document.getElementById('kzAutoOn').checked; const hour = document.getElementById('kzAutoHour').value;
+    let confirm = false;
+    if (on && !S.auto.on) {
+      confirm = await confirmBox('Tuma kwa wazazi kwa yenyewe', `<p>Kuanzia leo, kila siku saa <b>${esc(hour)}</b>, SoMAp itatuma SMS kwa wazazi bila wewe kubonyeza, kwa kazi zilizoidhinishwa au ambazo mwalimu hakujibu baada ya SMS ya pili.</p><p>Kazi iliyorudishwa haitumwi. Usiku hakuna SMS. Unaweza kuzima wakati wowote.</p>`, 'Washa');
+      if (!confirm) return;
+    }
+    busy = true; b.disabled = true;
+    try {
+      const r = await ctx.svc.kaziSchoolSettings(ctx.schoolId, { words, night: { from: document.getElementById('kzNightFrom').value, to: document.getElementById('kzNightTo').value }, formats, auto: { on, hour } }, confirm);
+      data.school = r.school; schoolExtra = [];
+      const e = document.getElementById('kzErr'); if (e) { e.hidden = false; e.className = 'kz-warn'; e.textContent = 'Mipangilio ya shule imehifadhiwa.'; }
+    } catch (err) { showErr(err && err.message || String(err)); }
+    finally { busy = false; b.disabled = false; load(); }
+  }
+
   async function acadAct(act, b) {
     const test = act === 'acadtest';
     const people = (acad && acad.people) || [];
@@ -456,6 +508,7 @@ ${books.missing && books.missing.length ? `<div class="kz-set"><b>Masomo yasiyo 
     if (act === 'review') return reviewLink(b);
     if (/^fam/.test(act)) return famAct(act, b);
     if (act === 'acadtest' || act === 'acadsend') return acadAct(act, b);
+    if (act === 'schoolsave' || act === 'schooladd') return schoolAct(act, b);
     if (/^(b(send|pump|reload|look|open|close|save)|ron|roff)$/.test(act)) return bankAct(act, b);
     busy = true; b.disabled = true;
     try {

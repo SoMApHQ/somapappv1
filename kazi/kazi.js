@@ -91,7 +91,9 @@
   }
   // Homework that must be done (holiday now, weekend later) comes first, until it is sent; practice is below and always open.
   var KIND_WORD = { holiday: 'Holiday homework', weekend: 'Weekend homework', homework: 'Homework' };
-  function kindWord(p) { return KIND_WORD[p.kind] || 'Homework'; }
+  // The school's own words (Kazi card, Mipangilio ya shule); these only if the page has none.
+  function wordFor(kind) { var k = kind === 'likizo' ? 'holiday' : kind; var W = (S.data && S.data.words) || {}; return W[k] || KIND_WORD[k] || W.homework || 'Homework'; }
+  function kindWord(p) { return p.kindWord || wordFor(p.kind); }
   function dayOf(ms) { return new Date(ms).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'long' }); }
   function mustDo(p) { return !p.result && !p.closed; }
   function paperRow(c, p, ci, pi) {
@@ -295,7 +297,7 @@
     if ((p.work || []).length) {
       html += '<section class="card"><div class="eyebrow">All work</div>' + p.work.map(function (w, wi) {
         var has = w.practiceId || c.papers.some(function (x) { return x.id === w.paperId && x.result; });
-        return '<div class="wk"><div><b>' + esc(w.subject) + '</b><small>' + esc(w.practice ? (w.title || 'Practice') : (w.kind === 'likizo' ? 'Holiday homework' : 'Homework')) + ' · ' + date(w.at) + '</small></div>' +
+        return '<div class="wk"><div><b>' + esc(w.subject) + '</b><small>' + esc(w.practice ? ((w.practiceKind === 'cat' || w.practiceKind === 'exam') ? wordFor(w.practiceKind) : (w.title || wordFor('practice'))) : wordFor(w.kind)) + ' · ' + date(w.at) + '</small></div>' +
           '<span class="chip ' + (w.percent >= 50 ? 'ok' : '') + '">' + w.percent + '%</span>' +
           (has ? '<span class="wb"><button class="btn sm" data-open="' + wi + '">Open</button><button class="btn sm" data-wpdf="' + wi + '">PDF</button></span>' : '') + '</div>';
       }).join('') + '<p class="err" id="perr" hidden></p></section>';
@@ -599,7 +601,7 @@
     var err = document.getElementById('perr'); if (err) err.hidden = true;
     pdfTool = pdfTool || new Promise(function (ok, bad) {
       if (window.KaziPdf) return ok();
-      var s = document.createElement('script'); s.src = 'kazi-pdf.js?v=5'; s.onload = function () { ok(); }; s.onerror = function () { pdfTool = null; bad(new Error('load')); };
+      var s = document.createElement('script'); s.src = 'kazi-pdf.js?v=6'; s.onload = function () { ok(); }; s.onerror = function () { pdfTool = null; bad(new Error('load')); };
       document.head.appendChild(s);
     });
     var d = S.data;
