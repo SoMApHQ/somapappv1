@@ -52,6 +52,7 @@ import { auditRefs, listSnapshots, assignReceipt, cleanupStatement, createStatem
 import { kaziNew, kaziNewOptions } from './kazinew.js';
 import { calendarGet, calendarSave } from './schoolcal.js';
 import { schemesAdmin, schemesSend } from './schemesend.js';
+import { notesPicture, schemeFill, schemeFillWorker } from './schemefill.js';
 import { decideTeacher, editTeacher, getFamily, getPicture, getTeacher, kaziAdmin, kaziOfficeLink, kaziPumpStaff, kaziSend, kaziRetry, kaziFamilyLink, kaziSchoolSettings, kaziSettings, kaziStudent, kaziTest, markTeacher, runKazi, saveFamily, sendFamily } from './kazi.js';
 import { academicLinks, academicPath, academicSend, academicStaff, logPress } from './academic.js';
 import { maendeleoAdmin, maendeleoChild, maendeleoSettings, teacherPupil } from './maendeleo.js';
@@ -156,6 +157,8 @@ export async function handle(request, env, ctx) {
   if (method === 'POST' && path === '/kazi/c/save') return saveFamily(request, env, ctx, await readJson(request));
   if (method === 'POST' && path === '/kazi/c/send') return sendFamily(request, env, ctx, await readJson(request));
   if (method === 'GET' && path === '/kazi/pic') return getPicture(request, env, ctx);
+  if (method === 'GET' && path === '/kazi/scheme/fill/w') return schemeFillWorker(request, env, url);
+  if (method === 'GET' && path === '/kazi/notes/pic') return notesPicture(env, url);
   // Practice from the question bank (same family link): the Worker picks and marks, the page never gets an answer first.
   if (method === 'GET' && path === '/kazi/c/practice') return getPractice(request, env, ctx);
   if (method === 'POST' && path === '/kazi/c/practice/start') return startPractice(request, env, ctx, await readJson(request));
@@ -233,6 +236,7 @@ export async function handle(request, env, ctx) {
   if (method === 'GET' && path === '/kazi/calendar') return json(await calendarGet(env, staff, url));
   if (method === 'POST' && path === '/kazi/calendar') return json(await calendarSave(env, staff, body));
   if (method === 'GET' && path === '/kazi/schemes') return json(await schemesAdmin(env, staff, fb));
+  if (method === 'GET' && path === '/kazi/scheme/fill') return json(await schemeFill(env, staff, url, fb));
   if (method === 'POST' && path === '/kazi/schemes/send') return json(await schemesSend(env, staff, body, fb));
   if (method === 'POST' && path === '/kazi/new') return json(await kaziNew(env, staff, body));
   if (method === 'POST' && path === '/kazi/school-settings') { const a = body && body.settings && body.settings.auto; const r = await kaziSchoolSettings(env, staff, body); return a ? pressed(staff, 'Tuma kwa wazazi kwa yenyewe: ' + (r.school.auto.on ? 'ON saa ' + r.school.auto.hour : 'OFF'), r) : json(r); }

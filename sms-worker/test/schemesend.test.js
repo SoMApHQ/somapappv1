@@ -86,3 +86,41 @@ test('a changed book: the teacher sees the topics that are new and gone; the tab
   const d = JSON.parse(w.env.DB.one("SELECT settings FROM kazi_rounds WHERE round = 'topicdiff-bank-class-5-science'").settings);
   assert.deepEqual([d.added, d.gone], [['Air'], ['Water']]);
 });
+
+test('the scheme fills a lesson plan: topic and subtopic of the week, the book notes with pictures; staff only; exam week not filled', async () => {
+  const w = await world();
+  w.rtdb['users/teacher5@example_com'] = { role: 'teacher', schoolId: '' };
+  const db = w.env.DB.sqlite;
+  db.prepare("INSERT INTO kazi_book_notes (school_id, bank_id, topic_id, body, updated_at) VALUES (?, 'bank-class-5-science', 't01', ?, 1)").run(SOC, JSON.stringify({ subtopics: ['Parts of a plant'], text: 'A plant has roots.', pics: ['pic:p-aa-n001.svg'] }));
+  db.prepare("INSERT INTO kazi_pictures (id, school_id, paper_id, name, mime, data, bytes, created_at) VALUES ('abcdefabcdefabcdefabcd01', ?, 'bank-class-5-science', 'p-aa-n001.svg', 'image/svg+xml', ?, 10, 1)").run(SOC, Buffer.from('<svg/>'));
+  await admin(w, 'POST', '/kazi/calendar', { year: 2027, events: [{ kind: 'exam', title: 'Mid-term exams', start: '2027-03-15', end: '2027-03-19' }], confirm: true });
+  const fill = (email, q) => call(worker, w, 'GET', `/kazi/scheme/fill?school=${SOC}&${q}`, { email });
+  let r = await fill('teacher5@example.com', 'cls=Class%205&subject=Science&date=2027-01-13');
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.found, true); assert.equal(r.data.topic, 'Plants'); assert.equal(r.data.subtopic, 'Plants');
+  assert.equal(r.data.notes.text, 'A plant has roots.'); assert.deepEqual(r.data.notes.subtopics, ['Parts of a plant']);
+  assert.match(r.data.notes.pics[0].url, /\/kazi\/notes\/pic\?p=abcdefabcdefabcdefabcd01$/);
+  const img = await worker.fetch(new Request('https://w.test/kazi/notes/pic?p=abcdefabcdefabcdefabcd01'), w.env, { waitUntil() {} });
+  assert.equal(img.status, 200); assert.equal(await img.text(), '<svg/>');
+  db.prepare("INSERT INTO kazi_pictures (id, school_id, paper_id, name, mime, data, bytes, created_at) VALUES ('abcdefabcdefabcdefabcd02', ?, 'bank-class-5-science', 'p-aa-001.svg', 'image/svg+xml', ?, 10, 1)").run(SOC, Buffer.from('<svg/>'));
+  assert.equal((await worker.fetch(new Request('https://w.test/kazi/notes/pic?p=abcdefabcdefabcdefabcd02'), w.env, { waitUntil() {} })).status, 404, 'question pictures never here');
+  r = await fill('teacher5@example.com', 'cls=Class%205&subject=Science&date=2027-03-16');
+  assert.equal(r.data.found, false); assert.equal(r.data.why, 'NOT_TEACHING');
+  r = await fill('teacher5@example.com', 'cls=Class%205&subject=English&date=2027-01-13');
+  assert.equal(r.data.found, false); assert.equal(r.data.why, 'NO_BOOK');
+  r = await fill('stranger@example.com', 'cls=Class%205&subject=Science&date=2027-01-13');
+  assert.equal(r.status, 403);
+});
+
+test('worker pages: only a teacher of that class and subject (or the academic teacher) gets the fill', async () => {
+  const w = await world();
+  const get = (q) => worker.fetch(new Request(`https://w.test/kazi/scheme/fill/w?school=${SOC}&${q}`), w.env, { waitUntil() {} }).then((x) => x.json());
+  let r = await get('worker=T5&cls=Class%205&subject=Science&date=2027-01-13');
+  assert.equal(r.found, true, JSON.stringify(r)); assert.equal(r.topic, 'Plants');
+  r = await get('worker=T9&cls=Class%205&subject=Science&date=2027-01-13');
+  assert.equal(r.found, true, 'academic teacher');
+  r = await get('worker=T5&cls=Class%206&subject=Science&date=2027-01-13');
+  assert.equal(r.found, false); assert.equal(r.why, 'NOT_YOURS');
+  r = await get('worker=NOPE&cls=Class%205&subject=Science&date=2027-01-13');
+  assert.equal(r.why, 'NOT_YOURS');
+});
