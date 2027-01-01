@@ -336,6 +336,24 @@ export async function readerLoad(request, env, body) {
   return json({ ok: true, bankId, schools: out });
 }
 
+export async function readerNotes(request, env, body) {
+  // The table of contents and the notes of a book read before the reader kept them: only these are added.
+  // The questions, their ids, the bank's status and every paper stay as they are.
+  await readerAuth(request, env);
+  const db = env.DB; const now = _k.nowOf(env);
+  const id = _k.s(body.bookId, 40);
+  const book = await db.prepare('SELECT bank_id FROM kazi_books WHERE book_id = ?1').bind(id).first();
+  if (!book || !book.bank_id) throw new HttpError(404, 'NO_BANK', 'Kitabu hiki hakina maswali bado.', 'This book has no bank yet.');
+  const row = await db.prepare('SELECT topics FROM kazi_banks WHERE id = ?1 LIMIT 1').bind(book.bank_id).first();
+  let topics = []; try { topics = JSON.parse((row && row.topics) || '[]'); } catch { topics = []; }
+  const part = { toc: body.toc, notes: body.notes, topics };
+  for (const sid of await bankSchools(db)) {
+    await putPictures(db, sid, book.bank_id, body.pics, now);
+    await putNotes(db, sid, book.bank_id, part, now);
+  }
+  return json({ ok: true, bankId: book.bank_id, notes: Object.keys(body.notes || {}).length, toc: Array.isArray(body.toc) ? body.toc.length : 0 });
+}
+
 export async function readerTwin(request, env, body) {
   // The reader found the same file under another book (an AB twin): the twin uses that bank; nothing is read twice.
   await readerAuth(request, env);
