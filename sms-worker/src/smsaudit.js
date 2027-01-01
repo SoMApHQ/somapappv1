@@ -54,7 +54,7 @@ async function auditPages(env, schoolId, days, page, pages) {
     if (!out.lastPage || page >= out.lastPage) { out.done = true; break; }
     page++;
   }
-  out.next = out.done ? null : page + (out.error ? 0 : 1);
+  out.next = out.done ? null : page; // the loop already moved past the last page read (or stayed on the one that failed)
   return out;
 }
 
