@@ -292,6 +292,7 @@
       // The academic teacher's link (A6): who it is, and the director's press to send it (or a test copy).
       kaziAcademic: (schoolId) => api('GET', '/kazi/academic?' + q(schoolId)),
       kaziAcademicSend: (schoolId, test) => api('POST', '/kazi/academic/send', { schoolId, confirm: true, test: test === true }),
+      kaziSchoolSettings: (schoolId, settings, confirm) => api('POST', '/kazi/school-settings', { schoolId, settings, confirm: confirm === true }),
       // Maendeleo ya watoto (follow-up, school only): lists, one child, the limits.
       maendeleo: (schoolId) => api('GET', '/kazi/maendeleo?' + q(schoolId)),
       maendeleoChild: (schoolId, studentId) => api('GET', '/kazi/maendeleo/child?' + q(schoolId) + '&s=' + encodeURIComponent(studentId)),

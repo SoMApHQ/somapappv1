@@ -81,7 +81,7 @@
   function render() {
     var staff = D.mode === 'office' || D.mode === 'review';
     var until = D.expiresAt ? new Date(D.expiresAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
-    var html = '<section class="card lift"><div class="eyebrow">' + (D.bank ? 'Practice questions check' : 'Holiday homework check') + '</div><h2>' + (D.mode === 'office' ? 'School office' : D.mode === 'review' ? 'Review: all papers' : 'Teacher ' + esc(D.teacher)) + '</h2>' +
+    var html = '<section class="card lift"><div class="eyebrow">' + (D.bank ? 'Practice questions check' : (D.kindWord || 'Holiday homework') + ' check') + '</div><h2>' + (D.mode === 'office' ? 'School office' : D.mode === 'review' ? 'Review: all papers' : 'Teacher ' + esc(D.teacher)) + '</h2>' +
       (D.test ? '<p class="note gold">TEST: this is a test link.</p>' : '') +
       (D.mode === 'office' ? '<p class="mode">All papers of this round, as the teachers see them. You can change an answer or a note here. Only the teachers approve.</p>' : '') +
       (D.mode === 'review' ? '<p class="mode">Read only, with the answers. This link ends ' + esc(until) + '.</p>' : '') +
