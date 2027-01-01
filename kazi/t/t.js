@@ -189,10 +189,54 @@
     return '<details class="box scheme" data-sch="' + esc(p.id) + '"' + (sc.status === 'confirmed' ? '' : ' open') + '><summary><b>Scheme: topic of each week</b> ' + head + '</summary>' +
       '<p class="muted">SoMAp made this from the book and the school calendar: topics in the order of the book, more weeks for longer topics, holidays and exam weeks left out. Children practise only the topics reached. ' +
       (p.canScheme ? 'Press <b>Confirm</b>, or move a topic to another week (the topics after it move too).' : '') + '</p>' +
+      (p.topicsChanged && (p.topicsChanged.added.length || p.topicsChanged.gone.length) ? '<p class="note">The book changed (' + esc(new Date(p.topicsChanged.at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })) + ').' +
+        (p.topicsChanged.added.length ? ' <b>New topics:</b> ' + p.topicsChanged.added.map(esc).join(', ') + '.' : '') + (p.topicsChanged.gone.length ? ' <b>Gone:</b> ' + p.topicsChanged.gone.map(esc).join(', ') + '.' : '') + '</p>' : '') +
       (sc.clashes && sc.clashes.length ? '<p class="note red">These topics now start in a week with no lessons (the calendar changed): ' + sc.clashes.map(esc).join(', ') + '. Please move them.</p>' : '') +
       '<table class="sch"><tbody>' + rows + '</tbody></table>' +
+      '<div class="btns"><button class="btn" data-schpdf="' + esc(p.id) + '">Download the scheme (PDF)</button></div>' +
       (p.canScheme ? '<div class="btns"><button class="btn primary" data-scheme="confirm">Confirm this scheme</button><button class="btn" data-scheme="still">We are still on this topic</button></div>' +
         (moves ? '<details><summary>Move a topic to another week</summary>' + moves + '</details>' : '') : '') + '</details>';
+  }
+
+  // The scheme as a PDF: letterhead, then each week with its topic and subtopic (exam and revision weeks shown).
+  var jsPdfTool = null;
+  function schemePdf(p, btn) {
+    var label = btn.textContent; btn.disabled = true; btn.textContent = 'Making the PDF…';
+    jsPdfTool = jsPdfTool || new Promise(function (ok, bad) {
+      if (window.jspdf) return ok();
+      var s = document.createElement('script'); s.src = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js'; s.onload = function () { ok(); }; s.onerror = function () { jsPdfTool = null; bad(new Error('load')); };
+      document.head.appendChild(s);
+    });
+    var crest = new Promise(function (ok) {
+      var im = new Image(); im.onload = function () { try { var c = document.createElement('canvas'); c.width = im.naturalWidth; c.height = im.naturalHeight; c.getContext('2d').drawImage(im, 0, 0); ok(c.toDataURL('image/jpeg', 0.85)); } catch (e) { ok(null); } };
+      im.onerror = function () { ok(null); }; im.src = '../crest/' + encodeURIComponent(D.schoolId || '') + '.jpg';
+    });
+    Promise.all([jsPdfTool, crest]).then(function (r) {
+      var sc = p.scheme; var lh = D.letterhead || {}; var img = r[1];
+      var doc = new window.jspdf.jsPDF({ unit: 'mm', format: 'a4' }); var W = 210, L = 14, y = 14;
+      if (img) doc.addImage(img, 'JPEG', L, y - 3, 15, 15);
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(13); doc.text(String(lh.name || D.school || '').toUpperCase(), W / 2, y + 2, { align: 'center' });
+      var line = [lh.box, (lh.phones || []).join(', '), lh.email].filter(Boolean).join(' · ');
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); if (line) doc.text(line, W / 2, y + 7, { align: 'center' });
+      var year = (sc.weeks[0] && sc.weeks[0].week.slice(0, 4)) || '';
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(11.5); doc.text('Scheme of work ' + year + ' · ' + p.subject + ' · ' + p.cls, W / 2, y + 14, { align: 'center' });
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.setTextColor(100);
+      doc.text((D.teacher ? 'Teacher: ' + D.teacher + ' · ' : '') + (sc.status === 'confirmed' ? 'Confirmed' + (sc.confirmedBy ? ' by ' + sc.confirmedBy : '') : 'Draft, not confirmed') + (p.book ? ' · Book: ' + p.book : ''), W / 2, y + 19, { align: 'center' });
+      doc.setTextColor(0); y += 25; doc.setDrawColor(200); doc.line(L, y, W - L, y); y += 5;
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(9); doc.text('Week of', L, y); doc.text('Topic', L + 28, y); doc.text('Subtopic', L + 105, y); y += 2; doc.line(L, y, W - L, y); y += 5;
+      sc.weeks.forEach(function (w) {
+        var topic = w.kind === 'exam' ? 'Exams' : w.kind === 'revision' ? 'Revision' : (w.title || '-');
+        var sub = w.kind === 'teach' && w.sub && w.sub !== w.title ? w.sub : '';
+        var a = doc.splitTextToSize(topic, 74), b = doc.splitTextToSize(sub, 76); var h = Math.max(a.length, b.length || 1) * 4.2 + 1.2;
+        if (y + h > 285) { doc.addPage(); y = 16; }
+        doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.text(weekName(w.week), L, y);
+        doc.setFont('helvetica', w.kind === 'teach' ? 'normal' : 'bold'); doc.text(a, L + 28, y);
+        doc.setFont('helvetica', 'normal'); doc.setTextColor(80); if (b.length) doc.text(b, L + 105, y); doc.setTextColor(0);
+        y += h;
+      });
+      doc.save('Scheme-' + String(p.cls).replace(/\s+/g, '') + '-' + String(p.subject).replace(/\s+/g, '') + '-' + year + '.pdf');
+      btn.disabled = false; btn.textContent = label;
+    }).catch(function () { btn.disabled = false; btn.textContent = label; toast('The PDF could not be made. Try again.', true); });
   }
 
   function after(r, ok) {
@@ -339,6 +383,9 @@
           api('POST', '/kazi/t/scheme', { k: K, paperId: p, action: 'move', unit: +s.dataset.mv, week: s.value }).then(function (r) { after(r, 'Topic moved.'); });
         };
       });
+    });
+    app.querySelectorAll('button[data-schpdf]').forEach(function (b) {
+      b.onclick = function () { var p = (D.papers || []).filter(function (x) { return x.id === b.dataset.schpdf; })[0]; if (p) schemePdf(p, b); };
     });
     app.querySelectorAll('button[data-mark]').forEach(function (b) {
       b.onclick = function () {

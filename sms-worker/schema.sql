@@ -803,3 +803,11 @@ CREATE TABLE IF NOT EXISTS kazi_schemes (
 ALTER TABLE kazi_books ADD COLUMN kind TEXT;
 ALTER TABLE kazi_books ADD COLUMN kind_at INTEGER;
 ALTER TABLE kazi_books ADD COLUMN kind_by TEXT;
+CREATE TABLE IF NOT EXISTS kazi_book_notes (
+  school_id  TEXT NOT NULL,
+  bank_id    TEXT NOT NULL,
+  topic_id   TEXT NOT NULL,
+  body       TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (school_id, bank_id, topic_id)
+);

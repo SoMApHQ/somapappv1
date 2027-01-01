@@ -51,6 +51,7 @@ import { decideJob, listJobs, runRatiba, saveSettings as saveRatibaSettings } fr
 import { auditRefs, listSnapshots, assignReceipt, cleanupStatement, createStatementLinks, getReceipt, getStatement, noteStatement, pendingSubmissions, refStatus, reserveRef, runStatement, saveSnapshots, submissionDecided, submissionsQueued, submitPayment } from './statement.js';
 import { kaziNew, kaziNewOptions } from './kazinew.js';
 import { calendarGet, calendarSave } from './schoolcal.js';
+import { schemesAdmin, schemesSend } from './schemesend.js';
 import { decideTeacher, editTeacher, getFamily, getPicture, getTeacher, kaziAdmin, kaziOfficeLink, kaziPumpStaff, kaziSend, kaziRetry, kaziFamilyLink, kaziSchoolSettings, kaziSettings, kaziStudent, kaziTest, markTeacher, runKazi, saveFamily, sendFamily } from './kazi.js';
 import { academicLinks, academicPath, academicSend, academicStaff, logPress } from './academic.js';
 import { maendeleoAdmin, maendeleoChild, maendeleoSettings, teacherPupil } from './maendeleo.js';
@@ -230,6 +231,8 @@ export async function handle(request, env, ctx) {
   if (method === 'GET' && path === '/kazi/new') return json(await kaziNewOptions(env, staff));
   if (method === 'GET' && path === '/kazi/calendar') return json(await calendarGet(env, staff, url));
   if (method === 'POST' && path === '/kazi/calendar') return json(await calendarSave(env, staff, body));
+  if (method === 'GET' && path === '/kazi/schemes') return json(await schemesAdmin(env, staff, fb));
+  if (method === 'POST' && path === '/kazi/schemes/send') return json(await schemesSend(env, staff, body, fb));
   if (method === 'POST' && path === '/kazi/new') return json(await kaziNew(env, staff, body));
   if (method === 'POST' && path === '/kazi/school-settings') { const a = body && body.settings && body.settings.auto; const r = await kaziSchoolSettings(env, staff, body); return a ? pressed(staff, 'Tuma kwa wazazi kwa yenyewe: ' + (r.school.auto.on ? 'ON saa ' + r.school.auto.hour : 'OFF'), r) : json(r); }
   if (method === 'POST' && path === '/kazi/send') return pressed(staff, (body.who === 'teachers' ? 'Tuma kwa walimu' : 'Tuma kwa wazazi') + ' · ' + String(body.round || ''), await kaziSend(env, staff, body, fb));
