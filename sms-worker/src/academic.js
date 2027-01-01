@@ -18,7 +18,7 @@ const prefixOf = (schoolId) => (schoolId === 'socrates-school' ? '' : `schools/$
 // The academic teacher may use the Kazi card and the follow-up card; never the book files, the reader switch,
 // the kind of a book, or a family's link (those stay with the school admin).
 const ALLOWED = [
-  /^\/kazi\/(admin|settings|send|pump|retry|test|student|office-link)$/,
+  /^\/kazi\/(admin|settings|school-settings|send|pump|retry|test|student|office-link)$/,
   /^\/kazi\/banks(\/(send|open|settings))?$/, /^\/kazi\/books$/, /^\/kazi\/maendeleo(\/(child|settings))?$/,
 ];
 export const academicPath = (method, path) => ALLOWED.some((re) => re.test(path));
