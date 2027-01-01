@@ -547,11 +547,13 @@ async function allBanks(db, schoolId) {
 }
 const bankReleasable = (b) => b.status === 'approved' || (b.status !== 'returned' && (Number(b.no_answer) === 1 || JSON.parse(b.teacher_ids || '[]').length === 0));
 
+const TEACHERS_READ = new Map();
 export async function banksAdmin(env, staff, url, fb) {
   _k.assertAdmin(staff);
   const db = env.DB; const schoolId = staff.schoolId; const now = _k.nowOf(env);
   const banks = await allBanks(db, schoolId);
-  await refreshBankTeachers(env, fb, schoolId, banks, now).catch(() => null);
+  // Teachers are read again from Firebase at most every 5 minutes for this list (sending always reads them again).
+  if (!(TEACHERS_READ.get(schoolId) > now - 5 * 60 * 1000)) { await refreshBankTeachers(env, fb, schoolId, banks, now).catch(() => null); TEACHERS_READ.set(schoolId, now); }
   const st = fb ? await refreshOpening(env, fb, schoolId, now, false) : await settingsRow(db, schoolId);
   const [counts, prac, sigs, outbox] = await Promise.all([
     db.prepare('SELECT bank_id, topic, removed, SUM(pending) AS pending, COUNT(*) AS n FROM kazi_bank_questions WHERE school_id = ?1 AND gone = 0 GROUP BY bank_id, topic, removed').bind(schoolId).all().then((r) => r.results || []),
@@ -559,10 +561,15 @@ export async function banksAdmin(env, staff, url, fb) {
     openPaperSigs(db, schoolId, now),
     db.prepare('SELECT status, COUNT(*) AS n FROM kazi_outbox WHERE school_id = ?1 AND round = ?2 GROUP BY status').bind(schoolId, BANK_ROUND).all().then((r) => r.results || []),
   ]);
-  const rows = banks.length ? await questionRows(db, schoolId, banks.map((b) => b.id)) : [];
+  // Only the banks whose class and subject have homework open now are read question by question (to count what is hidden);
+  // every other count comes from the grouped count above. 40 books and 50,000 questions stay fast.
+  const hit = banks.filter((b) => blockedBy(b, sigs).length).map((b) => b.id);
+  const rows = hit.length ? await questionRows(db, schoolId, hit) : [];
+  const topicCounts = new Map();
+  for (const c of counts) if (!Number(c.removed)) { const m = topicCounts.get(c.bank_id) || {}; m[c.topic] = (m[c.topic] || 0) + Number(c.n); topicCounts.set(c.bank_id, m); }
   const yr = eatYear(now); const weeks = fb ? await calendarWeeks(env, fb, schoolId, yr, now) : await cachedWeeks(db, schoolId, yr);
   const schemes = new Map();
-  for (const b of banks) { const sc = await schemeOf(env, schoolId, yr, b, weeks, await bankCounts(db, schoolId, b.id)); const v = schemeView(sc, weeks, new Map(), dayOf(now)); schemes.set(b.id, { status: v.status, by: v.confirmedBy, clashes: v.clashes, now: (v.weeks.find((w) => w.now) || {}).title || null }); }
+  for (const b of banks) { const sc = await schemeOf(env, schoolId, yr, b, weeks, topicCounts.get(b.id) || {}); const v = schemeView(sc, weeks, new Map(), dayOf(now)); schemes.set(b.id, { status: v.status, by: v.confirmedBy, clashes: v.clashes, now: (v.weeks.find((w) => w.now) || {}).title || null }); }
   const teachersReady = new Map();
   for (const b of banks) if (b.status === 'draft' && !isTestBank(b.id)) for (const t of JSON.parse(b.teacher_ids || '[]')) if (t.phone) teachersReady.set(t.id, t);
   const y = eatYear(now);
@@ -572,13 +579,13 @@ export async function banksAdmin(env, staff, url, fb) {
     example: bankTeacherText(schoolId, 'Rehema', 'XXXXXXXXXXXXXX', false),
     banks: banks.map((b) => {
       const mine = counts.filter((c) => c.bank_id === b.id);
-      const live = usable(rows, b, sigs).length;
+      const inHw = hit.includes(b.id) ? Math.max(0, rows.filter((r) => r.bank_id === b.id).length - usable(rows, b, sigs).length) : 0;
       const p = prac.find((x) => x.bank_id === b.id) || {};
       const teachers = JSON.parse(b.teacher_ids || '[]');
       return { id: b.id, cls: b.cls, subject: b.subject, status: b.status, scheme: schemes.get(b.id), archived: Number(b.archived) === 1, newQuestions: mine.reduce((t, c) => t + Number(c.pending || 0), 0), topics: JSON.parse(b.topics || '[]').length,
         questions: mine.filter((c) => !Number(c.removed)).reduce((t, c) => t + Number(c.n), 0), removed: mine.filter((c) => Number(c.removed)).reduce((t, c) => t + Number(c.n), 0),
         // Questions hidden now because they are in homework that is still open (they come back when it closes).
-        inHomework: Math.max(0, rows.filter((r) => r.bank_id === b.id).length - live),
+        inHomework: inHw,
         teachers: teachers.map((t) => ({ name: t.name, phone: _k.maskPhone(t.phone) })), byAcademic: teachers.some((t) => t.academic), noTeacher: !teachers.length,
         teacherSmsAt: b.teacher_sms_at, reminderAt: b.reminder_at, noAnswer: Number(b.no_answer) === 1, decidedAt: b.decided_at, returnReason: b.return_reason || null,
         released: Boolean(b.released_at), releasedBy: b.released_by || null, releasable: bankReleasable(b) && !b.released_at,
