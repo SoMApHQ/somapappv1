@@ -12,6 +12,7 @@
 // Safety (every send): daily cap per send, school daily limit, the WHOLE send's SMS checked and reserved from the
 // wallet before the first one (too low = nothing sent + SMS with the shortfall), summary SMS after each send.
 import core from '../../shared/sms_core.js';
+import { dropFailedTwice } from './failguard.js';
 import adaCore from '../../shared/ada_core.js';
 import stCore from '../../shared/statement_core.js';
 import planChoice from '../../shared/plan_choice.js';
@@ -286,7 +287,7 @@ async function sendChunk(env, job, campaign, chunkIndex) {
       const seen = new Set((recent.results || []).map((r) => `${r.msisdn}|${r.text_hash}`));
       const kept = [];
       for (const a of accepted) { a.hash = await sha256Hex(a.text); if (seen.has(`${a.msisdn}|${a.hash}`)) rejected.push({ index: a.index, phone: a.msisdn, reason: 'DUPLICATE_24H', ref: a.ref }); else kept.push(a); }
-      accepted = kept;
+      accepted = await dropFailedTwice(db, job.school_id, kept, rejected);
     }
     const reserved = accepted.reduce((a, x) => a + x.parts, 0);
     if (planned > reserved) await credit(db, { schoolId: job.school_id, bucket: campaign.bucket, units: planned - reserved, kind: 'refund', ref: `${campaign.id}#${chunkIndex}`, note: `${rejected.length} rejected before sending`, actor: 'auto:ratiba' });

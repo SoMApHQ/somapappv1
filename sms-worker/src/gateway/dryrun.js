@@ -18,6 +18,8 @@ export function createDryRunGateway() {
     },
     async balance() { return { ok: true, data: { balance: null, note: 'dry-run' } }; },
     async senderIds() { return { ok: true, data: [] }; },
+    async listMessages() { return { ok: true, data: [], meta: { last_page: 1 } }; },
+    async undeliverable() { return { ok: true, data: { undeliverable: [] } }; },
     async message(uid) { return { ok: true, data: { uid, status: 'dryrun' } }; },
   };
 }

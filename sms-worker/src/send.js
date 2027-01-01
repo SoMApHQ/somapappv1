@@ -11,6 +11,7 @@
 //      send twice);
 //   5. writes all results in one batch and refunds whatever was not used.
 import core from '../../shared/sms_core.js';
+import { dropFailedTwice } from './failguard.js';
 import { HttpError } from './http.js';
 import { bucketForMode, credit, debit, getBalance, getConfig, getSchoolSettings, getSender } from './db.js';
 import { gatewayForKey, gatewayForMode } from './gateway/index.js';
@@ -230,7 +231,7 @@ export async function sendChunk(env, staff, body) {
         else if (recentSet.has(`${a.msisdn}|${a.hash}`)) rejected.push({ index: a.index, phone: a.msisdn, reason: 'DUPLICATE_24H', ref: a.ref });
         else kept.push(a);
       }
-      accepted = kept;
+      accepted = await dropFailedTwice(db, staff.schoolId, kept, rejected);
     }
 
     reserved = accepted.reduce((s, a) => s + a.parts, 0);

@@ -102,6 +102,20 @@ export function createSwalaGateway({ apiKey, fetchImpl = fetch, timeoutMs = 2000
       return r.ok ? { ok: true, data: (r.data && r.data.data) || [] } : { ok: false, ...failure(r) };
     },
 
+    /** Every message of the account (newest first), 100 a page: status, failure reason, times. Read only. */
+    async listMessages({ from, to, page = 1, perPage = 100 } = {}) {
+      const q = new URLSearchParams({ per_page: String(perPage), page: String(page), channel: 'api' });
+      if (from) q.set('from', from); if (to) q.set('to', to);
+      const r = await call('GET', `/v1/sms/messages?${q}`);
+      return r.ok ? { ok: true, data: Array.isArray(r.data && r.data.data) ? r.data.data : [], meta: (r.data && r.data.meta) || {} } : { ok: false, ...failure(r) };
+    },
+
+    /** The numbers carriers report as undeliverable (80%+ of recent messages not delivered, the last one included). Read only. */
+    async undeliverable(numbers) {
+      const r = await call('POST', '/v1/sms/numbers/undeliverable', { numbers });
+      return r.ok ? { ok: true, data: (r.data && r.data.data) || {} } : { ok: false, ...failure(r) };
+    },
+
     async message(uid) {
       const r = await call('GET', `/v1/sms/messages/${encodeURIComponent(uid)}`);
       return r.ok ? { ok: true, data: (r.data && r.data.data) || r.data } : { ok: false, ...failure(r) };

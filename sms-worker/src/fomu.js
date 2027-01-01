@@ -26,6 +26,7 @@ import fomu from '../../shared/fomu_core.js';
 import { SOCRATES_ID, bearerToken, resolveStaff, verifyIdToken } from './auth.js';
 import { bucketForMode, credit, debit, getBalance, getConfig, getSchoolSettings } from './db.js';
 import { HttpError, json, readJson } from './http.js';
+import { FAILED_TWICE, failedTwice } from './failguard.js';
 import { FAIL_WINDOW_MS, MAX_FAILS_PER_WINDOW, ipHash, newKey } from './reports.js';
 import { dispatchChunk, loadChunk, prefixRuleFor, resolveSender, schoolPrefixes, unitsUsedToday, validateItems } from './send.js';
 import { normalizeRole, sha256Hex, uuidFromString } from './util.js';
@@ -224,6 +225,7 @@ export async function sendPending(env, formId, actor = 'auto:fomu') {
     // The per-phone cap stops strangers spamming a number through the public link. The office's own
     // answer (approved = the PDF link, the end result; rejected) always goes.
     if (!OFFICE_KINDS.includes(kind) && Number(sameDay?.n || 0) >= LIMITS.smsPerPhoneDay) return clear('PHONE_DAILY_CAP');
+    if ((await failedTwice(main, f.school_id, [{ msisdn: item.msisdn, hash: await sha256Hex(item.text) }])).size) return clear(FAILED_TWICE);
     if (used + 1 > settings.dailyLimit) return hold('DAILY_LIMIT');
     const ref = `${campaignId}#0`;
     const paid = await debit(main, { schoolId: f.school_id, bucket, units: item.parts, kind: 'reserve', ref, note: `Fomu ya kujiunga (${kind})`, actor });
@@ -341,6 +343,7 @@ async function sendStaffSms(env, { schoolId, msisdn, text, ref, seed, actor }) {
     const item = v.accepted[0];
     if (item.parts !== 1) return { status: 'NOT_ONE_PART' };
     if (Number(sameDay?.n || 0) >= FIN_ALERT_PER_PHONE_DAY) return { status: 'PHONE_DAILY_CAP' };
+    if ((await failedTwice(main, schoolId, [{ msisdn: item.msisdn, hash: await sha256Hex(item.text) }])).size) return { status: FAILED_TWICE };
     if (used + 1 > settings.dailyLimit) return { held: 'DAILY_LIMIT' };
     const reserveRef = `${campaignId}#0`;
     const paid = await debit(main, { schoolId, bucket, units: 1, kind: 'reserve', ref: reserveRef, note: 'Fomu ya kujiunga (Head of Finance)', actor });

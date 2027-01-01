@@ -22,6 +22,7 @@ import { bucketForMode, credit, debit, getBalance, getConfig, getSchoolSettings 
 import { MAX_CHUNK, assertCanSend, dispatchChunk, loadChunk, prefixRuleFor, resolveSender, schoolPrefixes, unitsUsedToday, validateItems } from './send.js';
 import { readVyetiSettings } from './vyeti.js';
 import { sha256Hex, uuidFromString } from './util.js';
+import { dropFailedTwice } from './failguard.js';
 
 const DAY = 24 * 3600 * 1000;
 export const MAX_BATCH_MESSAGES = 5000;
@@ -210,7 +211,7 @@ async function sendBatchChunk(env, b, campaign, chunkIndex, schoolName) {
         if (recentSet.has(`${a.msisdn}|${a.hash}`)) rejected.push({ index: a.index, phone: a.msisdn, reason: 'DUPLICATE_24H', ref: a.ref });
         else kept.push(a);
       }
-      accepted = kept;
+      accepted = await dropFailedTwice(db, b.school_id, kept, rejected);
     }
     const reserved = accepted.reduce((a, x) => a + x.parts, 0);
     // The batch reserved `planned` for these rows; give back what was rejected here.

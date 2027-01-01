@@ -50,6 +50,8 @@ import { handleFomu, runFomu } from './fomu.js';
 import { decideJob, listJobs, runRatiba, saveSettings as saveRatibaSettings } from './ratiba.js';
 import { auditRefs, listSnapshots, assignReceipt, cleanupStatement, createStatementLinks, getReceipt, getStatement, noteStatement, pendingSubmissions, refStatus, reserveRef, runStatement, saveSnapshots, submissionDecided, submissionsQueued, submitPayment } from './statement.js';
 import { kaziNew, kaziNewOptions } from './kazinew.js';
+import { readerSmsAudit, smsAuditView } from './smsaudit.js';
+import { kaziRemind, kaziUnopened } from './unopened.js';
 import { calendarGet, calendarSave } from './schoolcal.js';
 import { schemesAdmin, schemesSend } from './schemesend.js';
 import { notesPicture, schemeFill, schemeFillWorker } from './schemefill.js';
@@ -172,6 +174,7 @@ export async function handle(request, env, ctx) {
   if (method === 'POST' && path === '/kazi/reader/run') return readerRun(request, env, await readJson(request));
   if (method === 'POST' && path === '/kazi/reader/twin') return readerTwin(request, env, await readJson(request));
   if (method === 'POST' && path === '/kazi/reader/notes') return readerNotes(request, env, await readJson(request, 8 * 1024 * 1024));
+  if (method === 'POST' && path === '/kazi/reader/smsaudit') return json(await readerSmsAudit(request, env, await readJson(request))); // asks SwalaSMS only; sends nothing
   if (method === 'POST' && path === '/kazi/reader/load') return readerLoad(request, env, await readJson(request, 8 * 1024 * 1024));
   // The one word beside each book on the upload page (public: book ids and a word, nothing else).
   if (method === 'GET' && path === '/kazi/bookwords') return bookWords(env);
@@ -232,6 +235,9 @@ export async function handle(request, env, ctx) {
   }
   // Kazi ya likizo card (school admin or HQ; checked inside).
   if (method === 'GET' && path === '/kazi/admin') return json(await kaziAdmin(env, staff, url, fb));
+  if (method === 'GET' && path === '/kazi/unopened') return json(await kaziUnopened(env, staff, url));
+  if (method === 'POST' && path === '/kazi/unopened/remind') return pressed(staff, 'Tuma kumbusho · ' + String(body.round || ''), await kaziRemind(env, staff, body));
+  if (method === 'GET' && path === '/sms/audit') return json(await smsAuditView(env, staff));
   if (method === 'POST' && path === '/kazi/settings') return json(await kaziSettings(env, staff, body));
   if (method === 'GET' && path === '/kazi/new') return json(await kaziNewOptions(env, staff));
   if (method === 'GET' && path === '/kazi/calendar') return json(await calendarGet(env, staff, url));

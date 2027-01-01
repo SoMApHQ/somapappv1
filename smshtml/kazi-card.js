@@ -72,7 +72,7 @@
 
   function render() {
     const el = document.getElementById('kaziCard'); if (!el) return;
-    if (!data || !data.round) { el.innerHTML = '<h2><i class="fas fa-book-open" style="color:#1d4291"></i> Kazi ya likizo</h2><div class="muted">Hakuna kazi zilizopakiwa bado.</div><div id="kzBanks"></div><div id="kzNew"></div><div id="kzSch"></div><div id="kzShow"></div><div id="kzAcad"></div><div id="kzSchool"></div><div class="kz-bad" id="kzErr" hidden></div>'; paintBanks(); paintAcademic(); return; }
+    if (!data || !data.round) { el.innerHTML = '<h2><i class="fas fa-book-open" style="color:#1d4291"></i> Kazi ya likizo</h2><div class="muted">Hakuna kazi zilizopakiwa bado.</div><div id="kzBanks"></div><div id="kzNew"></div><div id="kzSch"></div><div id="kzOnyesho"></div><div id="kzReach"></div><div id="kzAcad"></div><div id="kzSchool"></div><div class="kz-bad" id="kzErr" hidden></div>'; paintBanks(); paintAcademic(); return; }
     const d = data; const st = d.settings;
     const real = d.papers.filter((p) => !p.test);
     const ready = real.filter((p) => p.status === 'approved' || p.released || p.noAnswer || p.noTeacher).length;
@@ -110,7 +110,7 @@ ${d.papers.map((p) => { const s = p.noAnswer && p.status === 'waiting' ? ['Mwali
 ${(d.failed || []).length ? `<div class="kz-bad"><b>SMS ${d.failed.length} zimeshindwa kutumwa.</b> <button class="kz-btn sm" data-act="retry" type="button">Jaribu tena hizi tu</button>
   <details data-keep="failed"${keepOpen.has('failed') ? ' open' : ''}><summary>Onyesha namba</summary><div class="kz-wrap"><table class="kz-tbl"><thead><tr><th>Simu</th><th>Kwa</th><th>Sababu</th></tr></thead><tbody>${d.failed.map((f) => `<tr><td>${esc(f.phone)}</td><td>${f.kind === 'family' ? 'Mzazi' : 'Mwalimu'}</td><td>${esc(f.why || 'haijulikani')}${f.retry ? ` <span class="muted">(jaribio ${f.retry + 1})</span>` : ''}</td></tr>`).join('')}</tbody></table></div></details></div>` : ''}
 <div id="kzBanks"></div>
-<div id="kzNew"></div><div id="kzSch"></div><div id="kzShow"></div><div id="kzAcad"></div><div id="kzSchool"></div>
+<div id="kzNew"></div><div id="kzSch"></div><div id="kzOnyesho"></div><div id="kzReach"></div><div id="kzAcad"></div><div id="kzSchool"></div>
 ${d.viewer && d.viewer.academic ? '' : `<details><summary>Kiungo cha familia (tafuta mtoto au namba)</summary><div class="muted">Kiungo cha familia kinadumu mwaka mzima, kwa kazi zote. Tafuta kwa jina la mtoto au namba ya simu. Mzazi akibadilisha namba: hamishia kiungo kwenye namba mpya; kiungo cha zamani kinafungwa, historia ya mtoto inabaki.</div>
   <div class="kz-btns"><input id="kzFamOld" placeholder="Jina la mtoto au namba ya simu" style="max-width:260px"><button class="kz-btn" data-act="famfind" type="button">Tafuta</button>
   <button class="kz-btn" data-act="famnophone" type="button">Watoto wasio na namba</button></div>
@@ -153,7 +153,7 @@ ${d.viewer && d.viewer.academic ? '' : `<details><summary>Kiungo cha familia (ta
     box.innerHTML = html;
     box.querySelectorAll('details[data-keep]').forEach((x) => x.addEventListener('toggle', () => { if (x.open) keepOpen.add(x.dataset.keep); else keepOpen.delete(x.dataset.keep); }));
     paintSchool();
-    paintNew(); paintSch(); paintShow();
+    paintNew(); paintSch(); paintShow(); paintReach();
   }
   // ---------------------------------------------------------------- the school's own settings (A7)
   const KIND_SW = { holiday: 'Likizo', weekend: 'Wikendi', homework: 'Kazi ya nyumbani', practice: 'Zoezi', cat: 'CAT', exam: 'Mtihani' };
@@ -216,7 +216,7 @@ ${d.viewer && d.viewer.academic ? '' : `<details><summary>Kiungo cha familia (ta
     ctx.svc.show(ctx.schoolId, shBank, shDate).then((r) => { sh = r; paintShow(); }).catch((e) => { sh = { error: (e && e.message) || String(e) }; paintShow(); });
   }
   function paintShow() {
-    const box = document.getElementById('kzShow'); if (!box) return;
+    const box = document.getElementById('kzOnyesho'); if (!box) return;
     const open = keepOpen.has('show');
     if (open && !shAsked && typeof ctx.svc.show === 'function') loadShow();
     const KW = { exam: 'mitihani', holiday: 'likizo', break: 'mapumziko', revision: 'marudio' };
@@ -255,6 +255,78 @@ ${d.viewer && d.viewer.academic ? '' : `<details><summary>Kiungo cha familia (ta
       try { shSent = await ctx.svc.showTest(ctx.schoolId, ids, shDate || sh.day); say('Jaribio limetumwa kwa ' + shSent.phone + ' tu.'); } catch (e) { showErr((e && e.message) || 'Haikuwezekana.'); }
       tb.disabled = false; paintShow();
     };
+  }
+
+  // ---------------------------------------------------------------- Why some parents never get our SMS (director, 1 Jan 2027)
+  // 1. What SwalaSMS said about the last 30 days (counts only, asked by the audit; nothing is sent), with 5 SwalaSMS ids of
+  //    each failing network to copy. 2. "Hawajafungua na hatujui kama SMS imefika": copy the link, "Nimempigia", and one
+  //    "Tuma kumbusho" that only the director presses (never to a phone whose SMS failed twice).
+  let au = null; let auAsked = false; let un = null; let unAsked = '';
+  const cnt = (o) => `${num(o.delivered)} / ${num(o.failed)} / ${num(o.unknown)}`;
+  function auTable(title, obj, school) {
+    const keys = Object.keys(obj || {}).sort((a, b) => (obj[b].sms - obj[a].sms));
+    return `<h4 style="margin:10px 0 4px">${esc(title)}</h4><div class="kz-wrap"><table class="kz-tbl"><thead><tr><th></th><th>Simu</th><th>SMS: zimefika / hazikufika / hazijulikani</th>${school ? '<th>Shule nzima: zimefika / hazikufika / hazijulikani</th>' : ''}</tr></thead><tbody>${keys.map((k) => `<tr><td>${esc(k)}</td><td>${num(obj[k].phones)}</td><td>${cnt(obj[k])}</td>${school ? `<td>${school[k] ? cnt(school[k]) : '—'}</td>` : ''}</tr>`).join('')}</tbody></table></div>`;
+  }
+  function paintReach() {
+    const box = document.getElementById('kzReach'); if (!box) return;
+    if (data && data.viewer && data.viewer.academic) { box.innerHTML = ''; return; } // the director's and admin's only
+    const openA = keepOpen.has('audit'); const openU = keepOpen.has('unopened');
+    if (openA && !auAsked && typeof ctx.svc.smsAudit === 'function') { auAsked = true; ctx.svc.smsAudit(ctx.schoolId).then((r) => { au = r; paintReach(); }).catch((e) => { au = { error: (e && e.message) || String(e) }; paintReach(); }); }
+    if (openU && round && unAsked !== round && typeof ctx.svc.kaziUnopened === 'function') { unAsked = round; un = null; ctx.svc.kaziUnopened(ctx.schoolId, round).then((r) => { un = r; paintReach(); }).catch((e) => { un = { error: (e && e.message) || String(e) }; paintReach(); }); }
+    let a = '';
+    if (openA) {
+      const S = au && au.summary;
+      if (!au) a = '<div class="muted">Inapakia…</div>';
+      else if (au.error) a = `<div class="kz-bad">${esc(au.error)}</div>`;
+      else if (!S) a = '<div class="muted">Bado haijaangaliwa.</div>';
+      else {
+        const P = S.phones;
+        a = `<div class="muted">Siku ${S.days} hadi ${esc(when(S.at))}. Simu za familia ambazo SMS ya kazi (${esc(S.round || '')}) haijulikani kama ilifika: <b>${num(P.total)}</b> (hazikufika mara mbili ${num(P.failed2)}, hazikufika ${num(P.failed)}, hazijulikani ${num(P.unknown)}). SwalaSMS imejibu kuhusu SMS ${num(S.asked)} kati ya ${num(S.total)}. Hakuna SMS iliyotumwa.</div>
+  <div>Hazijapata SMS yoyote ya shule kwa siku ${S.days}: <b>${num(P.neverAny)}</b> · zimepata nyingine: <b>${num(P.gotOthers)}</b>${P.undeliverableChecked ? ` · SwalaSMS inasema haziwezi kufikiwa: <b>${num(P.undeliverable)}</b> kati ya ${num(P.undeliverableChecked)}` : ''}</div>
+  <h4 style="margin:10px 0 4px">Kwa mtandao (simu)</h4><div class="kz-wrap"><table class="kz-tbl"><thead><tr><th>Mtandao</th><th>Simu</th><th>Hazijapata yoyote</th><th>Zimepata nyingine</th><th>Haziwezi kufikiwa</th></tr></thead><tbody>${Object.keys(S.byNetwork).sort((x, y) => S.byNetwork[y].phones - S.byNetwork[x].phones).map((k) => { const n = S.byNetwork[k]; return `<tr><td>${esc(k)}</td><td>${num(n.phones)}</td><td>${num(n.neverAny)}</td><td>${num(n.gotOthers)}</td><td>${num(n.undeliverable)}</td></tr>`; }).join('')}</tbody></table></div>
+  ${auTable('SMS kwa mtandao', S.sms.network, S.school.network)}${auTable('Na kiungo / bila kiungo', S.sms.link, S.school.link)}${auTable('Jina la mtumaji', S.sms.sender, S.school.sender)}
+  <h4 style="margin:10px 0 4px">Namba za SMS (SwalaSMS) za kuwapa SwalaSMS</h4>${Object.keys(S.ids).length ? Object.keys(S.ids).map((k) => `<div style="margin:4px 0"><b>${esc(k)}</b> <button class="kz-btn" type="button" data-act="copyids" data-v="${esc(S.ids[k].map((x) => x.id).join('\n'))}">Nakili zote 5</button><div class="muted" style="font-family:monospace;font-size:12px">${S.ids[k].map((x) => `<div>${esc(x.id)} <span>(${esc(when(x.at))})</span> <button class="kz-btn" type="button" data-act="copyids" data-v="${esc(x.id)}" style="padding:1px 6px">Nakili</button></div>`).join('')}</div></div>`).join('') : '<div class="muted">Hakuna SMS iliyoshindwa yenye namba ya SwalaSMS.</div>'}`;
+      }
+    }
+    let u = '';
+    if (openU) {
+      if (!round) u = '<div class="muted">Chagua kundi la kazi.</div>';
+      else if (!un) u = '<div class="muted">Inapakia…</div>';
+      else if (un.error) u = `<div class="kz-bad">${esc(un.error)}</div>`;
+      else {
+        const acad = data && data.viewer && data.viewer.academic;
+        u = `<div class="muted">Familia ambazo hazijafungua kiungo cha kazi, na SMS yao haijulikani kama ilifika. "Tuma kumbusho" haliendi kwa simu ambayo SMS ilishindwa mara mbili, wala mara mbili kwa siku moja.</div>
+  ${acad ? '' : `<div class="kz-btns"><button class="kz-btn main" type="button" data-act="uremind"${un.canRemind ? '' : ' disabled'}>Tuma kumbusho (${num(un.canRemind)})</button></div>`}
+  <div class="kz-wrap" style="max-height:420px;overflow:auto"><table class="kz-tbl"><thead><tr><th>Mtoto</th><th>Simu</th><th>SMS</th><th></th></tr></thead><tbody>${un.rows.map((r) => `<tr><td>${r.children.map((c) => esc(c.name) + ' <span class="muted">' + esc(c.cls) + '</span>').join('<br>')}</td><td>${esc(r.phone)}</td><td>${esc(r.word)}${r.why ? ' <span class="muted">(' + esc(r.why) + ')</span>' : ''}${r.remindedAt ? '<br><span class="muted">Kumbusho: ' + esc(when(r.remindedAt)) + '</span>' : ''}</td><td style="white-space:nowrap"><button class="kz-btn" type="button" data-act="ucopy" data-v="${esc(r.url)}">Nakili kiungo</button> ${r.called ? `<span class="muted">Umempigia ${esc(when(r.called.at))}</span>` : `<button class="kz-btn" type="button" data-act="ucall" data-m="${esc(r.msisdn)}">Nimempigia</button>`}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">Hakuna.</td></tr>'}</tbody></table></div>`;
+      }
+    }
+    box.innerHTML = `<details data-keep="audit"${openA ? ' open' : ''}><summary>Kwa nini SMS hazifiki (siku 30, hesabu tu)</summary>${a}</details>
+  <details data-keep="unopened"${openU ? ' open' : ''}><summary>Hawajafungua na hatujui kama SMS imefika${un && un.rows ? ' (' + num(un.rows.length) + ')' : ''}</summary>${u}</details>`;
+    box.querySelectorAll('details').forEach((d) => d.addEventListener('toggle', (e) => { const k = e.target.dataset.keep; if (e.target.open) keepOpen.add(k); else keepOpen.delete(k); if (e.target.open && ((k === 'audit' && !auAsked) || (k === 'unopened' && unAsked !== round))) paintReach(); }));
+  }
+  async function reachAct(act, b) {
+    if (act === 'copyids' || act === 'ucopy') {
+      let ok = false; try { await navigator.clipboard.writeText(b.dataset.v); ok = true; } catch (_) {}
+      if (ok) say(act === 'ucopy' ? 'Kiungo kimenakiliwa.' : 'Namba zimenakiliwa.'); else showErr('Haikunakili: nakili mwenyewe: ' + b.dataset.v);
+      return;
+    }
+    if (act === 'ucall') {
+      b.disabled = true;
+      try { await ctx.svc.markCalled(ctx.schoolId, b.dataset.m, null); say('Imehifadhiwa: umempigia.'); unAsked = ''; paintReach(); } catch (e) { b.disabled = false; showErr((e && e.message) || 'Haikuwezekana.'); }
+      return;
+    }
+    if (act === 'uremind') {
+      const n = un ? un.canRemind : 0;
+      const ex = un && un.rows[0];
+      if (!(await confirmBox('Tuma kumbusho', `<p>Kumbusho <b>${num(n)}</b> (SMS moja kila familia) kwa familia ambazo hazijafungua kiungo. Simu ambazo SMS ilishindwa mara mbili hazitumiwi. Salio: <b>${num(data && data.balance)}</b> SMS.</p>${ex ? '<p class="muted">Inaanza na: "Kumbusho. ... bado haijafunguliwa. Fungua hapa: (kiungo cha familia)"</p>' : ''}`, 'Tuma kumbusho'))) return;
+      b.disabled = true;
+      try {
+        const r = await ctx.svc.kaziRemind(ctx.schoolId, round);
+        say(`Kumbusho ${num(r.queued)} zimepangwa${r.failedTwice ? ', ' + num(r.failedTwice) + ' hazitumwi (zilishindwa mara mbili)' : ''}${r.today ? ', ' + num(r.today) + ' zilishapata leo' : ''}.`);
+        if (r.queued) await pumpAll();
+      } catch (e) { showErr((e && e.message) || 'Haikuwezekana.'); }
+      b.disabled = false; unAsked = ''; paintReach();
+    }
   }
 
   // ---------------------------------------------------------------- "Kazi mpya" (A8): homework on any day
@@ -470,7 +542,7 @@ ${books.missing && books.missing.length ? `<div class="kz-set"><b>Masomo yasiyo 
   function showErr(msg) { const e = document.getElementById('kzErr'); if (e) { e.className = 'kz-bad'; e.hidden = !msg; e.textContent = msg || ''; } if (msg) nearMsg(msg, 'kz-bad'); }
 
   // Beside every button: "Subiri, inatuma..." while it works, then its result or its error (stays when the card is drawn again).
-  const NOWAIT = /^(reload|look|sample|blook|breload)$/;
+  const NOWAIT = /^(reload|look|sample|blook|breload|copyids|ucopy)$/;
   let near = null; // { key, text, cls, working, saw, msg }
   const keyOf = (b) => (b.dataset && b.dataset.act ? 'a:' + b.dataset.act + '|' + (b.dataset.id || '') : b.id ? 'i:' + b.id : null);
   function nearBtn(key) { const root = document.getElementById('kaziCard'); return root && key ? Array.from(root.querySelectorAll('button')).find((x) => keyOf(x) === key) || null : null; }
@@ -682,6 +754,7 @@ ${books.missing && books.missing.length ? `<div class="kz-set"><b>Masomo yasiyo 
     if (act === 'sample') return openOffice(b.dataset.id, 'pdf');
     if (act === 'review') return reviewLink(b);
     if (/^fam/.test(act)) return famAct(act, b);
+    if (/^(copyids|ucopy|ucall|uremind)$/.test(act)) return reachAct(act, b);
     if (act === 'acadtest' || act === 'acadsend') return acadAct(act, b);
     if (act === 'schoolsave' || act === 'schooladd') return schoolAct(act, b);
     if (act === 'newmake') return newAct(b);
