@@ -924,6 +924,7 @@
 
     <script src="js/finance_dedupe.js"></script>
     <script src="shared/finance_math.js"></script>
+    <script src="shared/finance_kpi_bridge.js?v=20270101a"></script>
     <script src="js/school-logo.js"></script>
     <script>
       document.addEventListener("DOMContentLoaded", () => {
@@ -3166,9 +3167,18 @@
         const paymentsPromise = window.SomapFinance.listRecentPayments(year, 6);
         const totalsPromise = window.SomapFinance.loadSchoolTotals(year);
 
-        totalsPromise
-          .then((schoolTotals) => renderFinanceStats(schoolTotals, year))
+        // Money as finance.html shows it (this year's fees + last year's debt): its last reading at once, a fresh one when quiet.
+        const kpiOf = (k) => ({ due: k.due, collected: k.collected, outstanding: k.outstanding, carry: k.carry, carryYear: k.carryYear, fromFinance: true });
+        const kpiNow = window.SomapFinanceKpi && window.SomapFinanceKpi.cached(year);
+        if (kpiNow) renderFinanceStats(kpiOf(kpiNow), year);
+        else totalsPromise
+          .then((schoolTotals) => renderFinanceStats({ ...schoolTotals, pending: true }, year))
           .catch((error) => logDashboardLoadError("finance stats", error));
+        if (window.SomapFinanceKpi) setTimeout(() => {
+          window.SomapFinanceKpi.refresh(year, { maxAgeMs: 10 * 60 * 1000 })
+            .then((k) => { if (String(getSelectedYear()) === String(year)) renderFinanceStats(kpiOf(k), year); })
+            .catch((error) => logDashboardLoadError("finance.html figures", error));
+        }, 3000);
 
         rosterPromise
           .then((sharedRoster) => {
@@ -3229,7 +3239,10 @@
         const due = Number(totals?.due || 0);
         const collected = Number(totals?.collected || 0);
         const outstanding = Number(totals?.outstanding || 0);
-        document.getElementById("total-due").innerHTML = formatTsh(due);
+        const carryNote = totals?.fromFinance
+          ? (Number(totals.carry) > 0 ? `<small class="block text-xs text-slate-400"> incl. ${totals.carryYear} debt: ${formatTsh(Number(totals.carry))}</small>` : '<small class="block text-xs text-slate-400">as in finance.html</small>')
+          : (totals?.pending ? '<small class="block text-xs text-slate-400">counting as finance.html…</small>' : '');
+        document.getElementById("total-due").innerHTML = formatTsh(due) + carryNote;
         document.getElementById("total-collected").innerHTML = formatTsh(
           collected
         );

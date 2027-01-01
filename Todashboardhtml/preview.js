@@ -214,12 +214,21 @@
   }
   function loadNumbers(y) {
     return when(function () { return window.SomapFinance && SomapFinance.getFinanceRoster; }).then(function () {
-      var totals = within(SomapFinance.loadSchoolTotals(y)).then(function (t) {
+      // Money as finance.html shows it (this year's fees + last year's debt, director 1 Jan 2027): its last reading at once,
+      // a fresh reading of finance.html when the page is quiet; until the first reading, the old totals marked "counting".
+      function money(t, note) {
         var pct = t.due > 0 ? Math.round((t.collected / t.due) * 1000) / 10 : null;
         setNum('collected', { money: t.collected, sub: (pct != null ? pct + '% of ' + short(t.due) + ' paid' : 'Year ' + y), pct: pct });
-        setNum('outstanding', { money: t.outstanding, sub: 'of ' + short(t.due) + ' due in ' + y });
+        setNum('outstanding', { money: t.outstanding, sub: 'of ' + short(t.due) + ' due' + note });
+      }
+      var noteOf = function (k) { return Number(k.carry) > 0 ? ' · incl. ' + short(k.carry) + ' debt from ' + k.carryYear : ' in ' + y; };
+      var K = window.SomapFinanceKpi;
+      var have = K && K.cached(y);
+      var totals = have ? Promise.resolve(money(have, noteOf(have))) : within(SomapFinance.loadSchoolTotals(y)).then(function (t) {
+        money(t, ' in ' + y + ' · counting as finance.html…');
         return t;
       }).catch(function () { setNum('collected', { err: 1 }); setNum('outstanding', { err: 1 }); });
+      if (K) setTimeout(function () { K.refresh(y, { maxAgeMs: 10 * 60 * 1000 }).then(function (k) { money(k, noteOf(k)); }).catch(function () {}); }, 3000);
       var count = rosterOf(y).then(function (list) {
         setNum('students', { text: String(list.length), sub: 'Registered for ' + y });
         needNoPhone(list);
