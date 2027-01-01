@@ -41,15 +41,18 @@ async function auditPages(env, schoolId, days, page, pages) {
     const rows = r.data.filter((m) => m && m.uid);
     out.seen += rows.length;
     if (rows.length) {
-      // Only our own messages of this school (matched by SwalaSMS's id).
-      const res = await db.prepare(`INSERT INTO sms_audit (gateway_uid, school_id, msisdn, status, raw_status, failure_reason, sender_id, queued_at, delivered_at, asked_at)
-        SELECT json_extract(v.value, '$.uid'), m.school_id, m.msisdn, json_extract(v.value, '$.st'), json_extract(v.value, '$.raw'), json_extract(v.value, '$.why'),
-               json_extract(v.value, '$.sender'), json_extract(v.value, '$.q'), json_extract(v.value, '$.d'), ?2
-        FROM json_each(?1) v JOIN messages m ON m.gateway_uid = json_extract(v.value, '$.uid') AND m.school_id = ?3
-        WHERE 1 ON CONFLICT(gateway_uid) DO UPDATE SET status = excluded.status, raw_status = excluded.raw_status, failure_reason = excluded.failure_reason,
-          delivered_at = excluded.delivered_at, asked_at = excluded.asked_at`)
-        .bind(JSON.stringify(rows.map((m) => { const raw = String(m.status || '').toLowerCase(); return { uid: String(m.uid), st: FINAL[raw] || 'unknown', raw, why: m.failure_reason ? String(m.failure_reason).slice(0, 200) : null, sender: m.sender_id || null, q: m.queued_at || null, d: m.delivered_at || null }; })), Date.now(), schoolId).run();
-      out.kept += Number(res.meta && res.meta.changes || 0);
+      // Only our own messages of this school, found by SwalaSMS's id through the index (one row each; the old join scanned
+      // the messages table for every answer: 18.9 million rows on 1 Jan 2027).
+      const { results: ours } = await db.prepare('SELECT gateway_uid, msisdn FROM messages WHERE gateway_uid IN (SELECT value FROM json_each(?1)) AND school_id = ?2')
+        .bind(JSON.stringify(rows.map((m) => String(m.uid))), schoolId).all();
+      const phoneOf = new Map((ours || []).map((m) => [m.gateway_uid, m.msisdn]));
+      const keep = rows.filter((m) => phoneOf.has(String(m.uid))).map((m) => { const raw = String(m.status || '').toLowerCase(); return { uid: String(m.uid), ph: phoneOf.get(String(m.uid)), st: FINAL[raw] || 'unknown', raw, why: m.failure_reason ? String(m.failure_reason).slice(0, 200) : null, sender: m.sender_id || null, q: m.queued_at || null, d: m.delivered_at || null }; });
+      if (keep.length) await db.prepare(`INSERT INTO sms_audit (gateway_uid, school_id, msisdn, status, raw_status, failure_reason, sender_id, queued_at, delivered_at, asked_at)
+        SELECT json_extract(value, '$.uid'), ?3, json_extract(value, '$.ph'), json_extract(value, '$.st'), json_extract(value, '$.raw'), json_extract(value, '$.why'),
+               json_extract(value, '$.sender'), json_extract(value, '$.q'), json_extract(value, '$.d'), ?2
+        FROM json_each(?1) WHERE 1 ON CONFLICT(gateway_uid) DO UPDATE SET status = excluded.status, raw_status = excluded.raw_status, failure_reason = excluded.failure_reason,
+          delivered_at = excluded.delivered_at, asked_at = excluded.asked_at`).bind(JSON.stringify(keep), Date.now(), schoolId).run();
+      out.kept += keep.length;
     }
     if (!out.lastPage || page >= out.lastPage) { out.done = true; break; }
     page++;

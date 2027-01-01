@@ -27,6 +27,7 @@ import { bucketForMode, getBalance, getConfig } from './db.js';
 import { HttpError, json } from './http.js';
 import { sendOneSms } from './one_sms.js';
 import { alreadyGot, freshText, targetOf } from './follow.js';
+import { usageToday } from './d1usage.js';
 import { FAIL_WINDOW_MS, KEY_RE, MAX_FAILS_PER_WINDOW, ipHash, newKey } from './reports.js';
 import { normalizeRole, sha256Hex } from './util.js';
 import { BANK_ROUND, bankPictureAllowed, bankTeacherView, decideBank, editBank, mergePractice, practiceForFamily, runBanks } from './practice.js';
@@ -510,6 +511,7 @@ export async function kaziAdmin(env, staff, url, fb) {
   const word = wordOf(ss, (ex && ex.kind) || 'holiday', 'sw');
   return {
     ok: true, rounds, round, year, now, night: isNight(now, ss.night), settings: st, balance, kindWord: word, school: await schoolView(db, schoolId, ss),
+    d1: await usageToday(db, env), // rows read / written today (the free plan stops D1 at 5,000,000 reads a day)
     // Who is looking (the academic teacher sees the same card) and who pressed the send buttons, when.
     viewer: staff.isAcademic ? { academic: true, name: staff.name } : { academic: false }, presses: await pressesOf(db, schoolId),
     families: { total: fam.size, sent: smsFamilies.size, toSendNow: familiesNew },

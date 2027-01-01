@@ -85,7 +85,7 @@
   <span class="kz-fact">Kazi <b>${real.length}</b></span><span class="kz-fact">Tayari kwa wazazi <b>${ready}</b></span>
   <span class="kz-fact">Familia <b>${num(d.families.sent)}</b> / ${num(d.families.total)} zimetumiwa</span>
   ${d.delivery && d.families.sent ? `<span class="kz-fact">Zimefika <b>${num(d.delivery.delivered)}</b> · hazikufika <b>${num(d.delivery.failed)}</b> · hazijajulikana ${num(d.delivery.unknown)}</span>` : ''}
-  <span class="kz-fact">Salio <b>${num(d.balance)}</b> SMS</span>${pending ? `<span class="kz-fact">Zinasubiri kutumwa <b>${pending}</b></span>` : ''}</div>
+  <span class="kz-fact">Salio <b>${num(d.balance)}</b> SMS</span>${d.d1 ? `<span class="kz-fact" title="Database: safu zilizosomwa leo (kikomo cha bure ni ${num(d.d1.readLimit)} kwa siku)">Database leo <b>${num(d.d1.reads)}</b> / ${num(d.d1.readLimit)} (${Math.round((d.d1.reads * 100) / (d.d1.readLimit || 1))}%)${d.d1.reads >= 0.7 * d.d1.readLimit ? ' <span class="kz-bad">!</span>' : ''}</span>` : ''}${pending ? `<span class="kz-fact">Zinasubiri kutumwa <b>${pending}</b></span>` : ''}</div>
 ${st.stopped ? '<div class="kz-bad"><b>Swichi ya kusimamisha iko ON:</b> watoto hawawezi kufungua kazi, na hakuna SMS inayotumwa.</div>' : ''}
 ${d.night ? '<div class="kz-warn">🌙 Sasa ni usiku (20:30 hadi 07:00). Ukibonyeza, SMS zitaenda sasa hivi; ni bora kusubiri asubuhi.</div>' : ''}
 ${noTeacher.length ? `<div class="kz-warn">Hakuna mwalimu: ${noTeacher.map((p) => esc(p.cls + ' ' + p.subject)).join(', ')}. Hizi zitaenda kwa wazazi ukibonyeza "Tuma kwa wazazi".</div>` : ''}

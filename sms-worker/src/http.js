@@ -1,3 +1,4 @@
+import { isDbDown } from './d1usage.js';
 // JSON responses, errors (Swahili first) and CORS.
 
 export class HttpError extends Error {
@@ -21,6 +22,10 @@ export function json(data, status = 200, headers = {}) {
 export function errorResponse(err) {
   if (err instanceof HttpError) {
     return json({ ok: false, code: err.code, message: err.sw, messageEn: err.en, ...(err.extra || {}) }, err.status);
+  }
+  if (isDbDown(err)) {
+    // D1 stopped for the day (or out of reach): a kind word; the child's page keeps the answers on the phone and tries later.
+    return json({ ok: false, code: 'DB_RESTING', message: 'SoMAp inapumzika kwa muda mfupi. Majibu yamehifadhiwa kwenye simu; jaribu tena baadaye.', messageEn: 'SoMAp is resting for a short while. Your answers are kept on this phone. Please try again later.' }, 503);
   }
   console.error('Unhandled error', err && err.stack ? err.stack : err);
   return json({ ok: false, code: 'SERVER_ERROR', message: 'Hitilafu ya mfumo. Jaribu tena baadaye.', messageEn: 'Server error. Please try again later.' }, 500);

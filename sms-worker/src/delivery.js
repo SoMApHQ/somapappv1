@@ -32,10 +32,9 @@ async function kaziUndelivered(db, m, reason) {
  */
 export async function refreshKaziDelivery(env, { schoolId, round, before, limit = 15 }) {
   const db = env.DB;
-  const { results } = await db.prepare(`SELECT m.id, m.bucket, m.gateway_uid FROM messages m
-    WHERE m.school_id = ?1 AND m.gateway_uid IS NOT NULL AND m.status IN ('queued', 'sent', 'processing', 'accepted') AND m.updated_at < ?3
-      AND m.ref IN (SELECT 'kazi:' || kind || ':' || link_key FROM kazi_outbox WHERE school_id = ?1 AND round = ?2)
-    ORDER BY m.updated_at LIMIT ${Math.max(1, Math.min(25, Number(limit) || 15))}`).bind(schoolId, round, before).all();
+  const mine = `FROM (SELECT DISTINCT 'kazi:' || kind || ':' || link_key AS ref FROM kazi_outbox WHERE school_id = ?1 AND round = ?2) o CROSS JOIN messages m ON m.ref = o.ref
+    WHERE m.school_id = ?1 AND m.gateway_uid IS NOT NULL AND m.status IN ('queued', 'sent', 'processing', 'accepted') AND m.updated_at < ?3`;
+  const { results } = await db.prepare(`SELECT m.id, m.bucket, m.gateway_uid ${mine} ORDER BY m.updated_at LIMIT ${Math.max(1, Math.min(25, Number(limit) || 15))}`).bind(schoolId, round, before).all();
   const out = { checked: 0, delivered: 0, failed: 0, waiting: 0, error: null };
   const gws = {};
   for (const m of results || []) {
@@ -49,16 +48,15 @@ export async function refreshKaziDelivery(env, { schoolId, round, before, limit 
     if (fin) { out[fin]++; await markDelivery(env, m.gateway_uid, fin, fin === 'failed' ? String(r.data.failure_reason || r.data.error || st) : null); }
     else { out.waiting++; await db.prepare('UPDATE messages SET status = ?2, updated_at = ?3 WHERE id = ?1').bind(m.id, st === 'sent' ? 'sent' : 'queued', Date.now()).run(); }
   }
-  const left = await db.prepare(`SELECT COUNT(*) AS n FROM messages m WHERE m.school_id = ?1 AND m.gateway_uid IS NOT NULL AND m.status IN ('queued', 'sent', 'processing', 'accepted') AND m.updated_at < ?3
-      AND m.ref IN (SELECT 'kazi:' || kind || ':' || link_key FROM kazi_outbox WHERE school_id = ?1 AND round = ?2)`).bind(schoolId, round, before).first();
+  const left = await db.prepare(`SELECT COUNT(*) AS n ${mine}`).bind(schoolId, round, before).first();
   out.left = out.error && !out.checked ? 0 : Number(left?.n || 0);
   return out;
 }
 
 /** Delivery of a round's homework SMS: each family counted ONCE, by its latest SMS. */
 export async function kaziDeliveryCounts(db, schoolId, round) {
-  const { results } = await db.prepare(`SELECT m.msisdn, m.status FROM messages m WHERE m.school_id = ?1
-    AND m.ref IN (SELECT 'kazi:' || kind || ':' || link_key FROM kazi_outbox WHERE school_id = ?1 AND round = ?2 AND kind = 'family') ORDER BY m.created_at`).bind(schoolId, round).all();
+  const { results } = await db.prepare(`SELECT m.msisdn, m.status FROM (SELECT DISTINCT 'kazi:' || kind || ':' || link_key AS ref FROM kazi_outbox WHERE school_id = ?1 AND round = ?2 AND kind = 'family') o
+    CROSS JOIN messages m ON m.ref = o.ref WHERE m.school_id = ?1 ORDER BY m.created_at`).bind(schoolId, round).all();
   const last = new Map(); for (const r of results || []) last.set(r.msisdn, r.status);
   const c = { delivered: 0, failed: 0, unknown: 0 };
   for (const st of last.values()) { if (st === 'delivered') c.delivered++; else if (st === 'failed' || st === 'rejected') c.failed++; else c.unknown++; }

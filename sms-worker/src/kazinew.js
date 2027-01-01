@@ -5,6 +5,7 @@
 //  GET  /kazi/new            what can be chosen: banks with topics, ready papers, the kinds and their words, the formats
 //  POST /kazi/new            { schoolId, kind, opensAt, closesAt, items:[{ bankId, topics:['t01'|'mix'], count? } | { paperId }], confirm }
 import { HttpError } from './http.js';
+import { READY, countRows } from './bankcounts.js';
 import { _k } from './kazi.js';
 import { isTestBank, openPaperSigs, pickQuestions, sameQuestion, sigOf } from './practice.js';
 import { schoolSettings, wordOf } from './kazisettings.js';
@@ -33,8 +34,8 @@ export async function kaziNewOptions(env, staff) {
   const db = env.DB; const schoolId = staff.schoolId;
   const ss = await schoolSettings(db, schoolId);
   const banks = await banksFor(db, schoolId);
-  const counts = new Map(((await db.prepare('SELECT bank_id, topic, COUNT(*) AS n FROM kazi_bank_questions WHERE school_id = ?1 AND removed = 0 AND gone = 0 AND pending = 0 GROUP BY bank_id, topic').bind(schoolId).all()).results || [])
-    .map((r) => [`${r.bank_id}|${r.topic}`, Number(r.n)]));
+  const counts = new Map();
+  for (const r of await countRows(db, schoolId, banks.map((b) => b.id))) if (READY(r)) counts.set(`${r.bank_id}|${r.topic}`, (counts.get(`${r.bank_id}|${r.topic}`) || 0) + r.n);
   const { results: papers } = await db.prepare(`SELECT id, round, kind, cls, subject, title, paper, status FROM kazi_papers WHERE school_id = ?1 AND source_id IS NULL AND status != 'returned' AND round NOT LIKE '%-jaribio' ORDER BY created_at DESC LIMIT 300`).bind(schoolId).all();
   return {
     ok: true, now: _k.nowOf(env),
