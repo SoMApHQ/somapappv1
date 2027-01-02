@@ -63,7 +63,7 @@ import { academicLinks, academicPath, academicSend, academicStaff, logPress } fr
 import { maendeleoAdmin, maendeleoChild, maendeleoSettings, teacherPupil } from './maendeleo.js';
 import { banksAdmin, banksOpen, banksSend, banksSettings, getPractice, schemeTeacher, sendPractice, startPractice } from './practice.js';
 import { fileDone, filePart, fileStart, readerFile } from './bookfiles.js';
-import { bookKind, booksList, bookWords, readerFail, readerHealth, readerLoad, readerNext, readerPlace, readerRun, readerSwitch, readerTwin, readerNotes, watchBooks } from './books.js';
+import { bookKind, booksList, bookWords, readerFail, readerHealth, readerLoad, readerNext, readerPlace, readerRun, readerStatus, readerSwitch, readerTwin, readerNotes, watchBooks } from './books.js';
 import { choosePlan, cleanupPlan, createPlanLinks, getPlan, notePlan, planAdmin, planDecided, planQueued, runPlan } from './plan.js';
 
 export const VERSION = 'kazi-2027-01-01-books';
@@ -174,6 +174,7 @@ export async function handle(request, env, ctx) {
   if (method === 'GET' && path === '/kazi/reader/next') return readerNext(request, env, createFirebaseReader(env));
   if (method === 'POST' && path === '/kazi/reader/place') return readerPlace(request, env, await readJson(request));
   if (method === 'POST' && path === '/kazi/reader/fail') return readerFail(request, env, await readJson(request));
+  if (method === 'POST' && path === '/kazi/reader/status') return readerStatus(request, env, await readJson(request));
   if (method === 'POST' && path === '/kazi/reader/run') return readerRun(request, env, await readJson(request));
   if (method === 'POST' && path === '/kazi/reader/twin') return readerTwin(request, env, await readJson(request));
   if (method === 'POST' && path === '/kazi/reader/notes') return readerNotes(request, env, await readJson(request, 8 * 1024 * 1024));

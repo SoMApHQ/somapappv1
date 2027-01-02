@@ -9,6 +9,7 @@
 //  GET  /kazi/reader/next                 the next book to read (or { none:true }); a book left half-read comes first
 //  POST /kazi/reader/place                { bookId, place }  where it stopped (a chapter), to continue after a stop
 //  POST /kazi/reader/load                 { bookId, contentHash, bank, pics:{ name: base64 } }  the finished bank, loaded as a draft
+//  POST /kazi/reader/status               { state, why, title, place, savedAt }  what the reader does now (shown in the card)
 //  POST /kazi/reader/fail                 { bookId, why }  the book could not be read (it waits for a person)
 // Staff: GET /kazi/books  every book with its word and date, and the subjects of each class that have no book.
 import { _k } from './kazi.js';
@@ -155,6 +156,29 @@ export async function readerRun(request, env, body) {
   st.runs = [{ at: now, result: _k.s(body.result, 200), book: _k.s(body.title, 120) || null }, ...(st.runs || [])].slice(0, 10);
   await saveReaderState(db, st, 'reader', now);
   return json({ ok: true });
+}
+// What the reader does now, for the card. Kept in its own row, so the reader's news never touches the switch.
+const NOW_STATES = ['reading', 'waiting', 'stopped', 'idle'];
+export async function readerStatus(request, env, body) {
+  await readerAuth(request, env);
+  const now = _k.nowOf(env);
+  if (!NOW_STATES.includes(body.state)) throw new HttpError(400, 'BAD_STATE', 'Hali haijulikani.', 'Unknown reader state.');
+  const saved = Number(body.savedAt) || 0;
+  const v = { state: body.state, why: _k.s(body.why, 240), title: _k.s(body.title, 120), place: _k.s(body.place, 200), savedAt: saved > 0 && saved <= now + 10 * 60000 ? Math.round(saved) : null, at: now };
+  await env.DB.prepare(`INSERT INTO kazi_rounds (school_id, round, settings, updated_by, updated_at) VALUES ('*', 'reader-now', ?1, 'reader', ?2)
+    ON CONFLICT(school_id, round) DO UPDATE SET settings = excluded.settings, updated_at = excluded.updated_at`).bind(JSON.stringify(v), now).run();
+  return json({ ok: true });
+}
+/** The card's words. No news while reading for 30 minutes, or no hourly look for 2 hours: the computer is off or has no internet. */
+export function readerNow(v, off, now) {
+  if (off) return { state: 'stopped', why: 'You switched the reader off in this card.', title: '', place: '', savedAt: (v && v.savedAt) || null, at: (v && v.at) || null };
+  if (!v || !v.at) return null;
+  if (now - v.at > (v.state === 'reading' ? 30 : 120) * 60000) return { ...v, state: 'stopped', silent: true, why: 'No news from the reading computer: it is off, asleep or has no internet. It goes on by itself when the computer is on again.' };
+  return v;
+}
+async function readerNowRow(db) {
+  const r = await db.prepare("SELECT settings FROM kazi_rounds WHERE school_id = '*' AND round = 'reader-now'").first().catch(() => null);
+  try { return r ? JSON.parse(r.settings) : null; } catch (_) { return null; }
 }
 export async function readerSwitch(env, staff, body) {
   _k.assertAdmin(staff);
@@ -405,7 +429,7 @@ export async function booksList(env, staff, fb) {
   }
   const rs = await readerState(db);
   return { ok: true, words: WORDS, books, missing, uploadUrl: 'https://somapv2i.com/Bookshtml/upload.html',
-    reader: { off: Boolean(rs.off), runs: rs.runs || [], canSwitch: Boolean(!staff.isAcademic && (staff.isHq || staff.schoolId === SCHOOL)) } };
+    reader: { off: Boolean(rs.off), runs: rs.runs || [], now: readerNow(await readerNowRow(db), Boolean(rs.off), now), canSwitch: Boolean(!staff.isAcademic && (staff.isHq || staff.schoolId === SCHOOL)) } };
 }
 
 /** The upload page: one word and its date per book (no names, no links). */

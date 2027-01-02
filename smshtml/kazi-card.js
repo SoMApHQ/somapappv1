@@ -478,6 +478,18 @@ ${b.banks.map((x) => { const s = x.noAnswer && x.status === 'waiting' ? ['Mwalim
   // Every book of the shared list with one word (from the book watch), and the subjects with no book.
   let books = null;
   const WORD_CHIP = { new: '', changed: 'warn', reading: 'warn', ready: 'ok', removed: 'bad' };
+  // The book reader in plain words: reading now, waiting (why) or stopped (why), and when something was last saved.
+  function readerHtml(rd) {
+    const at = (t) => { const d = new Date(t); const day = (x) => x.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }); return (day(d) === day(new Date()) ? 'today' : day(d)) + ' ' + d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }); };
+    const n = rd.now || (rd.off ? { state: 'stopped', why: 'You switched the reader off in this card.' } : null);
+    const W = { reading: ['ok', 'READING NOW'], waiting: ['warn', 'WAITING'], stopped: ['bad', 'STOPPED'], idle: ['ok', 'ALL BOOKS READ'] };
+    const w = n && W[n.state] ? W[n.state] : ['', 'NO NEWS YET'];
+    const book = n && n.title ? `<b>${esc(n.title)}</b>${n.state === 'reading' || n.place ? ' · ' + esc(n.place || 'from the beginning') : ''}` : '';
+    return `<div class="kz-set" id="kzReader"><div><b>Book reader:</b> <span class="kz-chip ${w[0]}">${w[1]}</span> ${book}</div>
+${n && n.why ? `<div style="margin-top:4px">${esc(n.why)}</div>` : ''}
+<div class="muted" style="margin-top:4px">Last saved: <b>${n && n.savedAt ? esc(at(n.savedAt)) : 'nothing yet for this book'}</b>${n && n.at ? ' · last news: ' + esc(at(n.at)) : ''}</div>
+${rd.canSwitch ? `<div class="kz-btns"><button class="kz-btn" data-act="${rd.off ? 'ron' : 'roff'}" type="button">${rd.off ? 'Turn the reader on' : 'Turn the reader off'}</button></div>` : ''}</div>`;
+  }
   function booksHtml() {
     if (!books || !books.books) return '';
     const live = books.books.filter((x) => x.word !== 'removed');
@@ -485,9 +497,7 @@ ${b.banks.map((x) => { const s = x.noAnswer && x.status === 'waiting' ? ['Mwalim
     const when = (t) => new Date(t).toLocaleDateString('sw-TZ', { day: 'numeric', month: 'short', year: 'numeric' });
     return `<details class="kz-box" data-keep="books"${keepOpen.has('books') ? ' open' : ''}><summary>Vitabu: <b>${live.length}</b> · Tayari <b>${n('ready')}</b> · Kipya <b>${n('new')}</b> · Kinasomwa <b>${n('reading')}</b> · Kimebadilika <b>${n('changed')}</b></summary>
 <div class="muted">Kila kitabu kinachopakiwa kinasomwa na kupata maswali yenyewe: kompyuta ya msomaji ikiwa imewashwa, inaangalia kila saa (na dakika chache baada ya kuwashwa). Neno moja na tarehe yake.</div>
-${(() => { const rd = books.reader || {}; const last = (rd.runs || [])[0];
-  return `<div class="kz-facts"><span class="kz-fact">Msomaji wa vitabu: <b>${rd.off ? 'AMEZIMWA' : 'ANAFANYA KAZI'}</b></span><span class="kz-fact">Mara ya mwisho: <b>${last ? esc(when(last.at) + ' ' + new Date(last.at).toLocaleTimeString('sw-TZ', { hour: '2-digit', minute: '2-digit' })) : 'bado'}</b>${last ? ' · ' + esc(last.result) + (last.book ? ' (' + esc(last.book) + ')' : '') : ''}</span></div>
-${rd.canSwitch ? `<div class="kz-btns"><button class="kz-btn" data-act="${rd.off ? 'ron' : 'roff'}" type="button">${rd.off ? 'Washa msomaji' : 'Zima msomaji'}</button></div>` : ''}`; })()}
+${readerHtml(books.reader || {})}
 <div class="kz-wrap"><table class="kz-tbl"><thead><tr><th>Darasa · Somo</th><th>Kitabu</th><th>Hali</th></tr></thead><tbody>
 ${books.books.map((x) => `<tr><td><b>${esc(x.cls || x.classOnBook || '?')}</b> · ${esc(x.subject)}${x.test ? ' <span class="kz-chip warn">Majaribio</span>' : ''}</td><td>${esc(x.title)}<div class="muted">${esc(String(x.fileType || '').toUpperCase())} ${esc(x.year || '')}</div></td>
 <td><span class="kz-chip ${WORD_CHIP[x.word] || ''}">${esc(x.label)}</span><div class="muted">${esc(when(x.at))}${x.word === 'reading' && x.place ? ' · ' + esc(x.place) : ''}</div>${x.note ? `<div class="kz-flag">${esc(x.note)}</div>` : (x.copy === 'none' && x.word !== 'ready' && x.word !== 'removed' ? '<div class="muted">Nakala ya msomaji haipo bado</div>' : '')}</td></tr>`).join('')}

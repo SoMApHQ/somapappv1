@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import worker from '../src/index.js';
 import { _resetSenderCacheForTests } from '../src/send.js';
 import { runKazi } from '../src/kazi.js';
-import { nextBook, watchBooks } from '../src/books.js';
+import { nextBook, watchBooks, readerNow } from '../src/books.js';
 import { _resetFirebaseCachesForTests, createFirebaseReader } from '../src/firebase.js';
 import { call, makeWorld } from './helpers.js';
 
@@ -444,4 +444,23 @@ test('the reader adds the contents and notes of a book read before: questions, s
   assert.equal(db.one('SELECT status FROM kazi_banks WHERE id = ?', BID).status, 'approved');
   assert.deepEqual(db.sqlite.prepare('SELECT qid, q FROM kazi_bank_questions WHERE bank_id = ? ORDER BY qid').all(BID), before);
   assert.equal((await reader(w, 'POST', '/kazi/reader/notes', { bookId: 'NOPE', notes: {} })).status, 404);
+});
+
+test('the card says what the reader does now: reading, waiting, stopped (why), and when something was last saved', async () => {
+  const { w, setBook } = await world();
+  setBook('BK1', BOOK()); await watch(w);
+  const now = w.env.KAZI_NOW; const card = async () => (await admin(w, 'GET', `/kazi/books?school=${SOC}`)).data.reader.now;
+  assert.equal(await card(), null, 'no news yet');
+  const S = { state: 'reading', why: '', title: 'Class 3 Science', place: 'Chapter 2, page 31', savedAt: now - 60000 };
+  assert.equal((await reader(w, 'POST', '/kazi/reader/status', S, 'wrong-token-wrong-token-wrong-tok')).status, 401);
+  assert.equal((await reader(w, 'POST', '/kazi/reader/status', { ...S, state: 'flying' })).status, 400);
+  assert.equal((await reader(w, 'POST', '/kazi/reader/status', S)).status, 200);
+  let n = await card(); assert.equal(n.state, 'reading'); assert.equal(n.place, S.place); assert.equal(n.savedAt, S.savedAt);
+  w.env.KAZI_NOW = now + 31 * 60000; n = await card(); assert.equal(n.state, 'stopped'); assert.match(n.why, /off, asleep or has no internet/); assert.equal(n.savedAt, S.savedAt);
+  await reader(w, 'POST', '/kazi/reader/status', { state: 'waiting', why: 'The Claude plan limit is used up.' });
+  w.env.KAZI_NOW += 90 * 60000; assert.equal((await card()).state, 'waiting', 'it looks once an hour');
+  // The switch and the news never overwrite each other.
+  await admin(w, 'POST', '/kazi/books/reader', { off: true }); await reader(w, 'POST', '/kazi/reader/status', S);
+  n = await card(); assert.equal(n.state, 'stopped'); assert.match(n.why, /switched the reader off/);
+  assert.equal(readerNow(null, false, now), null);
 });
