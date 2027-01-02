@@ -485,9 +485,9 @@ ${b.banks.map((x) => { const s = x.noAnswer && x.status === 'waiting' ? ['Mwalim
     const W = { reading: ['ok', 'READING NOW'], waiting: ['warn', 'WAITING'], stopped: ['bad', 'STOPPED'], idle: ['ok', 'ALL BOOKS READ'] };
     const w = n && W[n.state] ? W[n.state] : ['', 'NO NEWS YET'];
     const book = n && n.title ? `<b>${esc(n.title)}</b>${n.state === 'reading' || n.place ? ' · ' + esc(n.place || 'from the beginning') : ''}` : '';
-    return `<div class="kz-set" id="kzReader"><div><b>Book reader:</b> <span class="kz-chip ${w[0]}">${w[1]}</span> ${book}</div>
+    return `<div id="kzReader" style="border:1px solid var(--line);border-radius:10px;padding:10px;margin:8px 0;font-size:13.5px"><div><b>Book reader:</b> <span class="kz-chip ${w[0]}">${w[1]}</span> ${book}</div>
 ${n && n.why ? `<div style="margin-top:4px">${esc(n.why)}</div>` : ''}
-<div class="muted" style="margin-top:4px">Last saved: <b>${n && n.savedAt ? esc(at(n.savedAt)) : 'nothing yet for this book'}</b>${n && n.at ? ' · last news: ' + esc(at(n.at)) : ''}</div>
+<div class="muted" style="margin-top:4px">${[n && n.savedAt ? 'Last saved: <b>' + esc(at(n.savedAt)) + '</b>' : n && n.title ? 'Last saved: <b>nothing yet for this book</b>' : '', n && n.at ? 'last news: ' + esc(at(n.at)) : ''].filter(Boolean).join(' · ')}</div>
 ${rd.canSwitch ? `<div class="kz-btns"><button class="kz-btn" data-act="${rd.off ? 'ron' : 'roff'}" type="button">${rd.off ? 'Turn the reader on' : 'Turn the reader off'}</button></div>` : ''}</div>`;
   }
   function booksHtml() {
