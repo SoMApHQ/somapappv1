@@ -24,9 +24,14 @@ export async function banksFor(db, schoolId) {
   const { results } = await db.prepare("SELECT id, cls, subject, subject_key, language, topics, status, released_at FROM kazi_banks WHERE school_id = ?1 AND archived = 0 AND status != 'returned'").bind(schoolId).all();
   return (results || []).filter((b) => !isTestBank(b.id)).sort((a, b) => _k.classRank(a.cls) - _k.classRank(b.cls) || a.subject.localeCompare(b.subject));
 }
-export async function bankQuestions(db, schoolId, bankId) {
+/** The book's usable questions as they are stored (not unpacked), and one of them unpacked. */
+export async function bankRows(db, schoolId, bankId) {
   const { results } = await db.prepare('SELECT qid, n, topic, q FROM kazi_bank_questions WHERE school_id = ?1 AND bank_id = ?2 AND removed = 0 AND gone = 0 AND pending = 0 ORDER BY n').bind(schoolId, bankId).all();
-  return (results || []).map((r) => ({ ...r, q: JSON.parse(r.q) })).filter((r) => !r.q.removed);
+  return results || [];
+}
+export const openRow = (r) => ({ ...r, q: JSON.parse(r.q) });
+export async function bankQuestions(db, schoolId, bankId) {
+  return (await bankRows(db, schoolId, bankId)).map(openRow).filter((r) => !r.q.removed);
 }
 
 export async function kaziNewOptions(env, staff) {

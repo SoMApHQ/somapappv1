@@ -582,15 +582,16 @@ export async function kaziSend(env, staff, body, fb) {
     const ready = papers.filter((p) => p.status === 'draft');
     const teachers = new Map();
     for (const p of ready) for (const t of JSON.parse(p.teacher_ids || '[]')) if (t.phone) teachers.set(t.id, t);
-    let queued = 0;
-    for (const t of teachers.values()) {
-      const link = await upsertLink(db, { schoolId, round, kind: 'teacher', ref: t.id, owner: t.id, name: t.name, phone: t.phone, expiresAt: exp, now });
-      await queueSms(db, { schoolId, round, kind: 'teacher', linkKey: link.key, msisdn: t.phone, text: teacherText(schoolId, t.name || 'Mwalimu', link.key, false, word), now });
-      await db.prepare('UPDATE kazi_links SET sms_at = ?2 WHERE key = ?1').bind(link.key, now).run();
-      queued++;
+    const list = []; // the links first, then every SMS and "asked" mark together or not at all: a stopped run never asks twice
+    for (const t of teachers.values()) list.push({ t, link: await upsertLink(db, { schoolId, round, kind: 'teacher', ref: t.id, owner: t.id, name: t.name, phone: t.phone, expiresAt: exp, now }) });
+    const stmts = []; const queued = list.length;
+    for (const { t, link } of list) {
+      stmts.push(await outboxStmt(db, { schoolId, round, kind: 'teacher', linkKey: link.key, msisdn: t.phone, text: teacherText(schoolId, t.name || 'Mwalimu', link.key, false, word), now }));
+      stmts.push(db.prepare('UPDATE kazi_links SET sms_at = ?2 WHERE key = ?1').bind(link.key, now));
     }
     const ids = ready.filter((p) => JSON.parse(p.teacher_ids || '[]').some((t) => t.phone)).map((p) => p.id);
-    if (ids.length) await db.prepare(`UPDATE kazi_papers SET status = 'waiting', teacher_sms_at = ?3, updated_at = ?3 WHERE school_id = ?1 AND id IN (SELECT value FROM json_each(?2))`).bind(schoolId, JSON.stringify(ids), now).run();
+    if (ids.length) stmts.push(db.prepare(`UPDATE kazi_papers SET status = 'waiting', teacher_sms_at = ?3, updated_at = ?3 WHERE school_id = ?1 AND id IN (SELECT value FROM json_each(?2))`).bind(schoolId, JSON.stringify(ids), now));
+    if (stmts.length) await db.batch(stmts);
     return { ok: true, who: 'teachers', queued, papers: ids.length };
   }
   if (body.who === 'parents') {

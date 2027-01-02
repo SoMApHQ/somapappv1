@@ -77,7 +77,7 @@ test('weekend homework by itself: OFF by default; on its day the teachers are as
   await run(w, '2027-05-13T09:30:00');
   assert.equal(papers(w).length, 0, 'not on Thursday');
   await run(w, '2027-05-14T08:30:00');
-  assert.equal(papers(w).length, 0, 'not before the ask hour');
+  assert.equal(sms(w, 'teacher').length, 0, 'before the ask hour nobody is asked (the drafts may already be prepared)');
   // Friday 09:30: one draft per class and subject with a book, from this week's topic; three topics taught before it.
   await run(w, '2027-05-14T09:30:00');
   let ps = papers(w);
@@ -145,4 +145,20 @@ test('show me: one book from contents to weekend homework; the test sends only t
   assert.equal(t.status, 200, JSON.stringify(t.data));
   // Nothing reached a real family or teacher.
   assert.equal(w.env.DB.sqlite.prepare("SELECT COUNT(*) AS n FROM kazi_outbox WHERE msisdn != '255686000001'").get().n, 0);
+});
+
+test('many books: a few in each run, asked once when all are there; a run that stops half way is carried on and nobody is asked twice', async () => {
+  const w = await world();
+  for (const s of ['Mathematics', 'History', 'Geography', 'Civics']) await putBank(w.env.DB, SOC, `bank-class-5-${s.toLowerCase()}`, 'B' + s, BANK('Class 5', s, s), Date.now());
+  await admin(w, 'POST', '/kazi/school-settings', { settings: { friday: { on: true } }, confirm: true });
+  await run(w, '2027-05-14T06:50:00'); assert.equal(papers(w).length, 0, 'not before the preparing time');
+  await run(w, '2027-05-14T07:00:00'); assert.equal(papers(w).length, 4);
+  // The next run stops while it writes: nothing of it stays.
+  const real = w.env.DB.batch; w.env.DB.batch = async () => { throw new Error('stopped'); };
+  await run(w, '2027-05-14T07:10:00'); w.env.DB.batch = real; assert.equal(papers(w).length, 4);
+  await run(w, '2027-05-14T07:20:00'); await run(w, '2027-05-14T07:30:00'); assert.equal(papers(w).length, 6); assert.equal(sms(w, 'teacher').length, 0);
+  // The asking stops half way, then goes in the next run, once.
+  w.env.DB.batch = async () => { throw new Error('stopped'); }; await run(w, '2027-05-14T09:00:00'); w.env.DB.batch = real; assert.equal(sms(w, 'teacher').length, 0);
+  await run(w, '2027-05-14T09:10:00'); const n = sms(w, 'teacher').length; assert.ok(n >= 1); await run(w, '2027-05-14T09:20:00'); assert.equal(sms(w, 'teacher').length, n, 'never twice');
+  assert.equal(new Set(sms(w, 'teacher').map((x) => x.msisdn)).size, n);
 });
