@@ -13,6 +13,7 @@
 // wallet before the first one (too low = nothing sent + SMS with the shortfall), summary SMS after each send.
 import core from '../../shared/sms_core.js';
 import { dropFailedTwice } from './failguard.js';
+import { agesOf, gate } from './amounts.js';
 import adaCore from '../../shared/ada_core.js';
 import stCore from '../../shared/statement_core.js';
 import planChoice from '../../shared/plan_choice.js';
@@ -37,7 +38,7 @@ export const KINDS = {
 };
 export const SWITCHES = Object.keys(KINDS);
 export const DEFAULT_CAP = 1200; // Ratiba "kikomo cha siku" per switch when none is saved (editable on the Ratiba card).
-const REASON_SW = { LOW_BALANCE: 'salio la SMS halitoshi', OVER_CAP: 'ni zaidi ya kikomo cha siku', DAILY_LIMIT: 'kikomo cha SMS cha leo kimefika', LIVE_LOCKED: 'SMS halisi zimezimwa', NO_SENDER: 'hakuna jina la mtumaji', NO_FAMILIES: 'hakuna familia (fungua finance.html mara moja)', FEES_PENDING: 'ada za darasa bado hazijaidhinishwa' };
+const REASON_SW = { LOW_BALANCE: 'salio la SMS halitoshi', OVER_CAP: 'ni zaidi ya kikomo cha siku', DAILY_LIMIT: 'kikomo cha SMS cha leo kimefika', LIVE_LOCKED: 'SMS halisi zimezimwa', NO_SENDER: 'hakuna jina la mtumaji', NO_FAMILIES: 'hakuna familia (fungua finance.html mara moja)', FEES_PENDING: 'ada za darasa bado hazijaidhinishwa', OLD_AMOUNTS: 'viwango si vya leo' };
 const s = (v, max) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, max);
 const eatParts = (ms) => { const d = new Date(ms + EAT); return { y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, d: d.getUTCDate(), h: d.getUTCHours(), dow: d.getUTCDay() }; };
 const eatAt = (y, m, d, h, min = 0) => Date.UTC(y, m - 1, d, h, min) - EAT;
@@ -113,9 +114,10 @@ async function heldOf(env, schoolId, year) {
   return held;
 }
 async function familiesOf(db, schoolId, year, held = new Set()) {
-  const { results } = await db.prepare('SELECT student_id, adm, brief, made_at FROM st_snapshots WHERE school_id = ?1 AND year = ?2 AND brief IS NOT NULL').bind(schoolId, year).all();
+  const { results } = await db.prepare('SELECT student_id, adm, brief, made_at, checked_at, needs FROM st_snapshots WHERE school_id = ?1 AND year = ?2 AND brief IS NOT NULL').bind(schoolId, year).all();
   const fam = new Map();
   const made = (results || []).map((r) => Number(r.made_at) || 0);
+  fam.rows = results || [];
   fam.ages = { o: made.length ? Math.min(...made) : null, n: made.length ? Math.max(...made) : null, c: made.length };
   for (const r of results || []) {
     if (held.has(r.student_id)) continue;
@@ -150,7 +152,7 @@ async function upsertLinks(db, table, schoolId, year, prefix, fam, now) {
 }
 
 /** Builds a job's messages (families, links, texts) at send time. -> { messages, families, owing } */
-export async function buildMessages(env, job, now) {
+export async function buildMessages(env, job, now, doubtful = new Set()) {
   const db = env.DB;
   const year = Number(job.year);
   const fam = await familiesOf(db, job.school_id, year, await heldOf(env, job.school_id, year));
@@ -166,8 +168,9 @@ export async function buildMessages(env, job, now) {
     return { messages: msgs, families: fam.size, owing: fam.size };
   }
   const filter = job.filter === 'overdue' ? 'overdue' : 'balance';
-  const owingFam = new Map();
+  const owingFam = new Map(); let skipped = 0;
   for (const [msisdn, children] of fam) {
+    if (children.some((c) => doubtful.has(c.studentId))) { skipped++; continue; } // one doubtful amount: no fee SMS to this family
     const owing = children.map((c) => ({ c, st: stCore.statusOf(c.si, now) })).filter((x) => (filter === 'overdue' ? x.st.kind === 'overdue' : x.st.kind !== 'cleared'));
     if (owing.length) owingFam.set(msisdn, owing);
   }
@@ -178,7 +181,7 @@ export async function buildMessages(env, job, now) {
       children: owing.map((x) => ({ name: x.c.name, snapshot: { paid: x.c.si.paid, carry: x.c.carry }, status: x.st })) });
     if (sms.parts === 1) msgs.push({ phone: msisdn, text: sms.text, ref: `taarifa-${year}-auto` });
   }
-  return { messages: msgs, families: fam.size, owing: owingFam.size };
+  return { messages: msgs, families: fam.size, owing: owingFam.size, skipped };
 }
 
 // ------------------------------------------------------------------ messages to the director (alert number)
@@ -379,7 +382,15 @@ export async function runRatiba(env, now = nowOf(env)) {
       const set = (await settingsOf(db, job.school_id))[job.switch_key] || {};
       if (Number(set.enabled) !== 1) { await db.prepare("UPDATE rt_jobs SET status = 'cancelled', hold_reason = 'SWITCHED_OFF', updated_at = ?2 WHERE id = ?1").bind(job.id, now).run(); out.push({ id: job.id, cancelled: 'SWITCHED_OFF' }); continue; }
       if (!Number(job.built)) {
-        const b = await buildMessages(env, job, now);
+        // A fee SMS goes out only with amounts that agree with Finance today.
+        let doubtful;
+        if (job.switch_key !== 'plan_choice') {
+          const g = await gate(db, job.school_id, Number(job.year), job.send_at, now);
+          if (g.wait) { out.push({ id: job.id, waiting: 'AMOUNTS', left: g.left }); continue; }
+          if (g.hold) { out.push(await hold(env, job, 'OLD_AMOUNTS', g.hold)); continue; }
+          doubtful = g.skip;
+        }
+        const b = await buildMessages(env, job, now, doubtful);
         if (!b.families) { out.push(await hold(env, job, 'NO_FAMILIES')); continue; }
         await db.prepare('DELETE FROM rt_messages WHERE job_id = ?1').bind(job.id).run();
         if (b.messages.length) {
@@ -397,6 +408,7 @@ export async function runRatiba(env, now = nowOf(env)) {
 
 // ------------------------------------------------------------------ the Mawasiliano "Ratiba" card / HQ page
 const publicJob = (j) => ({ id: j.id, kind: j.kind, switch_key: j.switch_key, title: j.title, year: j.year, send_at: j.send_at, status: j.status, hold_reason: j.hold_reason, messages_total: j.messages_total, sent_count: j.sent_count, failed_count: j.failed_count, units_used: j.units_used, sent_at: j.sent_at });
+const amountsView = (a) => ({ checkedOldest: a.oldest, old: a.old, needs: a.needsN, needsWhy: a.needs });
 export async function listJobs(env, schoolId, now = Date.now()) {
   const db = env.DB;
   const [{ results: jobs }, set] = await Promise.all([db.prepare('SELECT * FROM rt_jobs WHERE school_id = ?1 ORDER BY send_at DESC LIMIT 20').bind(schoolId).all(), settingsOf(db, schoolId)]);
@@ -417,7 +429,7 @@ export async function listJobs(env, schoolId, now = Date.now()) {
     return { kind: k, label: KINDS[k].label, enabled: Number(r.enabled) === 1, dailyCap: Number(r.daily_cap || DEFAULT_CAP), nextAt: next, oneOff: KINDS[k].oneOff,
       estimate: k === 'plan_choice' ? fam.size : k === 'statement' ? owingAny : owingNow, last: last ? publicJob(last) : null };
   });
-  return { ok: true, year, families: fam.size, held: held.size, learners: Number(ages?.c || 0), figures: { oldest: Number(ages?.o || 0), newest: Number(ages?.n || 0) }, alertPhone: await alertPhoneOf(db, schoolId), items, jobs: (jobs || []).map(publicJob) };
+  return { ok: true, year, families: fam.size, held: held.size, learners: Number(ages?.c || 0), figures: { oldest: Number(ages?.o || 0), newest: Number(ages?.n || 0), ...amountsView(agesOf(fam.rows, now)) }, alertPhone: await alertPhoneOf(db, schoolId), items, jobs: (jobs || []).map(publicJob) };
 }
 export async function decideJob(env, staff, body) {
   const db = env.DB;

@@ -79,6 +79,18 @@
     return t;
   }
 
+  // Parents' amounts: the Worker compares every copy with Finance by itself (sms-worker/src/amounts.js).
+  const WHY = { CLASS_CHANGED: 'class changed', PLAN_CHANGED: 'payment plan changed', FEE_CHANGED: 'fee, discount or instalments changed', CARRY_CHANGED: 'last year\'s debt changed', LEDGER_EMPTY: 'payments removed', NOT_IN_FINANCE: 'no longer in Finance', CHILD_NOT_FOUND: 'no longer in Finance', NOT_REPRODUCED: 'does not agree with Finance', NOT_READ: 'Finance could not be read', NO_COPY: 'no copy' };
+  function amountsHtml(fig) {
+    if (!fig.checkedOldest) return '';
+    const n = Number(fig.needs || 0); const old = Number(fig.old || 0); const good = !n && !old;
+    const at = new Date(fig.checkedOldest).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Dar_es_Salaam' });
+    const why = Object.entries(fig.needsWhy || {}).sort((a, b) => b[1] - a[1]).map(([k, c]) => `${esc(WHY[k] || k)}: ${num(c)}`).join(' · ');
+    return `<div id="rtAmounts" style="border:1px solid ${good ? '#b7e0cc' : '#f3d48b'};background:${good ? '#f0faf5' : '#fff7e6'};border-radius:10px;padding:8px 10px;margin:8px 0;font-size:13px">
+      <b>Parents' amounts:</b> ${good ? 'all agree with Finance' : [n ? `<b>${num(n)}</b> need finance.html (${why})` : '', old ? `<b>${num(old)}</b> not checked since yesterday` : ''].filter(Boolean).join(' · ')}. Every child checked since <b>${esc(at)}</b>.
+      ${good ? '' : '<div style="margin-top:4px">These families get no fee SMS until you open finance.html once. <a href="../finance.html" target="_blank" rel="noopener">Open finance.html</a></div>'}</div>`;
+  }
+
   function render() {
     const el = document.getElementById('ratibaCard');
     if (!el || !data) return;
@@ -94,6 +106,7 @@
         <span class="rt-fact">Takwimu za Finance: <b>${esc(ago(fig.newest))}</b></span>
         ${wallet === null ? '' : `<span class="rt-fact">Salio: <b>SMS ${num(wallet)}</b></span>`}
       </div>
+      ${amountsHtml(fig)}
       <div class="rt-list">${(data.items || []).map((it) => {
         const units = it.estimate * (it.kind === 'plan_choice' ? 1 : 2);
         const nextTxt = it.oneOff ? (it.nextAt ? when(it.nextAt) : 'Haijapangwa') : when(it.nextAt);

@@ -10,6 +10,8 @@
 //     [--school socrates-school] [--page finance.html]
 //     [--auth <ID token>]  after the database lock: a logged-in staff user's Firebase ID token
 //     [--eval <file.js>]  an expression run in the page once it is ready (for interaction tests)
+//     [--now <ISO time>]  the page's clock. Default for a PAST year: 31 December of that year, noon. Without it the page's
+//                         year memory (Todashboardhtml/yearContext.js) jumps to the current year and 2026 showed 2027.
 //     [--trace <file.json>]  every database read: start (ms after start), duration, path, size
 //     [--shot <file.png>] [--width 1280]  full-page screenshot once the page is ready
 // Compare two outputs:
@@ -29,6 +31,7 @@ function compare(aFile, bFile) {
   const a = JSON.parse(fs.readFileSync(aFile, 'utf8'));
   const b = JSON.parse(fs.readFileSync(bFile, 'utf8'));
   const diffs = [];
+  for (const [n, x] of [['first', a], ['second', b]]) if (x.page === 'finance.html' && x.shownYear !== x.year) diffs.push(`The ${n} file shows year ${x.shownYear || 'unknown'}, not ${x.year}: take it again`);
   for (const k of ['totalDue', 'totalCollected', 'totalOutstanding', 'students']) if (a.kpis[k] !== b.kpis[k]) diffs.push(`KPI ${k}: ${a.kpis[k]} -> ${b.kpis[k]}`);
   const classes = new Set([...Object.keys(a.byClass), ...Object.keys(b.byClass)]);
   for (const c of classes) if (JSON.stringify(a.byClass[c]) !== JSON.stringify(b.byClass[c])) diffs.push(`Class ${c}: ${JSON.stringify(a.byClass[c])} -> ${JSON.stringify(b.byClass[c])}`);
@@ -36,7 +39,7 @@ function compare(aFile, bFile) {
   const rowsB = new Map(b.rows.map((r) => [r.adm + '|' + r.name, r]));
   for (const [k, r] of rowsA) { const s = rowsB.get(k); if (!s) diffs.push(`Row missing after: ${k}`); else if (JSON.stringify(r) !== JSON.stringify(s)) diffs.push(`Row ${k}: ${JSON.stringify(r)} -> ${JSON.stringify(s)}`); }
   for (const k of rowsB.keys()) if (!rowsA.has(k)) diffs.push(`Row new after: ${k}`);
-  console.log(diffs.length ? diffs.join('\n') : `IDENTICAL: ${a.rows.length} rows, KPIs and ${classes.size} classes`);
+  console.log(diffs.length ? diffs.join('\n') : `IDENTICAL: year ${a.year}, ${a.rows.length} rows, KPIs and ${classes.size} classes`);
   return diffs.length === 0;
 }
 
@@ -199,6 +202,8 @@ async function snapshot() {
   const school = arg('school', 'socrates-school');
   const page = arg('page', 'finance.html');
   const out = arg('out');
+  const eatYear = new Date(Date.now() + 3 * 3600 * 1000).getUTCFullYear();
+  const clockAt = arg('now') ? Date.parse(arg('now')) : Number(year) < eatYear ? Date.parse(`${year}-12-31T12:00:00+03:00`) : 0;
   const { server, fetched } = await startServer(root, cacheDir);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'somap-finance-snap-'));
   const chrome = process.env.CHROME_PATH || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
@@ -221,6 +226,7 @@ async function snapshot() {
     const call = (method, params = {}) => new Promise((resolve, reject) => { pending.set(++id, { resolve, reject }); socket.send(JSON.stringify({ id, method, params })); });
     const evaluate = async (expression) => { const r = await call('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails).slice(0, 500)); return r.result.value; };
     await call('Page.enable'); await call('Runtime.enable');
+    if (clockAt) await call('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { const R = Date; const off = ${clockAt} - R.now(); function D(...a) { if (!new.target) return new R(R.now() + off).toString(); return a.length ? new R(...a) : new R(R.now() + off); } D.prototype = R.prototype; D.now = () => R.now() + off; D.parse = R.parse; D.UTC = R.UTC; window.Date = D; })();` });
     const base = `http://127.0.0.1:${server.address().port}`;
     await call('Page.navigate', { url: base + '/__blank' });
     for (let i = 0; i < 100 && !String(await evaluate('location.href')).startsWith(base); i++) await new Promise((r) => setTimeout(r, 100));
@@ -236,7 +242,7 @@ async function snapshot() {
         return { adm: t[1], name: t[2], cls: t[3], fee: t[4], plan: t[5], paid: t[6], balance: t[7], debt: t[8] };
       });
       const k = (id) => { const el = document.getElementById(id); return el ? el.textContent.trim() : null; };
-      return { rows, kpis: { totalDue: k('totalDue'), totalCollected: k('totalCollected'), totalOutstanding: k('totalOutstanding'), students: k('financeStudentCount') }, url: location.href };
+      return { rows, kpis: { totalDue: k('totalDue'), totalCollected: k('totalCollected'), totalOutstanding: k('totalOutstanding'), students: k('financeStudentCount') }, shownYear: String((document.querySelector('[data-somap-year-select]') || {}).value || ''), url: location.href };
     })()`;
     let last = '', stableSince = 0, state;
     const started = Date.now();
@@ -247,6 +253,7 @@ async function snapshot() {
       if ((state.rows.length || page !== 'finance.html') && sig === last) { if (!stableSince) stableSince = Date.now(); if (Date.now() - stableSince >= 6000) break; }
       else { stableSince = 0; last = sig; }
     }
+    if (page === 'finance.html' && state.shownYear && state.shownYear !== year) throw new Error(`asked for ${year} but the page shows ${state.shownYear}`);
     const evalFile = arg('eval');
     const evalResult = evalFile ? await evaluate(fs.readFileSync(evalFile, 'utf8')) : undefined;
     const shot = arg('shot');
@@ -268,9 +275,9 @@ async function snapshot() {
       const c = byClass[r.cls] || (byClass[r.cls] = { students: 0, fee: 0, paid: 0, balance: 0 });
       c.students++; c.fee += num(r.fee.includes('Total Due') ? r.fee.split('Total Due (incl. CF):')[1] : r.fee); c.paid += num(r.paid); c.balance += num(r.balance);
     }
-    const result = { evalResult, year, school, page, takenAt: new Date().toISOString(), root, kpis: state.kpis, byClass, rows: state.rows, blockedWrites: JSON.parse(writes), logs: logs.slice(0, 40), data: fetched };
+    const result = { evalResult, shownYear: state.shownYear, clock: clockAt ? new Date(clockAt).toISOString() : 'now', year, school, page, takenAt: new Date().toISOString(), root, kpis: state.kpis, byClass, rows: state.rows, blockedWrites: JSON.parse(writes), logs: logs.slice(0, 40), data: fetched };
     if (out) fs.writeFileSync(out, JSON.stringify(result, null, 1));
-    console.log(JSON.stringify({ evalResult, kpis: result.kpis, rows: result.rows.length, classes: Object.keys(byClass).length, blockedWrites: result.blockedWrites.map((w) => w.op + ' ' + w.path), data: fetched, errors: logs.filter((l) => l.startsWith('EXC')).slice(0, 5) }, null, 1));
+    console.log(JSON.stringify({ evalResult: arg('eval') && String(evalResult).length > 2000 ? 'in the --out file' : evalResult, shownYear: state.shownYear, clock: result.clock, kpis: result.kpis, rows: result.rows.length, classes: Object.keys(byClass).length, blockedWrites: result.blockedWrites.map((w) => w.op + ' ' + w.path), data: fetched, errors: logs.filter((l) => l.startsWith('EXC')).slice(0, 5) }, null, 1));
     await call('Browser.close').catch(() => {});
   } finally {
     socket?.close(); child.kill(); server.close();

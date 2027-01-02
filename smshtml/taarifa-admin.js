@@ -73,6 +73,8 @@
     const r = await svc.statementSnapshots(state.schoolId, state.year);
     state.snaps = new Map((r.items || []).map((x) => [x.studentId, x]));
   }
+  // A child whose amounts only finance.html can work out (sms-worker/src/amounts.js): its family gets no fee SMS until that is done.
+  const sendable = (f) => f.children.some((c) => state.snaps.has(c.studentId)) && !f.children.some((c) => (state.snaps.get(c.studentId) || {}).needs);
   const payload = (f, ref) => ({ ref: ref || f.msisdn, children: f.children.map((c) => ({ studentId: c.studentId, adm: c.adm, name: c.name, cls: c.cls })) });
   function smsFor(children, key) {
     const list = children.map((c) => ({ name: A.firstNameOf(c.name), snapshot: (state.snaps.get(c.studentId) || {}).data })).filter((c) => c.snapshot);
@@ -94,7 +96,7 @@
     $('previewBtn').disabled = !k || !s || state.sending || !canSend();
     $('testBtn').disabled = !k || !s || s.parts !== 1 || state.sending || !state.me.canSend || balance() < 1 || !canSend();
     renderTestList();
-    const fams = state.families.filter((f) => f.children.some((c) => state.snaps.has(c.studentId)));
+    const fams = state.families.filter(sendable);
     const units = fams.length;
     // After the statements: one SMS for every parent payment decided (approved or rejected) and the Head of Finance alerts.
     const follow = Math.round(units * 0.3) + 4 * 14;
@@ -148,14 +150,16 @@
     } catch (err) { $('result').innerHTML = `<div class="alert bad">${esc(err.message || err)}</div>`; } finally { state.sending = false; try { state.me = await svc.me(state.schoolId); showMode(); } catch (_) { /* keep */ } recompute(); }
   }
   async function sendAll() {
-    const fams = state.families.filter((f) => f.children.some((c) => state.snaps.has(c.studentId)));
+    let fams = state.families.filter((f) => f.children.some((c) => state.snaps.has(c.studentId)));
     if (!window.confirm(`Taarifa ya malipo ${state.year}\n\nSMS ${fmt(fams.length)} kwa wazazi ${fmt(fams.length)} (salio ${fmt(balance())}).\nTaarifa zitasasishwa kwanza kutoka finance.html.\n\nTuma sasa?`)) return;
     state.sending = true; recompute();
     const progress = (t, f) => { $('progressBox').hidden = false; $('progressText').textContent = t; $('progressBar').style.width = Math.round(f * 100) + '%'; };
     try {
       progress('Inasasisha taarifa kutoka finance.html…', 0.05);
-      await window.SomapFinanceBridge.refresh({ year: state.year, timeoutMs: 240000 });
+      const fresh = await window.SomapFinanceBridge.refresh({ year: state.year, timeoutMs: 240000 });
+      if (!fresh.ok) throw new Error(`Taarifa hazikusasishwa (${fresh.error || 'finance.html'}): hakuna SMS iliyotumwa. Jaribu tena.`);
       await loadSnaps();
+      fams = fams.filter(sendable);
       const keyOf = new Map();
       for (let i = 0; i < fams.length; i += LINK_CHUNK) {
         const r = await svc.createStatementLinks(state.schoolId, { year: state.year, families: fams.slice(i, i + LINK_CHUNK).map((f) => payload(f)) });

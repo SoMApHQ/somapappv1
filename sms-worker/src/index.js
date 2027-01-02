@@ -50,6 +50,7 @@ import { eatDayStart } from './util.js';
 import { cleanupAda, createAdaLinks, getAda } from './ada.js';
 import { handleFomu, runFomu } from './fomu.js';
 import { decideJob, listJobs, runRatiba, saveSettings as saveRatibaSettings } from './ratiba.js';
+import { AMOUNTS_CRON, runAmounts } from './amounts.js';
 import { auditRefs, listSnapshots, assignReceipt, cleanupStatement, createStatementLinks, getReceipt, getStatement, noteStatement, pendingSubmissions, refStatus, reserveRef, runStatement, saveSnapshots, submissionDecided, submissionsQueued, submitPayment } from './statement.js';
 import { kaziNew, kaziNewOptions } from './kazinew.js';
 import { readerSmsAudit, smsAuditView } from './smsaudit.js';
@@ -322,6 +323,8 @@ export default {
     const use = countingDb(envIn.DB); const env = { ...envIn, DB: use.db };
     const jobs = []; const ctxIn = ctx; ctx = { waitUntil: (p) => { jobs.push(Promise.resolve(p).catch(() => null)); ctxIn.waitUntil(p); }, passThroughOnException: () => ctxIn.passThroughOnException && ctxIn.passThroughOnException() };
     ctxIn.waitUntil(new Promise((r) => setTimeout(r, 0)).then(async () => { for (let i = 0; i < jobs.length; i++) await jobs[i]; await flushUsage(envIn, use.raw, use.counter, (o) => sendOneSms(env, o)); }));
+    // The parents' amounts have their own run (its own limits); nothing else runs in it.
+    if (event && event.cron === AMOUNTS_CRON) { ctx.waitUntil(runAmounts(env, createFirebaseReader(env)).then((r) => { if (r.length) console.log('amounts', JSON.stringify(r)); }).catch((err) => console.log('amounts error', String(err && err.message || err)))); return; }
     // Daily (01:00): clean expired PDFs. Every 10 minutes: send Vyeti batches that are due.
     if (event && event.cron === '0 1 * * *') ctx.waitUntil(Promise.all([cleanupReports(env), cleanupCerts(env), cleanupAda(env), cleanupPlan(env), cleanupStatement(env)]).then((r) => console.log('report cleanup', JSON.stringify(r))));
     ctx.waitUntil(runFomu(env, Date.now(), createFirebaseReader(env)).then((r) => { if (r.retried || r.reminders || r.expired || r.financeAlerts) console.log('fomu', JSON.stringify(r)); }).catch((err) => console.log('fomu error', String(err && err.message || err))));

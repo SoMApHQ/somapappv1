@@ -10,7 +10,7 @@
  *
  * When: every time staff open finance.html (at most once every 10 minutes per school and year), and at once
  * when opened as finance.html?statementSync=force[&only=<studentId>] (approvals.html and the office page use a
- * hidden frame). Read-only for Firebase. Never runs for a parent view. Never blocks finance.html.
+ * hidden frame), and for the children concerned when a payment is edited or deleted on this page. Read-only for Firebase. Never runs for a parent view. Never blocks finance.html.
  */
 (function () {
   'use strict';
@@ -138,6 +138,25 @@
       tell({ ok: false, error: String(err && err.message || err) });
     }
   }
-  window.SomapStatementSync = { snapshotOf, run };
+  // A payment edited or deleted on this page is written straight to the ledger (no approval): send that child's copy at once.
+  // edited:true also makes the Worker look at the child again in the next year (last year's debt is carried).
+  const seen = new Map(); let seenYear = ''; let timer = 0; let busy = false;
+  const payText = (id) => { const look = window.__finance_lookupStudent(id); return look && look.student ? JSON.stringify(Object.entries(look.student.payments || {}).map(([k, p]) => [k, p && p.amount, p && p.timestamp]).sort((a, b) => (a[0] < b[0] ? -1 : 1))) : null; };
+  async function watchEdits() {
+    if (busy || ONLY || isParentView() || !STAFF.includes(role()) || typeof window.__finance_getStudentsForYear !== 'function') return;
+    busy = true;
+    try {
+      const year = yearNow();
+      if (year !== seenYear) { seen.clear(); seenYear = year; for (const r of await window.__finance_getStudentsForYear(year)) { const v = payText(r.id); if (v !== null) seen.set(r.id, v); } return; }
+      const changed = []; for (const [id, was] of seen) { const v = payText(id); if (v !== null && v !== was) { changed.push(id); seen.set(id, v); } }
+      if (!changed.length || changed.length > CHUNK || !(await ready()) || yearNow() !== year) return;
+      const school = window.SOMAP && SOMAP.getSchool && SOMAP.getSchool(); if (!school || !school.id) return;
+      const transport = await transportFor(changed, school.id); const items = [];
+      for (const id of changed) { const data = await snapshotOf(year, id).catch(() => null); if (data) items.push({ studentId: id, adm: data.adm, data: { ...data, transport: transport[id] || null } }); }
+      if (items.length) await post('/s/snapshots', { schoolId: school.id, year: Number(year), edited: true, items });
+    } catch (err) { console.warn('Statement sync after an edit failed (the Worker checks every child at night)', err && err.message); } finally { busy = false; }
+  }
+  document.addEventListener('finance:tableRendered', () => { clearTimeout(timer); timer = setTimeout(watchEdits, 1500); });
+  window.SomapStatementSync = { snapshotOf, run, watchEdits };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => run()); else run();
 })();

@@ -63,12 +63,15 @@ function encodePath(path) {
 /** Firebase reader. `get(path, { shallow })` returns the value or null. */
 export function createFirebaseReader(env, fetchImpl = fetch) {
   const base = String(env.FIREBASE_DB_URL || '').replace(/\/+$/, '');
+  // Reads made side by side on a cold start share ONE sign-in (each call counts towards the free plan's 50 per run).
+  let signIn = null;
+  const tokenOf = () => { if (!signIn) signIn = getAccessToken(env, fetchImpl).finally(() => { signIn = null; }); return signIn; };
   return {
     async get(path, opts = {}) {
       const cacheKey = `${opts.shallow ? 's:' : ''}${path}`;
       const hit = readCache.get(cacheKey);
       if (hit && !opts.fresh && Date.now() - hit.at < READ_TTL_MS) return hit.value;
-      const token = await getAccessToken(env, fetchImpl);
+      const token = await tokenOf();
       const url = `${base}/${encodePath(path)}.json${opts.shallow ? '?shallow=true' : ''}`;
       const res = await fetchImpl(url, { headers: { authorization: `Bearer ${token}` } });
       if (!res.ok) {
