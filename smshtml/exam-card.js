@@ -53,7 +53,8 @@
     h += `<details data-r="new"${openRound === 'new' ? ' open' : ''}><summary>Surprise exam (any day)</summary><div><label>Kind <select id="exKind"><option value="cat">CAT</option><option value="exam">Exam</option></select></label><label>Day <input type="date" id="exDate" min="${esc(d.today)}" value="${esc(d.today)}"></label></div>
       ${classes.map((c) => `<div><b>${esc(c)}</b> ${d.banks.filter((b) => b.cls === c).map((b) => `<label><input type="checkbox" data-bank="${esc(b.id)}"> ${esc(b.subject)}</label>`).join('')}</div>`).join('')}<button class="go" data-x="new">Make the papers</button></details>`;
     h += `<details data-r="set"${openRound === 'set' ? ' open' : ''}><summary>Settings: by itself is ${s.on ? 'ON' : 'OFF'}</summary><label><input type="checkbox" id="exOn"${s.on ? ' checked' : ''}> Make papers and ask the teachers by itself (SMS to teachers only)</label><br>
-      <label>Ask the teachers <input type="number" id="exAsk" min="1" max="30" value="${s.askDays}"> days before</label><label>Ready <input type="number" id="exReady" min="0" max="14" value="${s.readyDays}"> days before</label><label>At <input type="time" id="exHour" value="${esc(s.hour)}"></label><br><button data-x="save">Save</button></details>`;
+      <label>Ask the teachers <input type="number" id="exAsk" min="1" max="30" value="${s.askDays}"> days before</label><label>Ready <input type="number" id="exReady" min="0" max="14" value="${s.readyDays}"> days before</label><label>At <input type="time" id="exHour" value="${esc(s.hour)}"></label><br>
+      <label>Ask me by SMS for next year's country calendar from <input type="date" id="exCal" value="${s.calAsk ? esc(d.today.slice(0, 4) + '-' + s.calAsk) : ''}"></label><span class="ex-s">(one SMS, to the director only; empty = never)</span><br><button data-x="save">Save</button></details>`;
     el.innerHTML = h;
   }
   const say = (text, bad) => { note = text ? { text, bad: Boolean(bad) } : null; render(); };
@@ -83,7 +84,7 @@
       else if (x === 'see') { const r = await ctx.svc.kaziOfficeLink(ctx.schoolId, id, 'office'); if (tab) tab.location = r.url; }
       else if (x === 'ask') { if (!confirm('Send one SMS to each teacher with the link to check the papers?')) return; const r = await ctx.svc.kaziSend(ctx.schoolId, { round: id, who: 'teachers', confirm: true }); for (let i = 0; i < 20; i++) { const q = await ctx.svc.kaziPump(ctx.schoolId, id); if (!q.left) break; } await load(); say(r.queued ? `SMS for ${r.queued} teachers.` : 'No teacher with a phone number was found for these papers.', !r.queued); }
       else if (x === 'save') { const on = document.getElementById('exOn').checked; if (on && !data.settings.on && !confirm('Turn it ON? Teachers get an SMS by themselves before each exam day.')) return;
-        await ctx.svc.kaziSchoolSettings(ctx.schoolId, { exams: { on, askDays: Number(document.getElementById('exAsk').value), readyDays: Number(document.getElementById('exReady').value), hour: document.getElementById('exHour').value } }, true); await load(); say('Saved.'); }
+        await ctx.svc.kaziSchoolSettings(ctx.schoolId, { exams: { on, askDays: Number(document.getElementById('exAsk').value), readyDays: Number(document.getElementById('exReady').value), hour: document.getElementById('exHour').value }, calAsk: document.getElementById('exCal').value.slice(5) }, true); await load(); say('Saved.'); }
     } catch (err) { if (tab) tab.close(); say((err && (err.en || err.message)) || String(err), true); } finally { busy = false; b.disabled = false; }
   }
   function mount(c) {
