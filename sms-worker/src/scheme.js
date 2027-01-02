@@ -4,6 +4,7 @@
 // draft goes on by itself when the teacher is silent. The scheme decides which topics a child may practise this year.
 // Weeks already taught never change.
 import '../../shared/school_calendar.js';
+import { NOT_REMOVED, byTopic, countRows } from './bankcounts.js';
 import { HttpError } from './http.js';
 import { calendarOf } from './schoolcal.js';
 
@@ -173,8 +174,7 @@ export async function schemeOf(env, schoolId, year, bank, weeks, counts) {
 }
 
 export async function counts(db, schoolId, bankId) {
-  const { results } = await db.prepare('SELECT topic, COUNT(*) AS n FROM kazi_bank_questions WHERE school_id = ?1 AND bank_id = ?2 AND removed = 0 AND gone = 0 GROUP BY topic').bind(schoolId, bankId).all();
-  return Object.fromEntries((results || []).map((r) => [r.topic, Number(r.n)]));
+  return byTopic(await countRows(db, schoolId, [bankId]), bankId, NOT_REMOVED);
 }
 
 /** Teacher actions: confirm; move a topic to another week (the topics after it move too); "we are still on this topic". */

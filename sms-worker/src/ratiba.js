@@ -113,8 +113,10 @@ async function heldOf(env, schoolId, year) {
   return held;
 }
 async function familiesOf(db, schoolId, year, held = new Set()) {
-  const { results } = await db.prepare('SELECT student_id, adm, brief FROM st_snapshots WHERE school_id = ?1 AND year = ?2 AND brief IS NOT NULL').bind(schoolId, year).all();
+  const { results } = await db.prepare('SELECT student_id, adm, brief, made_at FROM st_snapshots WHERE school_id = ?1 AND year = ?2 AND brief IS NOT NULL').bind(schoolId, year).all();
   const fam = new Map();
+  const made = (results || []).map((r) => Number(r.made_at) || 0);
+  fam.ages = { o: made.length ? Math.min(...made) : null, n: made.length ? Math.max(...made) : null, c: made.length };
   for (const r of results || []) {
     if (held.has(r.student_id)) continue;
     const b = JSON.parse(r.brief);
@@ -407,7 +409,7 @@ export async function listJobs(env, schoolId, now = Date.now()) {
     if (sts.some((x) => x.kind !== 'cleared')) owingAny++;
     if (sts.some((x) => x.kind === 'overdue')) owingNow++;
   }
-  const ages = await db.prepare('SELECT MIN(made_at) AS o, MAX(made_at) AS n, COUNT(*) AS c FROM st_snapshots WHERE school_id = ?1 AND year = ?2 AND brief IS NOT NULL').bind(schoolId, year).first();
+  const ages = fam.ages || { o: 0, n: 0, c: 0 }; // read with the families (one read of the year's snapshots, not two)
   const items = SWITCHES.map((k) => {
     const r = set[k] || {};
     const next = KINDS[k].oneOff ? (r.next_at ? Number(r.next_at) : null) : nextWeekly(now);

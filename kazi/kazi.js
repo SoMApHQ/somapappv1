@@ -37,7 +37,7 @@
     var t = setTimeout(function () { if (ctl) ctl.abort(); }, 15000);
     return fetch(W + path, { method: method, cache: 'no-store', signal: ctl ? ctl.signal : undefined,
       headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined })
-      .then(function (r) { clearTimeout(t); return r.json().catch(function () { return {}; }).then(function (d) { d.__status = r.status; return d; }); })
+      .then(function (r) { clearTimeout(t); return r.json().catch(function () { return {}; }).then(function (d) { d.__status = r.status; if (r.status === 503 && d.code === 'DB_RESTING') d.__resting = true; return d; }); })
       .catch(function (e) {
         clearTimeout(t);
         if (tries > 1) return new Promise(function (ok) { setTimeout(ok, 1200); }).then(function () { return api(method, path, body, tries - 1); });
@@ -53,6 +53,11 @@
   function setYoung(cls) { document.body.classList.toggle('young', YOUNG.test(cls || '')); }
   function scrollTop() { try { window.scrollTo({ top: 0, behavior: 'instant' }); } catch (_) { window.scrollTo(0, 0); } }
 
+  function restingNote() {
+    if (document.getElementById('restNote')) return;
+    document.body.insertAdjacentHTML('afterbegin', '<div id="restNote" style="background:#fff7d6;color:#5a4500;padding:10px 14px;text-align:center;font-size:15px">' +
+      (S.resting === 'offline' ? 'No internet now. ' : 'SoMAp is resting for a short while. ') + 'Your answers are kept on this phone. Send them a little later.</div>');
+  }
   function message(title, text) {
     app.innerHTML = '<section class="card lift center"><div class="big-ico">📘</div><h2>' + esc(title) + '</h2><p class="lead">' + esc(text) + '</p></section>';
   }
@@ -63,9 +68,17 @@
     var get = function () { return api('GET', '/kazi/c?k=' + encodeURIComponent(K), null, 3); };
     var req = window.__kzReq ? window.__kzReq.then(function (d) { return d && (d.__offline || d.__status >= 500) ? get() : d; }) : get();
     req.then(function (d) {
+      // SoMAp resting (its database stopped for the day) or no network: the page this phone saw last, answers kept on the phone.
+      if (d && (d.code === 'DB_RESTING' || d.__offline)) {
+        var last = null; try { last = JSON.parse(localStorage.getItem('kazi:page:' + K) || 'null'); } catch (_) {}
+        if (last && last.ok) { S.resting = d.code === 'DB_RESTING' ? 'resting' : 'offline'; d = last; }
+        else if (d.code === 'DB_RESTING') return message('SoMAp is resting', 'Please open the link again a little later. Nothing is lost.');
+      }
       if (d && d.__offline) return message('No internet', 'Turn on data or WiFi, then open the link again.');
       if (!d || !d.ok) return message(d && d.__status === 429 ? 'Please wait a little' : 'Link not found', (d && (d.messageEn || d.message)) || 'Please contact the school.');
       S.data = d;
+      if (!S.resting) { try { localStorage.setItem('kazi:page:' + K, JSON.stringify(d)); } catch (_) {} }
+      else restingNote();
       document.getElementById('school').textContent = d.school || '';
       // This phone remembers its family link, so the parent page (parent.html) can show "My progress" too.
       try { localStorage.setItem('kazi:family', K); } catch (_) {}
@@ -196,7 +209,7 @@
       S.starting = false; btn.disabled = false; btn.innerHTML = label;
       if (!r || !r.ok) {
         var e = document.getElementById('perr'); e.hidden = false;
-        e.textContent = r && r.__offline ? 'No internet. Turn on data, then tap again.' : (r && (r.messageEn || r.message)) || 'It did not work. Please try again.';
+        e.textContent = r && r.__resting ? 'SoMAp is resting for a short while. Please try again a little later.' : r && r.__offline ? 'No internet. Turn on data, then tap again.' : (r && (r.messageEn || r.message)) || 'It did not work. Please try again.';
         return;
       }
       if (r.tooFew) {
@@ -502,7 +515,7 @@
     var body = { k: K, studentId: S.child.studentId, paperId: S.paper.id, answers: S.answers, pos: S.i };
     return api('POST', '/kazi/c/save', body).then(function (r) {
       if (r && r.ok) { S.paper.draft = JSON.parse(JSON.stringify(S.answers)); showSave('Saved ✓'); }
-      else if (r && r.__offline) { S.dirty = true; showSave('Saved on this phone'); }
+      else if (r && (r.__offline || r.__resting)) { S.dirty = true; showSave('Saved on this phone'); if (r.__resting) { S.resting = 'resting'; restingNote(); setTimeout(function () { if (S.dirty) flush(); }, 5 * 60 * 1000); } }
       else showSave('');
     });
   }
@@ -533,7 +546,7 @@
         if (r && r.ok && r.result) { p.result = r.result; p.draft = null; clearLocal(); if (p.practice && S.bank) S.bank.open = null; return result(r.result); }
         btn.disabled = false; btn.textContent = 'Try sending again';
         var e = document.getElementById('err'); e.hidden = false;
-        e.textContent = r && r.__offline ? 'No internet. Your answers are kept on this phone. Turn on data, then tap again.' : (r && (r.messageEn || r.message)) || 'It did not work. Please try again.';
+        e.textContent = r && r.__resting ? 'SoMAp is resting for a short while. Your answers are kept on this phone. Tap "Try sending again" a little later.' : r && r.__offline ? 'No internet. Your answers are kept on this phone. Turn on data, then tap again.' : (r && (r.messageEn || r.message)) || 'It did not work. Please try again.';
       });
     };
     scrollTop();

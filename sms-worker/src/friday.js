@@ -8,6 +8,7 @@
 //  - No reply: the usual second SMS half way, and at the family hour the first choice goes.
 //  - At the family hour: one SMS per family (the family's one link), as "Tuma kwa wazazi".
 import { _k, kaziSend } from './kazi.js';
+import { READY, byTopic, countRows } from './bankcounts.js';
 import { HttpError } from './http.js';
 import { eatMinutes, mins, nightAt, schoolSettings } from './kazisettings.js';
 import { bankQuestions, banksFor, paperStatements } from './kazinew.js';
@@ -132,8 +133,8 @@ export async function fridayChoices(db, schoolId, p, paper) {
   const fr = paper && paper.friday; if (!fr || !paper.fromBank) return null;
   const bank = await db.prepare('SELECT topics FROM kazi_banks WHERE school_id = ?1 AND id = ?2').bind(schoolId, paper.fromBank).first();
   const titles = new Map(JSON.parse((bank && bank.topics) || '[]').map((t) => [t.id, t.title]));
-  const { results } = await db.prepare('SELECT topic, COUNT(*) AS n FROM kazi_bank_questions WHERE school_id = ?1 AND bank_id = ?2 AND removed = 0 AND gone = 0 AND pending = 0 GROUP BY topic').bind(schoolId, paper.fromBank).all();
-  const has = new Set((results || []).filter((x) => Number(x.n)).map((x) => x.topic));
+  const c = byTopic(await countRows(db, schoolId, [paper.fromBank]), paper.fromBank, READY);
+  const has = new Set(Object.keys(c).filter((t) => c[t]));
   const one = (id) => ({ id, title: titles.get(id) || id });
   return { first: one(fr.first), chosen: one(fr.chosen || fr.first), thisWeek: fr.thisWeek === fr.first, choices: (fr.choices || []).map(one), all: [...titles.keys()].filter((id) => has.has(id)).map(one) };
 }

@@ -58,7 +58,8 @@ function merged(v) {
 const cache = new WeakMap(); // db -> Map(schoolId -> { at, v })
 const KEEP_MS = 20000;
 export async function schoolSettings(db, schoolId) {
-  let m = cache.get(db); if (!m) { m = new Map(); cache.set(db, m); }
+  const key = (db && db.__raw) || db; // the counting wrapper and the database itself share one cache
+  let m = cache.get(key); if (!m) { m = new Map(); cache.set(key, m); }
   const hit = m.get(schoolId); const t = Date.now();
   if (hit && t - hit.at < KEEP_MS) return hit.v;
   let raw = {};
@@ -170,7 +171,7 @@ export async function saveSchoolSettings(db, schoolId, by, body, now, canonClass
   await db.prepare(`INSERT INTO kazi_rounds (school_id, round, settings, updated_by, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
     ON CONFLICT(school_id, round) DO UPDATE SET settings = excluded.settings, updated_by = excluded.updated_by, updated_at = excluded.updated_at`)
     .bind(schoolId, SCHOOL_ROUND, JSON.stringify(next), next.updatedBy, now).run();
-  const m = cache.get(db); if (m) m.delete(schoolId);
+  const m = cache.get((db && db.__raw) || db); if (m) m.delete(schoolId);
   return merged(next);
 }
 

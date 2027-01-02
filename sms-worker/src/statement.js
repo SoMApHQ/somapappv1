@@ -363,7 +363,10 @@ export async function auditRefs(env, staff, body, fb) {
 
 /** Cron: every reference waiting in approvalsPending (all modules) is in the index within 10 minutes. */
 export async function syncPendingRefs(env, fb) {
-  const { results: schools } = await env.DB.prepare('SELECT DISTINCT school_id FROM pay_refs LIMIT 50').all().catch(() => ({ results: [] }));
+  // The schools, one index step each (a plain DISTINCT read the whole table every 10 minutes).
+  const { results: schools } = await env.DB.prepare(`WITH RECURSIVE s(school_id) AS (SELECT MIN(school_id) FROM pay_refs
+      UNION ALL SELECT (SELECT MIN(school_id) FROM pay_refs WHERE school_id > s.school_id) FROM s WHERE s.school_id IS NOT NULL)
+    SELECT school_id FROM s WHERE school_id IS NOT NULL LIMIT 50`).all().catch(() => ({ results: [] }));
   const out = [];
   for (const { school_id: sid } of schools || []) {
     const paths = sid === SOCRATES_ID ? ['approvalsPending', `schools/${SOCRATES_ID}/approvalsPending`] : [`schools/${sid}/approvalsPending`];
@@ -394,8 +397,9 @@ export async function syncPendingRefs(env, fb) {
 /** The school's fee-year switch day (Finance setting settings/feeYearSwitch, e.g. { month: 12, day: 1 }). */
 const switchCaches = new WeakMap();
 export async function feeYearSwitch(env, fb, schoolId) {
-  if (!switchCaches.has(env)) switchCaches.set(env, new Map());
-  const switchCache = switchCaches.get(env);
+  const ck = (env.DB && env.DB.__raw) || env.DB || env; // one cache per database (each request has its own env object)
+  if (!switchCaches.has(ck)) switchCaches.set(ck, new Map());
+  const switchCache = switchCaches.get(ck);
   const hit = switchCache.get(schoolId);
   if (hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.v;
   const path = schoolId === SOCRATES_ID ? 'settings/feeYearSwitch' : `schools/${schoolId}/settings/feeYearSwitch`;

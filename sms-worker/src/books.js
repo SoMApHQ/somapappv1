@@ -12,6 +12,8 @@
 //  POST /kazi/reader/fail                 { bookId, why }  the book could not be read (it waits for a person)
 // Staff: GET /kazi/books  every book with its word and date, and the subjects of each class that have no book.
 import { _k } from './kazi.js';
+import { usageToday } from './d1usage.js';
+import { recountStmts } from './bankcounts.js';
 import { HttpError, json } from './http.js';
 import { sha256Hex } from './util.js';
 import marker from '../../shared/homework_marker.js';
@@ -264,6 +266,7 @@ export async function putBank(db, schoolId, bankId, bookId, bank, now) {
   for (const o of old.values()) if (!now_.has(o.qid) && !Number(o.gone)) { gone++; stmts.push(db.prepare('UPDATE kazi_bank_questions SET gone = 1 WHERE school_id = ?1 AND bank_id = ?2 AND qid = ?3').bind(schoolId, bankId, o.qid)); }
   // New questions in a bank the teacher already checked: the bank goes back to the teacher (children keep practising the checked ones).
   if (checked && waiting) stmts.push(db.prepare("UPDATE kazi_banks SET status = 'draft', teacher_sms_at = NULL, reminder_at = NULL, no_answer = 0 WHERE school_id = ?1 AND id = ?2 AND status != 'returned'").bind(schoolId, bankId));
+  stmts.push(...recountStmts(db, schoolId, bankId)); // the counts follow the questions (last, after every change above)
   for (let i = 0; i < stmts.length; i += 50) await db.batch(stmts.slice(i, i + 50));
   return { added, kept, gone, waiting };
 }
@@ -416,4 +419,13 @@ export async function bookWords(env) {
     words[r.book_id] = { word: shownWord(r), label: WORDS[shownWord(r)] || r.word, at: Number(r.word_at), copy, kind: r.kind || null };
   }
   return json({ ok: true, words }, 200, { 'cache-control': 'public, max-age=120' });
+}
+
+/** GET /kazi/reader/health: the reader starts Claude only when D1 answers and today's rows are below 85% of the free plan. */
+export async function readerHealth(request, env) {
+  await readerAuth(request, env);
+  await env.DB.prepare('SELECT 1 AS ok').first(); // D1 stopped: throws, the reader gets 503 DB_RESTING and waits
+  if (env.BOOKS) await env.BOOKS.prepare('SELECT 1 AS ok').first();
+  const u = await usageToday(env.DB, env);
+  return { ok: true, busy: u.reads >= 0.85 * u.readLimit || u.writes >= 0.85 * u.writeLimit, reads: u.reads, writes: u.writes };
 }

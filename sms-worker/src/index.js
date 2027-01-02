@@ -32,6 +32,8 @@
 //  POST /hq/pipe-test                   { to, senderId, text }   (LIVE key, HQ test numbers only)
 //  POST /hq/school-sender               { schoolId, senderId }   (own Sender ID; used once approved)
 import { bearerToken, resolveStaff, verifyIdToken } from './auth.js';
+import { sendOneSms } from './one_sms.js';
+import { countingDb, flushUsage, usageToday } from './d1usage.js';
 import { bucketForMode, getBalance, getConfig, getSchoolSettings } from './db.js';
 import { createFirebaseReader } from './firebase.js';
 import { HttpError, corsHeaders, errorResponse, json, readJson } from './http.js';
@@ -61,7 +63,7 @@ import { academicLinks, academicPath, academicSend, academicStaff, logPress } fr
 import { maendeleoAdmin, maendeleoChild, maendeleoSettings, teacherPupil } from './maendeleo.js';
 import { banksAdmin, banksOpen, banksSend, banksSettings, getPractice, schemeTeacher, sendPractice, startPractice } from './practice.js';
 import { fileDone, filePart, fileStart, readerFile } from './bookfiles.js';
-import { bookKind, booksList, bookWords, readerFail, readerLoad, readerNext, readerPlace, readerRun, readerSwitch, readerTwin, readerNotes, watchBooks } from './books.js';
+import { bookKind, booksList, bookWords, readerFail, readerHealth, readerLoad, readerNext, readerPlace, readerRun, readerSwitch, readerTwin, readerNotes, watchBooks } from './books.js';
 import { choosePlan, cleanupPlan, createPlanLinks, getPlan, notePlan, planAdmin, planDecided, planQueued, runPlan } from './plan.js';
 
 export const VERSION = 'kazi-2027-01-01-books';
@@ -167,6 +169,7 @@ export async function handle(request, env, ctx) {
   if (method === 'POST' && path === '/kazi/c/practice/start') return startPractice(request, env, ctx, await readJson(request));
   if (method === 'POST' && path === '/kazi/c/practice/send') return sendPractice(request, env, ctx, await readJson(request));
   // The book reader (a scheduled run on the director's computer, its own token; it cannot send SMS or change Firebase).
+  if (method === 'GET' && path === '/kazi/reader/health') return json(await readerHealth(request, env));
   if (method === 'GET' && path === '/kazi/reader/file') return readerFile(request, env);
   if (method === 'GET' && path === '/kazi/reader/next') return readerNext(request, env, createFirebaseReader(env));
   if (method === 'POST' && path === '/kazi/reader/place') return readerPlace(request, env, await readJson(request));
@@ -313,7 +316,11 @@ export async function handle(request, env, ctx) {
 
 export default {
   // Daily Cron Trigger (wrangler.toml [triggers]): delete expired report PDFs so storage never fills up.
-  async scheduled(event, env, ctx) {
+  async scheduled(event, envIn, ctx) {
+    // Every query of this run is counted (d1usage.js); the count is added once at the end.
+    const use = countingDb(envIn.DB); const env = { ...envIn, DB: use.db };
+    const jobs = []; const ctxIn = ctx; ctx = { waitUntil: (p) => { jobs.push(Promise.resolve(p).catch(() => null)); ctxIn.waitUntil(p); }, passThroughOnException: () => ctxIn.passThroughOnException && ctxIn.passThroughOnException() };
+    ctxIn.waitUntil(new Promise((r) => setTimeout(r, 0)).then(async () => { for (let i = 0; i < jobs.length; i++) await jobs[i]; await flushUsage(envIn, use.raw, use.counter, (o) => sendOneSms(env, o)); }));
     // Daily (01:00): clean expired PDFs. Every 10 minutes: send Vyeti batches that are due.
     if (event && event.cron === '0 1 * * *') ctx.waitUntil(Promise.all([cleanupReports(env), cleanupCerts(env), cleanupAda(env), cleanupPlan(env), cleanupStatement(env)]).then((r) => console.log('report cleanup', JSON.stringify(r))));
     ctx.waitUntil(runFomu(env, Date.now(), createFirebaseReader(env)).then((r) => { if (r.retried || r.reminders || r.expired || r.financeAlerts) console.log('fomu', JSON.stringify(r)); }).catch((err) => console.log('fomu error', String(err && err.message || err))));
@@ -325,7 +332,8 @@ export default {
     ctx.waitUntil(runKazi(env).then((r) => { if (r.reminders || r.noAnswer || (r.pumped && (r.pumped.sent || r.pumped.failed))) console.log('kazi', JSON.stringify(r)); }).catch((err) => console.log('kazi error', String(err && err.message || err))));
     ctx.waitUntil(runDueBatches(env).then((r) => { if (r.length) console.log('vyeti', JSON.stringify(r)); }).catch((err) => console.log('vyeti error', String(err && err.message || err))));
   },
-  async fetch(request, env, ctx) {
+  async fetch(request, envIn, ctx) {
+    const use = countingDb(envIn.DB); const env = { ...envIn, DB: use.db };
     const cors = corsHeaders(request, env);
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
     let res;
@@ -336,6 +344,7 @@ export default {
       res = errorResponse(err);
     }
     const out = new Response(res.body, res);
+    if (ctx && ctx.waitUntil) ctx.waitUntil(flushUsage(envIn, use.raw, use.counter, (o) => sendOneSms(env, o)));
     Object.entries(cors).forEach(([k, v]) => out.headers.set(k, v));
     out.headers.set('server-timing', `app;dur=${Date.now() - started}`); // how long the Worker itself took (speed checks)
     return out;
