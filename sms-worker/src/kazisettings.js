@@ -31,6 +31,7 @@ export const SCHOOL_DEFAULTS = {
   friday: { on: false, day: 5, hour: '15:00', askHour: '09:00', closeHours: 64, questions: 10 },
   // CATs and exams printed at school: made and sent to the teachers askDays before, to be ready readyDays before.
   exams: { on: false, askDays: 5, readyDays: 2, hour: '09:00' },
+  calAsk: '11-15', // from this day (MM-DD) the director is asked once for next year's country calendar; '' = never
 };
 const EAT = 3 * 3600 * 1000;
 const HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -56,6 +57,7 @@ function merged(v) {
     auto: { ...SCHOOL_DEFAULTS.auto, ...(v.auto || {}) },
     friday: { ...SCHOOL_DEFAULTS.friday, ...(v.friday || {}) },
     exams: { ...SCHOOL_DEFAULTS.exams, ...(v.exams || {}) },
+    calAsk: v.calAsk == null ? SCHOOL_DEFAULTS.calAsk : v.calAsk,
     updatedBy: v.updatedBy || null, updatedAt: v.updatedAt || null,
   };
 }
@@ -167,6 +169,11 @@ export async function saveSchoolSettings(db, schoolId, by, body, now, canonClass
     if (on && !after.friday.on && body.confirm !== true) bad('Thibitisha kwanza.', 'confirm:true required to turn it on');
     for (const h of [hour, askHour]) if (on && nightAt(Date.UTC(2027, 0, 1, 0, mins(h)) - EAT, after.night)) bad(`Saa ${h} ni usiku kwa mipangilio yako. Chagua saa ya mchana.`, 'friday hour at night');
     next.friday = { on, day, hour, askHour, closeHours, questions };
+  }
+  if (v.calAsk != null) {
+    const d = String(v.calAsk);
+    if (d && !(/^(0[7-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(d) && new Date(`2027-${d}T00:00:00Z`).toISOString().slice(5, 10) === d)) bad('Siku ya kuuliza kalenda: kati ya 1 Julai na 31 Desemba.', 'The day to ask for the calendar: from 1 July to 31 December.');
+    next.calAsk = d;
   }
   if (v.exams) {
     const x = { ...after.exams, ...v.exams }; const on = x.on === true; const askDays = Number(x.askDays); const readyDays = Number(x.readyDays); const hour = String(x.hour);

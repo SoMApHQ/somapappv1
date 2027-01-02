@@ -146,7 +146,7 @@ export async function examsView(env, staff) {
   const list = [...by.values()].sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 12);
   for (const r of list) { r.papers.sort((a, b) => _k.classRank(a.cls) - _k.classRank(b.cls) || a.subject.localeCompare(b.subject)); r.readyBy = eatDay(dayMs(r.date) - ss.exams.readyDays * DAY); r.late = today >= r.readyBy && today <= r.end && r.papers.some((p) => !p.ready); }
   const coming = (cal.events || []).filter((e) => (e.kind === 'exam' || e.kind === 'cat') && (e.end || e.start) >= today).map((e) => ({ kind: e.kind, title: e.title, date: e.start, end: e.end || e.start, made: by.has(examRound(e.kind, e.start)), makeOn: eatDay(dayMs(e.start) - ss.exams.askDays * DAY) }));
-  return { ok: true, today, settings: ss.exams, calendar: cal.state, coming, rounds: list, banks: banks.map((b) => ({ id: b.id, cls: b.cls, subject: b.subject })) };
+  return { ok: true, today, settings: { ...ss.exams, calAsk: ss.calAsk }, calendar: cal.state, coming, rounds: list, banks: banks.map((b) => ({ id: b.id, cls: b.cls, subject: b.subject })) };
 }
 
 // ------------------------------------------------------------------ by itself (switch OFF until the school turns it on)

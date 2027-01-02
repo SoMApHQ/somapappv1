@@ -20,6 +20,7 @@
 // Homework marks never go to report forms, averages or rankings: they stay here.
 import smsCore from '../../shared/sms_core.js';
 import { runExams } from './exams.js';
+import { runNextCalendar } from './nextcal.js';
 import { fridayChoices, fridayOther, runFriday } from './friday.js';
 import { kaziDeliveryCounts, refreshKaziDelivery } from './delivery.js';
 import fomuCore from '../../shared/fomu_core.js';
@@ -933,6 +934,7 @@ export async function runKazi(env, now = nowOf(env)) {
   }
   out.banks = await runBanks(env, now).catch(() => null);
   out.friday = await runFriday(env, now).catch(() => null);
+  out.calendar = await runNextCalendar(env, now).catch((err) => { console.log('calendar ask error', String((err && err.message) || err)); return null; });
   out.exams = await runExams(env, now).catch((err) => { console.log('exams error', String((err && err.message) || err)); return null; });
   out.auto = await runAutoParents(env, now).catch(() => null);
   // Automatic SMS (second SMS, leftovers of a pressed button) never in a school's night hours.
