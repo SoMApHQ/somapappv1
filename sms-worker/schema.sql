@@ -839,3 +839,24 @@ CREATE INDEX IF NOT EXISTS messages_ref ON messages (ref);
 -- Rows read and written by the Worker each day (UTC day, the same day as Cloudflare's limit), and whether the director was told.
 CREATE TABLE IF NOT EXISTS d1_usage (day TEXT PRIMARY KEY, reads INTEGER NOT NULL DEFAULT 0, writes INTEGER NOT NULL DEFAULT 0, alerted INTEGER NOT NULL DEFAULT 0, updated_at INTEGER);
 CREATE INDEX IF NOT EXISTS kazi_outbox_round ON kazi_outbox (school_id, round, kind);
+
+-- ===== Parents' amounts (same as schema_amounts.sql) =====
+-- checked_at: when the Worker last compared this copy with today's Finance data. needs: why only finance.html can work it out (NULL = exact).
+ALTER TABLE st_snapshots ADD COLUMN checked_at INTEGER;
+ALTER TABLE st_snapshots ADD COLUMN needs TEXT;
+-- Children waiting for the 10-minute job. Empty most of the time: a run with nothing to do reads no rows here.
+CREATE TABLE IF NOT EXISTS st_dirty (
+  school_id TEXT NOT NULL,
+  year INTEGER NOT NULL,
+  student_id TEXT NOT NULL,
+  why TEXT,
+  at INTEGER NOT NULL,
+  tries INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (school_id, year, student_id)
+) WITHOUT ROWID;
+-- What waited in approvalsPending at the last look (one row per school): what is gone since was decided.
+CREATE TABLE IF NOT EXISTS st_watch (
+  school_id TEXT PRIMARY KEY,
+  pending TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+) WITHOUT ROWID;

@@ -38,6 +38,8 @@ async function snapshots(w, items) {
   const r = await call(worker, w, 'POST', '/s/snapshots', { email: ADMIN, body: { schoolId: SOC, year: 2027, items } });
   assert.equal(r.status, 200, JSON.stringify(r.data));
 }
+// The night check compared every copy with Finance at this time (amounts.js); a fee SMS with older amounts is held.
+const checked = (w, at) => w.env.DB.sqlite.exec(`UPDATE st_snapshots SET checked_at = ${at}`);
 async function family(w) {
   await snapshots(w, [
     { studentId: '-Owes1', adm: 'A1', data: SNAP({ name: 'Amina', fullName: 'AMINA OWES', phone: '0712000001' }) },
@@ -68,12 +70,13 @@ test('plan choice: switched on with a time = sent automatically to every family,
   assert.equal(sent(w, 'mpango').length, 4);
 });
 
-test('statement: every family that owes anything; status re-computed at the send time; no hold for old figures', async () => {
+test('statement: every family that owes anything; status re-computed at the send time; the copies were checked the night before', async () => {
   const w = await world();
   await family(w);
   const at = Date.now() + 3 * DAY; // figures are 3 days old at the send: still sent, brought forward
   await setSwitch(w, 'statement', true, { nextAt: Date.now() + HOUR });
   w.env.DB.sqlite.exec(`UPDATE rt_settings SET next_at = ${at} WHERE kind = 'statement'`);
+  checked(w, at - 12 * HOUR);
   await runRatiba(w.env, at + MIN);
   const s = sent(w, 'fee_reminder');
   assert.deepEqual(s.map((x) => x.msisdn).sort(), ['255712000001', '255712000003', '255712000009'], 'the family that paid everything gets nothing');
@@ -88,6 +91,7 @@ test('weekly Friday 15:00: only families with something due now; a new learner i
   await setSwitch(w, 'statement_weekly', true);
   const fri = nextWeekly(Date.now() + 3 * DAY);
   await snapshots(w, [{ studentId: '-New1', adm: 'A9', data: SNAP({ name: 'Rehema', fullName: 'REHEMA NEW', paid: 0, balance: 400000, debt: { value: 0 }, items: [{ label: 'Mkupuo 1', amount: 242000, carry: 0, dueMs: due(1), paid: 0 }], phone: '0712000077' }) }]);
+  checked(w, fri - 12 * HOUR);
   await runRatiba(w.env, fri - HOUR);
   assert.equal(sent(w, 'fee_reminder').length, 0);
   await runRatiba(w.env, fri + MIN);

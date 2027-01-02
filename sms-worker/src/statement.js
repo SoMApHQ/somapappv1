@@ -20,6 +20,7 @@ import planChoice from '../../shared/plan_choice.js';
 import payRef from '../../shared/payment_ref.js';
 import smsCore from '../../shared/sms_core.js';
 import stCore from '../../shared/statement_core.js';
+import { briefOf, markDirty, watchPending } from './amounts.js';
 import { SOCRATES_ID } from './auth.js';
 import { approvalsAccess, headFinance } from './fomu.js';
 import { HttpError, json } from './http.js';
@@ -143,16 +144,15 @@ export async function saveSnapshots(env, staff, body) {
     const full = { ...it.data, madeAt: t };
     const data = JSON.stringify(full);
     if (data.length > 40000) continue;
-    // A short summary, worked out now with the same rule as the parent page, so scheduled sends need no heavy work.
-    const st = stCore.statusOf(full, t);
-    // What scheduled sends need: the exact statusOf input (re-computed at send time), names, class, carry and phones.
-    const phones = [...new Set(String(full.phone || '').split(/[,;/|]|\bna\b|\bor\b/i).map((p) => smsCore.normalizeTzPhone(p)).filter((p) => p.status === 'VALID').map((p) => p.msisdn))].slice(0, 3);
-    const brief = JSON.stringify({ si: stCore.statusInputOf(full), name: full.name, fullName: full.fullName, cls: full.cls, carry: full.carry || null, phones, kind: st.kind });
+    // What scheduled sends need, worked out now with the same rule as the parent page: the exact statusOf input, names, class, carry, phones.
+    const brief = briefOf(full, t);
     stmts.push(env.DB.prepare(`INSERT INTO st_snapshots (school_id, year, student_id, adm, data, made_at, made_by, brief) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-      ON CONFLICT(school_id, year, student_id) DO UPDATE SET adm = excluded.adm, data = excluded.data, made_at = excluded.made_at, made_by = excluded.made_by, brief = excluded.brief`)
+      ON CONFLICT(school_id, year, student_id) DO UPDATE SET adm = excluded.adm, data = excluded.data, made_at = excluded.made_at, made_by = excluded.made_by, brief = excluded.brief, checked_at = NULL, needs = NULL`)
       .bind(staff.schoolId, year, sid, s(it.adm, 40), data, t, staff.email, brief));
   }
   for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
+  // A payment edited or deleted by hand in finance.html: the debt carried into the next year may have changed too.
+  if (body.edited === true && stmts.length) await markDirty(env.DB, staff.schoolId, items.map((it) => ({ year, studentId: it && it.studentId, why: 'edit' })), t);
   return { ok: true, saved: stmts.length, at: t };
 }
 
@@ -160,8 +160,8 @@ export async function saveSnapshots(env, staff, body) {
 export async function listSnapshots(env, staff, url) {
   assertStaff(staff);
   const year = Number(url.searchParams.get('year'));
-  const { results } = await env.DB.prepare('SELECT student_id, adm, data, made_at FROM st_snapshots WHERE school_id = ?1 AND year = ?2').bind(staff.schoolId, year).all();
-  return { ok: true, year, items: (results || []).map((r) => ({ studentId: r.student_id, adm: r.adm, madeAt: r.made_at, data: JSON.parse(r.data) })) };
+  const { results } = await env.DB.prepare('SELECT student_id, adm, data, made_at, needs FROM st_snapshots WHERE school_id = ?1 AND year = ?2').bind(staff.schoolId, year).all();
+  return { ok: true, year, items: (results || []).map((r) => ({ studentId: r.student_id, adm: r.adm, madeAt: r.made_at, needs: r.needs || null, data: JSON.parse(r.data) })) };
 }
 
 // ------------------------------------------------------------------ public: statement
@@ -293,6 +293,8 @@ export async function refStatus(env, staff, body) {
     const c = payRef.check(it.ref);
     const approvalId = s(it.approvalId, 64);
     const status = ['pending', 'approved', 'rejected'].includes(it.status) ? it.status : '';
+    // A decided fee payment: the amounts job brings this child's copy up to date (amounts.js).
+    if (status && status !== 'pending' && it.module === 'finance') await markDirty(env.DB, staff.schoolId, [{ year: it.year, studentId: it.studentKey }], Date.now()).catch(() => 0);
     if (!c.ok || !ID_RE.test(approvalId) || !status) continue;
     await putRef(env, { schoolId: staff.schoolId, ref: c.ref, sourceId: approvalId, module: s(it.module, 20), studentKey: s(it.studentKey, 64), studentAdm: s(it.studentAdm, 40), amount: it.amount, year: it.year, status, source: 'approvals' });
     // The reservation made when the payment was typed is replaced by the decided approval.
@@ -370,9 +372,9 @@ export async function syncPendingRefs(env, fb) {
   const out = [];
   for (const { school_id: sid } of schools || []) {
     const paths = sid === SOCRATES_ID ? ['approvalsPending', `schools/${SOCRATES_ID}/approvalsPending`] : [`schools/${sid}/approvalsPending`];
-    let n = 0;
+    let n = 0; const trees = [];
     for (const p of paths) {
-      const tree = await fb.get(p).catch(() => null);
+      const tree = await fb.get(p).catch(() => undefined); trees.push(tree);
       const visit = (id, r) => {
         if (!r || typeof r !== 'object' || String(r.status || '').toLowerCase() !== 'pending') return null;
         const pay = (r.modulePayload && r.modulePayload.payment) || {};
@@ -386,6 +388,7 @@ export async function syncPendingRefs(env, fb) {
       }
       await Promise.all(jobs.filter(Boolean));
     }
+    await watchPending(env.DB, sid, trees, Date.now()).catch((err) => console.log('amounts watch error', String((err && err.message) || err)));
     // Reservations typed more than 30 minutes ago that never reached approvalsPending were never saved.
     await env.DB.prepare("DELETE FROM pay_refs WHERE school_id = ?1 AND source = 'staff' AND status = 'pending' AND updated_at < ?2").bind(sid, Date.now() - 30 * 60 * 1000).run();
     out.push({ school: sid, pending: n });

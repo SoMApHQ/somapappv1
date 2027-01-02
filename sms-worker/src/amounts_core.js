@@ -71,9 +71,20 @@ const frame = (x) => JSON.stringify([x.fee, x.carry && x.carry.amount, (x.items 
 export const moneyOf = (x) => JSON.stringify([x.fee, x.paid, x.balance, x.credit, x.carry && x.carry.amount, x.debt && x.debt.value, Boolean(x.debt && x.debt.overdue), (x.debt && x.debt.throughMs) || 0, (x.debt && x.debt.ext) || null,
   (x.items || []).map((i) => [i.label, i.amount, i.carry, i.fromMs, i.dueMs, i.paid, i.status]), (x.payments || []).map((p) => [p.id, p.amount, p.ms])]);
 
+/** A child's copy in the shape of js/statement_sync.js snapshotOf (without transport). */
+function copyOf(st, prevBalance, year, shift) {
+  const fullName = `${st.firstName || ''} ${st.middleName || ''} ${st.lastName || ''}`.replace(/\s+/g, ' ').trim();
+  return { name: firstName(fullName), fullName, adm: String(st.admissionNumber || ''), cls: st.classLevel, plan: st.paymentPlan || '', phone: String(st.primaryParentContact || st.parentPhone || st.guardianPhone || st.contact || '').trim().slice(0, 120),
+    ...figures(withCarry(st, Math.max(0, round(prevBalance))), year, shift, st.payments), payments: payList(st.payments, year) };
+}
+/** The whole copy from the raw data alone (tests only: in the job finance.html's own copy is always the start). */
+export function freshCopy({ schoolId, raw, id, year, prevBalance, now }) {
+  return onTanzaniaClock(schoolId, year, now, (shift) => { const st = build(raw, id, year, shift); return st ? copyOf(st, prevBalance, year, shift) : null; });
+}
+
 /** Last year's balance of a child from the raw data (what finance.html carries into the new year). */
 export function balanceOf({ schoolId, raw, id, year, now }) {
-  return onTanzaniaClock(schoolId, year, now, (shift) => { const st = build(raw, id, year, shift); if (!st) return 0; if (raw.ledger == null && !has(st.payments)) return figures(st, year, shift, {}).balance; return figures(st, year, shift, st.payments).balance; });
+  return onTanzaniaClock(schoolId, year, now, (shift) => { const st = build(raw, id, year, shift); return st ? figures(st, year, shift, st.payments).balance : 0; });
 }
 
 /**
@@ -100,9 +111,7 @@ export function bringUpToDate({ schoolId, old, raw, id, year, prevBalance, now }
     if (again.items.some((it, i) => it.paid !== num(old.items[i].paid))) return no('NOT_REPRODUCED');
     // 2) Today's payments and today's carry. A child whose ledger became empty: finance.html then looks in the history.
     if (!has(st.payments) && (old.payments || []).length) return no('LEDGER_EMPTY');
-    const now2 = figures(withCarry(st, Math.max(0, round(prevBalance))), year, shift, st.payments);
-    const fullName = `${st.firstName || ''} ${st.middleName || ''} ${st.lastName || ''}`.replace(/\s+/g, ' ').trim();
-    const data = { ...old, name: firstName(fullName), fullName, phone: String(st.primaryParentContact || st.parentPhone || st.guardianPhone || st.contact || '').trim().slice(0, 120), ...now2, payments: payList(st.payments, year) };
+    const data = { ...old, ...copyOf(st, prevBalance, year, shift) };
     return { ok: true, same: moneyOf(data) === moneyOf(old), data };
   });
 }
