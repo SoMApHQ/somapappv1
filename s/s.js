@@ -30,7 +30,8 @@
   function statusHtml(c) {
     const snap = c.snapshot; const st = C().statusOf(snap, Date.now());
     if (st.kind === 'cleared') return `<div class="status cleared"><div class="k">Hongera</div><div class="big">Umemaliza ada ${S.data.year}</div><div class="t">Umelipa ${tsh(snap.paid)}. Asante kwa kulipa kwa wakati.</div></div>`;
-    if (st.kind === 'overdue') return `<div class="status overdue"><div class="k">Umepita muda</div><div class="big">Lipa ${tsh(st.debt)} sasa</div><div class="t">Deni hili limepita tarehe yake. Mwanao atarudishwa nyumbani mpaka lilipwe.</div></div>`;
+    const parts = st.oldDebt > 0 ? `<div class="t" style="margin-bottom:6px"><b>Deni la ${esc(c.snapshot.carry ? c.snapshot.carry.fromYear : '')}: ${tsh(st.oldDebt)}</b>${st.debt > st.oldDebt ? `<br><b>Ada ${esc(c.snapshot.carry ? Number(c.snapshot.carry.fromYear) + 1 : '')} iliyochelewa: ${tsh(st.debt - st.oldDebt)}</b>` : ''}</div>` : '';
+    if (st.kind === 'overdue') return `<div class="status overdue"><div class="k">Umepita muda</div><div class="big">Lipa ${tsh(st.debt)} sasa</div>${parts}<div class="t">Deni hili limepita tarehe yake. Mwanao atarudishwa nyumbani mpaka lilipwe.</div></div>`;
     return `<div class="status plan"><div class="k">Uko kwenye mpango</div>${st.next ? `<div class="big">${tsh(st.next.amount)}</div><div class="t">Kinachofuata: kabla ya <b>${esc(dateSw(st.next.dueMs))}</b>.</div>` : '<div class="t">Hakuna malipo yanayodaiwa sasa.</div>'}</div>`;
   }
   function carryHtml(c) {
@@ -78,7 +79,7 @@
       <div class="child-head"><div class="avatar">${esc((c.name || '?').charAt(0))}</div><div><b>${esc(s.fullName || c.name)}</b><span>${esc(CLS[s.cls] || s.cls || '')} · ${S.data.year}</span></div></div>
       <div class="child-body">
         ${carryHtml(c)}${statusHtml(c)}
-        <div class="stats"><div class="stat"><div class="v">${tsh(s.fee)}</div><div class="l">Ada ya mwaka${s.carry ? ' + deni' : ''}</div></div><div class="stat"><div class="v">${tsh(s.paid)}</div><div class="l">Umelipa</div></div><div class="stat"><div class="v">${tsh(s.balance)}</div><div class="l">Salio</div></div></div>
+        <div class="stats"><div class="stat"><div class="v">${tsh(s.fee)}</div><div class="l">Ada ya mwaka${s.carry ? ' + deni' : ''}</div></div><div class="stat"><div class="v">${tsh(s.paid)}</div><div class="l">Umelipa${s.carry ? " mwaka huu" : ""}</div></div><div class="stat"><div class="v">${tsh(s.balance)}</div><div class="l">Salio</div></div></div>
         <div class="small muted">Mpango: <b>${esc(s.plan || '—')}</b></div>
         <div class="sec">Ratiba ya malipo</div>${rowsHtml(c)}
         ${transportHtml(c)}

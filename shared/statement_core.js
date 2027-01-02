@@ -54,7 +54,7 @@
   /**
    * child (snapshot): { fee, paid, balance, carry:{amount, fromYear}, debt:{value, overdue, label},
    *   items:[{ label, amount, carry, dueMs, paid }], madeAt }
-   * -> { kind: 'cleared'|'plan'|'overdue', debt, next:{ amount, dueMs, label } | null, carryLeft, fresh }
+   * -> { kind: 'cleared'|'plan'|'overdue', debt, oldDebt (part of debt that is last year's), next:{ amount, dueMs, label } | null, carryLeft, fresh }
    */
   function statusOf(child, now) {
     const balance = Math.max(0, num(child.balance));
@@ -78,8 +78,15 @@
     // A fresh snapshot is finance.html's own Debt till; an old one is brought forward to today.
     const debt = Math.min(balance, fresh ? num(child.debt && child.debt.value) : overdue);
     if (balance <= 0) return { kind: 'cleared', debt: 0, next: null, carryLeft: 0, fresh };
-    if (debt > 0) return { kind: 'overdue', debt, next, carryLeft, fresh };
+    if (debt > 0) return { kind: 'overdue', debt, oldDebt: ext ? 0 : Math.min(debt, carryLeft), next, carryLeft, fresh };
     return { kind: 'plan', debt: 0, next, carryLeft, fresh };
+  }
+
+  /** Money paid this year, split: the carried debt is paid first, the rest went to this year's fee. */
+  function paidSplit(snap) {
+    const first = (snap.items || []).slice().sort((a, b) => num(a.dueMs) - num(b.dueMs))[0];
+    const paid = Math.max(0, num(snap.paid)); const old = first ? Math.min(paid, num(first.carry), num(first.paid)) : 0;
+    return { old, fee: paid - old };
   }
 
   function namesOf(list) {
@@ -104,6 +111,9 @@
     const dueSum = nexts.filter((n) => eat(n.dueMs).toISOString().slice(0, 10) === eat(firstDue).toISOString().slice(0, 10)).reduce((t, n) => t + n.amount, 0);
     const carry = st.reduce((t, x) => t + x.s.carryLeft, 0);
     const fromYear = (children.find((c) => c.snapshot.carry && c.snapshot.carry.fromYear) || { snapshot: { carry: { fromYear: year - 1 } } }).snapshot.carry.fromYear;
+    // Overdue money in two parts: last year's debt and this year's late fee. Same total as before.
+    const oldDebt = st.reduce((t, x) => t + (x.s.kind === 'overdue' ? num(x.s.oldDebt) : 0), 0); const lateFee = debt - oldDebt;
+    const split = children.map((c) => paidSplit(c.snapshot)); const paidOld = split.reduce((t, p) => t + p.old, 0); const paidFee = split.reduce((t, p) => t + p.fee, 0);
     const variants = [];
     const nameOpts = [namesOf(children.map((c) => c.name)), children.length > 1 ? 'watoto wako' : 'mwanao'];
     for (const names of nameOpts) {
@@ -120,8 +130,10 @@
         } else if (worst === 'cleared') {
           bodies = [[` umelipa ${fmt(paid)}. Hongera, umemaliza.`, 'Ona/maoni'], [` Hongera, umemaliza.`, 'Maoni']];
         } else if (worst === 'overdue') {
-          bodies = [[` umelipa ${fmt(paid)}. Umepita muda: lipa ${fmt(debt)} sasa, mwanao atarudishwa.`, 'Lipa/maoni'],
-            [` lipa ${fmt(debt)} sasa (umepita muda), mwanao atarudishwa.`, 'Lipa/maoni'], [` lipa ${fmt(debt)} sasa (umepita muda).`, 'Lipa/maoni']];
+          const L = 'Lipa/maoni'; const back = ', mwanao atarudishwa.';
+          if (oldDebt > 0 && lateFee > 0) bodies = [[` lipa sasa deni la ${fromYear}: ${fmt(oldDebt)} na ada ${year} iliyochelewa: ${fmt(lateFee)}.`, L], [` lipa sasa deni ${fromYear}: ${fmt(oldDebt)} na ada ${year}: ${fmt(lateFee)}.`, L]];
+          else if (oldDebt > 0) bodies = [...(paidOld > 0 ? [[` deni la ${fromYear}: umelipa ${fmt(paidOld)}, bado ${fmt(oldDebt)}. Lipa sasa${back}`, L], [` deni la ${fromYear} limebaki ${fmt(oldDebt)}. Lipa sasa${back}`, L]] : [[` deni la ${fromYear} ni ${fmt(oldDebt)}, limepita muda. Lipa sasa${back}`, L]]), [` deni la ${fromYear}: ${fmt(oldDebt)}. Lipa sasa${back}`, L], [` deni la ${fromYear}: ${fmt(oldDebt)}. Lipa sasa.`, L]];
+          else bodies = [[` ada ${year}: umelipa ${fmt(paidFee)}. Umepita muda: lipa ${fmt(lateFee)} sasa${back}`, L], [` ada ${year}: lipa ${fmt(lateFee)} sasa (umepita muda)${back}`, L], [` ada ${year}: lipa ${fmt(lateFee)} sasa (umepita muda).`, L]];
         } else {
           bodies = [[` umelipa ${fmt(paid)}. Uko kwenye mpango.${nexts.length ? ` Kinachofuata: ${fmt(dueSum)} kabla ya ${due(firstDue)}.` : ''}`, 'Ona/lipa/maoni'],
             [` umelipa ${fmt(paid)}.${nexts.length ? ` Kinachofuata: ${fmt(dueSum)} kabla ya ${due(firstDue)}.` : ''}`, 'Lipa/maoni']];
@@ -178,5 +190,5 @@
       items: (snap.items || []).map((it) => ({ label: it.label, amount: num(it.amount), carry: num(it.carry), dueMs: num(it.dueMs), paid: num(it.paid) })) };
   }
 
-  return { statusInputOf, MONTHS, FRESH_MS, dateSw, yearEndMs, statementYear, DEFAULT_SWITCH, parseSwitch, feeYearFor, statusOf, smsFor, namesOf, wordsEn, wordsSw, fmt };
+  return { statusInputOf, MONTHS, FRESH_MS, dateSw, yearEndMs, statementYear, DEFAULT_SWITCH, parseSwitch, feeYearFor, statusOf, paidSplit, smsFor, namesOf, wordsEn, wordsSw, fmt };
 });
