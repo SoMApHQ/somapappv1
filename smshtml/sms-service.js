@@ -293,6 +293,10 @@
       kaziAcademic: (schoolId) => api('GET', '/kazi/academic?' + q(schoolId)),
       kaziAcademicSend: (schoolId, test) => api('POST', '/kazi/academic/send', { schoolId, confirm: true, test: test === true }),
       kaziSchoolSettings: (schoolId, settings, confirm) => api('POST', '/kazi/school-settings', { schoolId, settings, confirm: confirm === true }),
+      exams: (schoolId) => api('GET', '/kazi/exams?' + q(schoolId)),
+      examsMake: (schoolId, b) => api('POST', '/kazi/exams/make', { schoolId, ...b }),
+      examsApprove: (schoolId, paperId, ok) => api('POST', '/kazi/exams/approve', { schoolId, paperId, ok: ok !== false }),
+      examsPrint: (schoolId, paperId) => api('GET', '/kazi/exams/print?' + q(schoolId) + '&paper=' + encodeURIComponent(paperId)),
       kaziNewOptions: (schoolId) => api('GET', '/kazi/new?' + q(schoolId)),
       kaziNew: (schoolId, b) => api('POST', '/kazi/new', { schoolId, ...b, confirm: true }),
       // Maendeleo ya watoto (follow-up, school only): lists, one child, the limits.

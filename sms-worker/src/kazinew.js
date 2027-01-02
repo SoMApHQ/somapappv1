@@ -36,7 +36,7 @@ export async function kaziNewOptions(env, staff) {
   const banks = await banksFor(db, schoolId);
   const counts = new Map();
   for (const r of await countRows(db, schoolId, banks.map((b) => b.id))) if (READY(r)) counts.set(`${r.bank_id}|${r.topic}`, (counts.get(`${r.bank_id}|${r.topic}`) || 0) + r.n);
-  const { results: papers } = await db.prepare(`SELECT id, round, kind, cls, subject, title, paper, status FROM kazi_papers WHERE school_id = ?1 AND source_id IS NULL AND status != 'returned' AND round NOT LIKE '%-jaribio' ORDER BY created_at DESC LIMIT 300`).bind(schoolId).all();
+  const { results: papers } = await db.prepare(`SELECT id, round, kind, cls, subject, title, paper, status FROM kazi_papers WHERE school_id = ?1 AND source_id IS NULL AND status != 'returned' AND round NOT GLOB 'exam-[0-9]*' AND round NOT GLOB 'cat-[0-9]*' AND round NOT LIKE '%-jaribio' ORDER BY created_at DESC LIMIT 300`).bind(schoolId).all();
   return {
     ok: true, now: _k.nowOf(env),
     kinds: NEW_KINDS.map((k) => ({ kind: k, word: wordOf(ss, k, 'sw') })),
@@ -108,7 +108,7 @@ export async function kaziNew(env, staff, body) {
     let row;
     if (it && it.paperId) {
       // A ready paper: copied into the new round as a new paper (the old one, and children's marks on it, never change).
-      const src = await db.prepare("SELECT * FROM kazi_papers WHERE school_id = ?1 AND id = ?2 AND source_id IS NULL AND status != 'returned'").bind(schoolId, _k.s(it.paperId, 80)).first();
+      const src = await db.prepare("SELECT * FROM kazi_papers WHERE school_id = ?1 AND id = ?2 AND source_id IS NULL AND status != 'returned' AND round NOT GLOB 'exam-[0-9]*' AND round NOT GLOB 'cat-[0-9]*'").bind(schoolId, _k.s(it.paperId, 80)).first();
       if (!src) throw new HttpError(404, 'NO_PAPER', 'Karatasi hiyo haipo.', 'Paper not found.');
       const paper = JSON.parse(src.paper);
       row = { cls: src.cls, subject: src.subject, subjectKey: src.subject_key, title: src.title, language: src.language, paper, picFrom: src.id };

@@ -19,6 +19,7 @@
 //  GET  /kazi/pic?k=&p=                   one picture of a paper the link may see
 // Homework marks never go to report forms, averages or rankings: they stay here.
 import smsCore from '../../shared/sms_core.js';
+import { runExams } from './exams.js';
 import { fridayChoices, fridayOther, runFriday } from './friday.js';
 import { kaziDeliveryCounts, refreshKaziDelivery } from './delivery.js';
 import fomuCore from '../../shared/fomu_core.js';
@@ -34,7 +35,7 @@ import { BANK_ROUND, bankPictureAllowed, bankTeacherView, decideBank, editBank, 
 import { teacherPupils } from './maendeleo.js';
 import { logPress, pressesOf } from './academic.js';
 import { createFirebaseReader } from './firebase.js';
-import { autoHourNow, inSentence, nightAt, saveSchoolSettings, schoolSettings, SCHOOL_DEFAULTS, WORD_KINDS, wordOf, wordsFor } from './kazisettings.js';
+import { isSecretRound, autoHourNow, inSentence, nightAt, saveSchoolSettings, schoolSettings, SCHOOL_DEFAULTS, WORD_KINDS, wordOf, wordsFor } from './kazisettings.js';
 
 const PUBLIC_HEADERS = { 'x-robots-tag': 'noindex, nofollow', 'referrer-policy': 'no-referrer', 'cache-control': 'no-store' };
 const EAT = 3 * 3600 * 1000;
@@ -465,7 +466,7 @@ export async function kaziAdmin(env, staff, url, fb) {
   const db = env.DB; const now = nowOf(env);
   const ss = await schoolSettings(db, schoolId);
   const { results: rr } = await db.prepare('SELECT round, kind, MAX(created_at) AS t FROM kazi_papers WHERE school_id = ?1 AND source_id IS NULL GROUP BY round, kind ORDER BY t DESC').bind(schoolId).all();
-  const rounds = (rr || []).map((r) => ({ round: r.round, kind: r.kind }));
+  const rounds = (rr || []).filter((r) => !isSecretRound(r.round)).map((r) => ({ round: r.round, kind: r.kind }));
   let round = s(url.searchParams.get('round'), 60);
   if (!round) { if (!rounds.length) return { ok: true, rounds, round: null, papers: [], viewer: staff.isAcademic ? { academic: true, name: staff.name } : { academic: false }, presses: await pressesOf(db, schoolId), school: await schoolView(db, schoolId, ss), night: isNight(now, ss.night) }; round = rounds[0].round; }
   if (!ROUND_RE.test(round)) throw new HttpError(400, 'BAD_ROUND', 'Kundi la kazi halijulikani.', 'round required.');
@@ -592,6 +593,7 @@ export async function kaziSend(env, staff, body, fb) {
     return { ok: true, who: 'teachers', queued, papers: ids.length };
   }
   if (body.who === 'parents') {
+    if (isSecretRound(round)) throw new HttpError(403, 'SECRET', 'Mtihani hautumwi kwa wazazi.', 'An exam is never sent to families.');
     // Teachers are read again first: a paper is released without approval only when it truly has no teacher.
     try { await refreshTeachers(env, fb, schoolId, papers); } catch (_) {
       throw new HttpError(503, 'TEACHERS_UNKNOWN', 'Imeshindikana kusoma walimu sasa. Jaribu tena baada ya muda mfupi.', 'Could not read teachers.');
@@ -863,6 +865,7 @@ export async function kaziTest(env, staff, body) {
   const schoolId = staff.schoolId; const db = env.DB; const now = nowOf(env);
   const round = s(body.round, 60);
   if (!ROUND_RE.test(round)) throw new HttpError(400, 'BAD_ROUND', 'Kundi la kazi halijulikani.', 'round required.');
+  if (isSecretRound(round)) throw new HttpError(403, 'SECRET', 'Mtihani hautumwi kwa simu.', 'An exam is never sent to a phone.');
   const allowed = String(env.KAZI_TEST_PHONES || '').split(/[,\s]+/).map((p) => smsCore.normalizeTzPhone(p)).filter((p) => p.status === 'VALID').map((p) => p.msisdn);
   const phone = smsCore.normalizeTzPhone(s(body.phone, 20));
   if (phone.status !== 'VALID' || !allowed.includes(phone.msisdn)) throw new HttpError(403, 'NOT_TEST_PHONE', 'Namba hii si ya majaribio.', 'Phone is not in KAZI_TEST_PHONES.');
@@ -930,6 +933,7 @@ export async function runKazi(env, now = nowOf(env)) {
   }
   out.banks = await runBanks(env, now).catch(() => null);
   out.friday = await runFriday(env, now).catch(() => null);
+  out.exams = await runExams(env, now).catch((err) => { console.log('exams error', String((err && err.message) || err)); return null; });
   out.auto = await runAutoParents(env, now).catch(() => null);
   // Automatic SMS (second SMS, leftovers of a pressed button) never in a school's night hours.
   try {
@@ -1114,6 +1118,11 @@ export async function editTeacher(request, env, ctx, body) {
   const txt = JSON.stringify(paper);
   await db.prepare('UPDATE kazi_papers SET paper = ?3, updated_at = ?4 WHERE school_id = ?1 AND id = ?2').bind(link.school_id, p.id, txt, now).run();
   await remarkAll(db, link.school_id, p.id, paper);
+  if (isSecretRound(p.round)) {
+    // An exam changed after an approval is approved again: always by the academic teacher, and by the teacher when the office changed it.
+    await db.batch([db.prepare(`UPDATE kazi_rounds SET settings = json_remove(settings, '$.ok."' || ?3 || '"') WHERE school_id = ?1 AND round = ?2`).bind(link.school_id, p.round, p.id),
+      db.prepare("UPDATE kazi_papers SET status = 'waiting' WHERE school_id = ?1 AND id = ?2 AND status = 'approved' AND ?3 = 'office'").bind(link.school_id, p.id, link.kind)]);
+  }
   return json(await teacherView(env, link, now), 200, PUBLIC_HEADERS);
 }
 
@@ -1171,7 +1180,7 @@ async function familyPapers(db, link) {
   const mine = (results || []).filter((p) => kids.some((c) => classIn(years, c, p.year) === p.cls));
   const forChild = (c, list) => list.filter((p) => classIn(years, c, p.year) === p.cls);
   return { kids, years, forChild, withPapers: new Set(kids.filter((c) => forChild(c, mine).length).map((c) => c.studentId)),
-    papers: mine.filter((p) => p.released_at && p.status !== 'returned').sort((a, b) => (Number(b.year) - Number(a.year)) || a.subject.localeCompare(b.subject)) };
+    papers: mine.filter((p) => p.released_at && p.status !== 'returned' && !isSecretRound(p.round)).sort((a, b) => (Number(b.year) - Number(a.year)) || a.subject.localeCompare(b.subject)) };
 }
 /** Settings and open/closed of every round among these papers. */
 async function roundsOpen(db, schoolId, papers, now) {

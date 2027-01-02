@@ -30,6 +30,7 @@
     var ctx = { svc: svc, schoolId: schoolId(), me: {} };
     window.SomapKaziCard.mount(ctx);
     window.SomapMaendeleoCard.mount(ctx);
+    if (window.SomapExamCard) window.SomapExamCard.mount(ctx);
     if (window.SomapAcademicCalendar) window.SomapAcademicCalendar.mount(ctx);
   }
   window.SomapAcademicKazi = {

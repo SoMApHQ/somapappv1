@@ -50,6 +50,7 @@ import { eatDayStart } from './util.js';
 import { cleanupAda, createAdaLinks, getAda } from './ada.js';
 import { handleFomu, runFomu } from './fomu.js';
 import { decideJob, listJobs, runRatiba, saveSettings as saveRatibaSettings } from './ratiba.js';
+import { examsApprove, examsMake, examsPrint, examsView } from './exams.js';
 import { AMOUNTS_CRON, runAmounts } from './amounts.js';
 import { auditRefs, listSnapshots, assignReceipt, cleanupStatement, createStatementLinks, getReceipt, getStatement, noteStatement, pendingSubmissions, refStatus, reserveRef, runStatement, saveSnapshots, submissionDecided, submissionsQueued, submitPayment } from './statement.js';
 import { kaziNew, kaziNewOptions } from './kazinew.js';
@@ -244,6 +245,10 @@ export async function handle(request, env, ctx) {
   if (method === 'POST' && path === '/kazi/unopened/remind') return pressed(staff, 'Tuma kumbusho · ' + String(body.round || ''), await kaziRemind(env, staff, body));
   if (method === 'GET' && path === '/sms/audit') return json(await smsAuditView(env, staff));
   if (method === 'POST' && path === '/kazi/settings') return json(await kaziSettings(env, staff, body));
+  if (method === 'GET' && path === '/kazi/exams') return json(await examsView(env, staff));
+  if (method === 'GET' && path === '/kazi/exams/print') return json(await examsPrint(env, staff, url));
+  if (method === 'POST' && path === '/kazi/exams/make') return json(await examsMake(env, staff, body, fb));
+  if (method === 'POST' && path === '/kazi/exams/approve') return json(await examsApprove(env, staff, body));
   if (method === 'GET' && path === '/kazi/new') return json(await kaziNewOptions(env, staff));
   if (method === 'GET' && path === '/kazi/calendar') return json(await calendarGet(env, staff, url));
   if (method === 'POST' && path === '/kazi/calendar') return json(await calendarSave(env, staff, body));

@@ -9,6 +9,7 @@
  *   doc.save(KaziPdf.fileName(child, paper, !result));
  *
  * result = null gives the empty question paper (no answers), to print before starting.
+ * exam = { word, date, total, scale, scheme } prints a school CAT or exam: compact, small letterhead; scheme: true = the marking scheme.
  */
 (function (root) {
   'use strict';
@@ -113,6 +114,16 @@
     return String(v) + (input.unit ? ' ' + input.unit : '');
   }
 
+  /** The right answer in words, when the question has no marking guide of its own. */
+  function keyText(i) {
+    if (!i) return '';
+    if (i.type === 'parts') return (i.parts || []).map(function (p, k) { return (p.label ? p.label.replace(/[:\s]+$/, '') + ': ' : '(' + String.fromCharCode(97 + k) + ') ') + keyText(p); }).join('   ');
+    if (i.type === 'choice') return givenText(i, i.answer);
+    if (Array.isArray(i.answer)) return i.answer.join(', ');
+    if (i.answer != null && i.answer !== '') return String(i.answer) + (i.unit ? ' ' + i.unit : '');
+    return (i.accept || []).slice(0, 2).join('  or  ');
+  }
+
   // ---------------------------------------------------------------- the PDF
   function build(o) {
     var J = root.jspdf.jsPDF;
@@ -126,9 +137,9 @@
     }
     var PW = 210, PH = 297, M = 14, CW = PW - 2 * M, BOTTOM = PH - 16;
     var y = M;
-    var paper = o.paper, r = o.result, blank = !r;
+    var paper = o.paper, r = o.result, blank = !r, ex = o.exam || null;
     var byN = {}; (r ? r.items : []).forEach(function (i) { byN[i.n] = i; });
-    var BASE = young ? 12 : 10.5;
+    var BASE = young ? 12 : ex ? 10 : 10.5;
 
     function font(style, size, color) { doc.setFont(style === 'b' ? FB : F, style === 'b' ? 'bold' : (style === 'i' && F === 'helvetica' ? 'italic' : 'normal')); doc.setFontSize(size); doc.setTextColor.apply(doc, color || INK); }
     function fill(c) { doc.setFillColor.apply(doc, c); }
@@ -212,23 +223,31 @@
     // ------------------------------------------------ letterhead
     var lh0 = o.letterhead || {};
     if (o.crest) {
-      var cw = 22, ch = Math.min(26, cw * o.crest.h / o.crest.w);
+      var cw = ex ? 13 : 22, ch = Math.min(ex ? 15 : 26, cw * o.crest.h / o.crest.w);
       doc.addImage(o.crest.url, o.crest.type, M, y, cw, ch);
     }
     // small SoMAp mark (the system that made the paper)
     fill(NAVY); doc.roundedRect(PW - M - 17, y + 1, 17, 7, 1.5, 1.5, 'F');
     doc.setFont('helvetica', 'bold'); doc.setFontSize(9); doc.setTextColor.apply(doc, GOLD2); doc.text('SoMAp', PW - M - 8.5, y + 5.9, { align: 'center' });
-    font('b', 15.5, NAVY); doc.setFont(HEAD === 'Andika' ? 'Andika' : 'times', 'bold');
-    doc.text(T(lh0.name || o.school || ''), PW / 2, y + 7, { align: 'center' });
+    font('b', ex ? 13 : 15.5, NAVY); doc.setFont(HEAD === 'Andika' ? 'Andika' : 'times', 'bold');
+    doc.text(T(lh0.name || o.school || ''), PW / 2, y + (ex ? 5 : 7), { align: 'center' });
     font('n', 8.5, MUTED);
     var sub = [lh0.reg, lh0.box].filter(Boolean).join('  ·  ');
-    if (sub) doc.text(T(sub).replace(/·/g, '·'), PW / 2, y + 12.5, { align: 'center' });
+    if (sub) doc.text(T(sub).replace(/·/g, '·'), PW / 2, y + (ex ? 9.6 : 12.5), { align: 'center' });
     var ph = (lh0.phones || []).join('   ') + (lh0.email ? '   ' + lh0.email : '');
-    if (ph.trim()) doc.text(T(ph), PW / 2, y + 16.5, { align: 'center' });
-    y += 24;
+    if (ph.trim()) doc.text(T(ph), PW / 2, y + (ex ? 13.2 : 16.5), { align: 'center' });
+    y += ex ? 16 : 24;
     fill(GOLD); doc.rect(M, y, CW, 0.9, 'F'); fill(NAVY); doc.rect(M, y + 1.4, CW, 0.35, 'F');
     y += 5;
 
+    if (ex) {
+      // one line of title, one line to fill in: the questions start high on the page
+      font('b', 12, NAVY); doc.text(T(ex.word + (ex.scheme ? ' - MARKING SCHEME' : '') + ': ' + o.child.cls + ' ' + paper.subject).toUpperCase(), M, y + 3.5);
+      font('n', 9.5, MUTED); doc.text(T(ex.date || ''), PW - M, y + 3.5, { align: 'right' }); y += 7;
+      var outOf = ex.scale && ex.scale.to ? ex.scale.to : ex.total;
+      if (!ex.scheme) { font('n', young ? 11.5 : 10.5, INK); doc.text('Name: ', M, y + 5); stroke(INK); doc.setLineWidth(0.3); doc.line(M + 14, y + 5.8, PW - M - 38, y + 5.8); stroke(GOLD); doc.roundedRect(PW - M - 34, y - 0.5, 34, 9, 1.5, 1.5, 'S'); font('b', 11, NAVY); doc.text('/ ' + outOf, PW - M - 3, y + 5.6, { align: 'right' }); y += 12; }
+      else { font('n', 9.5, INK); doc.text('Total marks: ' + ex.total + (ex.scale && ex.scale.factor > 1 ? '  x ' + ex.scale.factor + ' = ' + outOf : ''), M, y + 3); y += 6; }
+    } else {
     // title band
     fill(NAVY); doc.roundedRect(M, y, CW, 11, 2, 2, 'F');
     font('b', 12.5, WHITE);
@@ -247,6 +266,7 @@
       cx0 += colW[i];
     });
     y += 19;
+    }
 
     // score and the kind sentence
     if (r) {
@@ -263,7 +283,7 @@
       draw(sentL, M + 66, y + 4, NAVY2);
       if (waitingAny) { font('i', 8.5, BLUE); doc.text('Some answers will be checked by the teacher; the score can go up.', M + 66, y + boxH - 3.5); }
       y += boxH + 4;
-    } else {
+    } else if (!ex) {
       var ins = layout('Write your answers clearly. Then open the homework link on the phone and type the same answers there.', BASE - 0.5, CW - 8, 'n');
       fill(BLUEL); doc.roundedRect(M, y, CW, ins.h + 5, 2, 2, 'F'); draw(ins, M + 4, y + 2.5, NAVY2); y += ins.h + 8;
     }
@@ -296,6 +316,7 @@
       if (fig) { figW = Math.min(QW * (young ? 0.75 : 0.6), fig.w * 0.3); figH = figW * fig.h / fig.w; if (figH > 55) { figH = 55; figW = figH * fig.w / fig.h; } }
       var ansL = null;
       if (!blank && q.input.type !== 'choice') ansL = layout('Answer: ' + (given || '(no answer)'), BASE, QW - 4, 'n');
+      if (ex && ex.scheme) ansL = layout('Answer: ' + (q.scheme || keyText(q.input) || '-'), BASE, QW - 4, 'b');
       var learnL = it && it.learn ? layout('Learn: ' + it.learn, BASE - 1, QW - 8, 'i') : null;
       var corrL = it && it.answer && !it.correct ? layout('Correct answer: ' + it.answer, BASE - 1, QW - 8, 'b') : null;
       // option groups: a choice question has one; a question with parts shows its choices too
@@ -323,7 +344,7 @@
           g.rows.push({ cols: colsN, items: g.opts.slice(i, i + colsN), L: row, h: rh }); g.h += rh;
         }
       });
-      var blankLines = blank && q.input.type !== 'choice' ? (q.input.type === 'parts' ? (q.input.parts || []).length : (q.needsWorking || q.marks > 1 ? 2 : 1)) : 0;
+      var blankLines = blank && !(ex && ex.scheme) && q.input.type !== 'choice' ? (q.input.type === 'parts' ? (q.input.parts || []).length : (q.needsWorking || q.marks > 1 ? 2 : 1)) : 0;
       var h = ql.h + (fig ? figH + 3 : 0) + groups.reduce(function (a, g) { return a + g.h; }, 0) + (ansL ? ansL.h + 1.5 : 0) + blankLines * 8 +
         (learnL ? learnL.h + 4 : 0) + (corrL ? corrL.h + 1 : 0) + 4;
       drawHeading(Math.min(h, BOTTOM - M - 20));
@@ -364,7 +385,7 @@
         });
       });
       if (!blank && q.input.type === 'choice' && !given) { font('i', BASE - 1, RED); doc.text('No answer chosen.', QX + 2, y + 3.5); y += 5; }
-      if (ansL) { y += 0.5; y = draw(ansL, QX + 2, y, RED) + 1; }
+      if (ansL) { y += 0.5; y = draw(ansL, QX + 2, y, ex ? GREENISH : RED) + 1; }
       for (var b = 0; b < blankLines; b++) {
         var label = q.input.type === 'parts' && q.input.parts[b] && q.input.parts[b].label ? T(q.input.parts[b].label) + ' ' : (b === 0 ? 'Answer: ' : '');
         font('n', BASE - 0.5, MUTED); doc.text(label, QX + 2, y + 6);
