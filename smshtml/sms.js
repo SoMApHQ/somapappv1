@@ -150,6 +150,7 @@
     if ((me.role === 'admin' || me.isHq) && window.SomapRatibaCard) window.SomapRatibaCard.mount({ svc, schoolId: state.schoolId, me });
     if ((me.role === 'admin' || me.isHq) && window.SomapKaziCard) window.SomapKaziCard.mount({ svc, schoolId: state.schoolId, me });
     if ((me.role === 'admin' || me.isHq) && window.SomapMaendeleoCard) window.SomapMaendeleoCard.mount({ svc, schoolId: state.schoolId, me });
+    if ((me.role === 'admin' || me.isHq) && window.SomapExamCard) window.SomapExamCard.mount({ svc, schoolId: state.schoolId, me });
     // Hawajapata SMS: everyone who sends SMS (the Worker checks the same roles).
     if ((me.isHq || ['admin', 'head_teacher', 'secretary', 'academic', 'accountant'].includes(me.role)) && window.SomapHawajapataCard) window.SomapHawajapataCard.mount({ svc, schoolId: state.schoolId, me });
     $('fSchool').value = me.schoolName || '';

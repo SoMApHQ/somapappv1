@@ -51,6 +51,7 @@ const eatYear = (ms) => Number(eatDay(ms).slice(0, 4));
 const prefixOf = (schoolId) => (schoolId === 'socrates-school' ? '' : `schools/${schoolId}/`);
 
 // ------------------------------------------------------------------ settings (questions per test; opening day of each year, from the School Calendar)
+export const practiceSettings = (db, schoolId) => settingsRow(db, schoolId);
 async function settingsRow(db, schoolId) {
   const r = await db.prepare('SELECT settings FROM kazi_rounds WHERE school_id = ?1 AND round = ?2').bind(schoolId, SETTINGS_ROUND).first();
   let v = {}; try { v = r ? JSON.parse(r.settings) : {}; } catch (_) { v = {}; }

@@ -9,6 +9,8 @@
 import { HttpError } from './http.js';
 
 export const SCHOOL_ROUND = 'kazi-school';
+/** CATs and exams printed at school (exams.js): never to a family, by no path. */
+export const isSecretRound = (round) => /^(exam|cat)-\d/.test(String(round || ''));
 export const WORD_KINDS = ['holiday', 'weekend', 'homework', 'practice', 'cat', 'exam'];
 const DEFAULT_WORDS = {
   holiday: { sw: 'Kazi ya likizo', en: 'Holiday homework' },
@@ -27,6 +29,8 @@ export const SCHOOL_DEFAULTS = {
   auto: { on: false, hour: '16:00' },
   // day: 0 Sunday ... 5 Friday ... 6 Saturday (Tanzania time).
   friday: { on: false, day: 5, hour: '15:00', askHour: '09:00', closeHours: 64, questions: 10 },
+  // CATs and exams printed at school: made and sent to the teachers askDays before, to be ready readyDays before.
+  exams: { on: false, askDays: 5, readyDays: 2, hour: '09:00' },
 };
 const EAT = 3 * 3600 * 1000;
 const HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -51,6 +55,7 @@ function merged(v) {
     formats: Object.fromEntries(Object.entries({ ...SCHOOL_DEFAULTS.formats, ...(v.formats || {}) }).filter(([, f]) => f)),
     auto: { ...SCHOOL_DEFAULTS.auto, ...(v.auto || {}) },
     friday: { ...SCHOOL_DEFAULTS.friday, ...(v.friday || {}) },
+    exams: { ...SCHOOL_DEFAULTS.exams, ...(v.exams || {}) },
     updatedBy: v.updatedBy || null, updatedAt: v.updatedAt || null,
   };
 }
@@ -162,6 +167,15 @@ export async function saveSchoolSettings(db, schoolId, by, body, now, canonClass
     if (on && !after.friday.on && body.confirm !== true) bad('Thibitisha kwanza.', 'confirm:true required to turn it on');
     for (const h of [hour, askHour]) if (on && nightAt(Date.UTC(2027, 0, 1, 0, mins(h)) - EAT, after.night)) bad(`Saa ${h} ni usiku kwa mipangilio yako. Chagua saa ya mchana.`, 'friday hour at night');
     next.friday = { on, day, hour, askHour, closeHours, questions };
+  }
+  if (v.exams) {
+    const x = { ...after.exams, ...v.exams }; const on = x.on === true; const askDays = Number(x.askDays); const readyDays = Number(x.readyDays); const hour = String(x.hour);
+    if (!HHMM.test(hour)) bad('Andika saa kama 09:00.', 'Write the hour like 09:00.');
+    if (!Number.isInteger(readyDays) || readyDays < 0 || readyDays > 14) bad('Siku za kuwa tayari: 0 hadi 14.', 'Ready days: 0 to 14.');
+    if (!Number.isInteger(askDays) || askDays <= readyDays || askDays > 30) bad('Walimu waulizwe kabla ya siku ya kuwa tayari (hadi siku 30).', 'Ask the teachers earlier than the ready day (at most 30 days).');
+    if (on && !after.exams.on && body.confirm !== true) bad('Thibitisha kwanza.', 'confirm:true required to turn it on');
+    if (on && nightAt(Date.UTC(2027, 0, 1, 0, mins(hour)) - EAT, after.night)) bad(`Saa ${hour} ni usiku kwa mipangilio yako.`, 'This hour is in the night hours.');
+    next.exams = { on, askDays, readyDays, hour };
   }
   if (v.night && next.auto && next.auto.on) {
     const probe = Date.UTC(2027, 0, 1, 0, mins(next.auto.hour)) - EAT;

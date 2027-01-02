@@ -19,7 +19,7 @@ const prefixOf = (schoolId) => (schoolId === 'socrates-school' ? '' : `schools/$
 // the kind of a book, or a family's link (those stay with the school admin).
 const ALLOWED = [
   /^\/kazi\/(admin|new|settings|school-settings|send|pump|retry|test|student|office-link)$/,
-  /^\/kazi\/banks(\/(send|open|settings))?$/, /^\/kazi\/books$/, /^\/kazi\/calendar$/, /^\/kazi\/schemes(\/send)?$/, /^\/kazi\/maendeleo(\/(child|settings))?$/,
+  /^\/kazi\/banks(\/(send|open|settings))?$/, /^\/kazi\/books$/, /^\/kazi\/exams(\/(make|approve|print))?$/, /^\/kazi\/calendar$/, /^\/kazi\/schemes(\/send)?$/, /^\/kazi\/maendeleo(\/(child|settings))?$/,
 ];
 export const academicPath = (method, path) => ALLOWED.some((re) => re.test(path));
 
